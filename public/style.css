@@ -725,6 +725,17 @@ a { color: var(--accent); }
 .su-browser li button.is-git { font-weight: 600; color: var(--accent); }
 .su-browser li small { color: var(--muted); font-weight: 400; margin-left: .3rem; }
 
+/* Fin de journée */
+.wrapup-modal { width: min(820px, calc(100vw - 2rem)); height: auto; max-height: calc(100dvh - 3rem); }
+.wu-project { display: grid; gap: .5rem; border: 1px solid var(--line); border-left: 4px solid var(--accent-project); border-radius: 10px; padding: .75rem .9rem; }
+.wu-title { display: flex; align-items: center; gap: .55rem; }
+.wu-title .su-color { margin-top: 0; }
+.wu-actions { margin: 0; padding-left: 1.4rem; display: grid; gap: .55rem; }
+.wu-actions li { display: grid; gap: .25rem; }
+.wu-actions li::marker { color: var(--muted); }
+.wu-message { width: 100%; max-width: 32rem; font-family: var(--mono); font-size: .85rem; }
+.wu-footer { display: grid; gap: .5rem; position: sticky; bottom: -1.25rem; padding: .75rem 0 1.25rem; background: var(--surface); border-top: 1px solid var(--line); }
+
 @media (max-width: 720px) {
   .setup { grid-template-columns: 1fr; }
   .setup-nav { grid-auto-flow: column; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }

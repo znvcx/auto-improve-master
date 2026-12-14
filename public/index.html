@@ -30,6 +30,7 @@
       <button id="btn-history" type="button" class="btn btn-quiet">Historique</button>
       <button id="btn-refresh" type="button" class="btn btn-quiet" title="Relire Git, GitHub et les quotas">Actualiser</button>
       <button id="btn-theme" type="button" class="btn btn-quiet">Thème</button>
+      <button id="btn-wrapup" type="button" class="btn btn-primary" title="Mettre à jour, commiter, pousser et déployer tous les projets, dans le bon ordre">Fin de journée</button>
       <button id="btn-setup" type="button" class="btn btn-quiet btn-setup">Configuration</button>
     </div>
   </header>
@@ -240,6 +241,17 @@
     </div>
   </dialog>
 
+  <dialog id="wrapup-modal" class="modal setup-modal wrapup-modal" aria-labelledby="wrapup-title">
+    <div class="modal-head">
+      <div>
+        <h2 id="wrapup-title">Fin de journée</h2>
+        <p class="muted">Tout remettre d’aplomb en un clic : voici ce qui sera fait, projet par projet, dans cet ordre</p>
+      </div>
+      <button type="button" class="btn btn-sm" data-close>Fermer</button>
+    </div>
+    <form id="wrapup-body" class="modal-body"></form>
+  </dialog>
+
   <div id="model-tip" class="model-tip" role="tooltip" hidden></div>
 
   <script src="/model-info.js"></script>
@@ -248,5 +260,6 @@
   <script src="/features.js"></script>
   <script src="/mindmap.js"></script>
   <script src="/setup.js"></script>
+  <script src="/wrapup.js"></script>
 </body>
 </html>

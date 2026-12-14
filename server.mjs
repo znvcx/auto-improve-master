@@ -25,6 +25,7 @@ import { handleSetupRoute } from './lib/setup-routes.mjs';
 import { cancelPcShutdown, schedulePcShutdown } from './lib/shutdown.mjs';
 import { mergeTokenUsage, parseUsageMarkerLine, USAGE_MARKER } from './lib/token-usage.mjs';
 import { checkReadable, parseUntil, UntilRun } from './lib/until.mjs';
+import { planWrapup, runWrapupProject } from './lib/wrapup.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Réglages propres au poste (clés d'API, port…) : transmis aussi aux moteurs, à git et à gh.
@@ -507,6 +508,59 @@ async function executeDeploy(project, version) {
 
   state.activeStepIndex = -1;
   await finishRun();
+}
+
+/** Fin de journée : un projet après l'autre ; un échec n'arrête que son projet. */
+async function executeWrapup(items) {
+  state.queue = items.map(({ project }, i) => ({
+    id: `step-wrapup-${i + 1}`,
+    projectId: project.id,
+    projectName: project.name,
+    projectPath: project.path,
+    kind: 'wrapup',
+    label: 'Fin de journée',
+    status: 'pending',
+    outcome: null,
+    detail: '',
+    durationMs: 0,
+  }));
+  state.stopReason = null;
+  state.logsByStep = Object.fromEntries(state.queue.map((s) => [s.id, '']));
+  state.tokenUsageByModel = {};
+  beginRun();
+  broadcast('queue', { queue: state.queue, running: true });
+  try {
+    for (let i = 0; i < items.length; i++) {
+      const step = state.queue[i];
+      if (state.stopRequested) {
+        markStepCancelled(i, step);
+        continue;
+      }
+      state.activeStepIndex = i;
+      step.status = 'running';
+      broadcast('step_start', { index: i, step });
+      const t0 = Date.now();
+      let res;
+      try {
+        res = await runWrapupProject(HERE, items[i].project, items[i].choice, step.id, {
+          appendLog,
+          setActiveChild,
+          shouldStop: () => state.stopRequested,
+        });
+      } catch (err) {
+        appendLog(step.id, `\nErreur : ${err instanceof Error ? err.message : String(err)}\n`);
+        res = { outcome: 'échec', detail: err instanceof Error ? err.message : String(err) };
+      }
+      step.durationMs = Date.now() - t0;
+      step.outcome = res.outcome;
+      step.detail = res.detail;
+      step.status = res.outcome === 'échec' ? 'failed' : res.outcome === 'annulé' ? 'skipped' : 'done';
+      broadcast('step_end', { index: i, step });
+    }
+  } finally {
+    state.activeStepIndex = -1;
+    await finishRun();
+  }
 }
 
 async function finishRun() {
@@ -997,6 +1051,52 @@ async function handleRequest(req, res) {
         console.error('Erreur lors du déploiement :', err);
       });
       return sendJson(res, 200, { ok: true });
+    } finally {
+      state.starting = false;
+    }
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/wrapup') {
+    try {
+      const plans = await planWrapup(HERE, getProjects());
+      return sendJson(res, 200, { plans, busy: state.running || state.starting || state.maintenance });
+    } catch (err) {
+      return sendJson(res, 500, { error: err.message });
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/wrapup') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Une opération est déjà en cours.' });
+    }
+    state.starting = true;
+    try {
+      const body = await readJsonBody(req, res);
+      if (!body) return;
+      const projects = getProjects();
+      const choices = Array.isArray(body.projects) ? body.projects : [];
+      const items = [];
+      for (const c of choices) {
+        const project = projects.find((p) => p.id === c?.id);
+        if (!project) continue;
+        items.push({
+          project,
+          choice: {
+            commit: Boolean(c.commit),
+            message: String(c.message || '').slice(0, 500),
+            fingerprint: String(c.fingerprint || ''),
+            deploy: Boolean(c.deploy),
+            version: String(c.version || ''),
+          },
+        });
+      }
+      if (!items.length) return sendJson(res, 400, { error: 'Aucun projet sélectionné.' });
+      if (body.shutdown) {
+        state.shutdownOnFinish = true;
+        broadcast('shutdown_changed', { enabled: true });
+      }
+      executeWrapup(items).catch((err) => console.error('Erreur pendant la fin de journée :', err));
+      return sendJson(res, 200, { ok: true, count: items.length });
     } finally {
       state.starting = false;
     }

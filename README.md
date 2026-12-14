@@ -57,6 +57,19 @@ Ferme l'assistant, puis :
 3. décoche Simulation et lance. Le résultat s'affiche dans « Suivi » ;
 4. relis le commit (`git log -p -1` dans ton projet), puis clique sur **Pousser** quand tu es d'accord.
 
+### 5. Fin de journée
+
+Le bouton **Fin de journée**, en haut à droite, remet tous tes projets d'aplomb. Il commence par afficher ce qu'il va faire, projet par projet. Tu décoches ce que tu ne veux pas, puis tu cliques sur **Tout faire**. Pour chaque projet, toujours dans cet ordre :
+
+1. récupérer les commits arrivés sur GitHub (avance rapide seulement) ;
+2. mettre à jour le script d'amélioration, dans un commit séparé ;
+3. commiter tes modifications avec le message que tu as choisi (la liste des fichiers est affichée ; décoche si ton travail n'est pas prêt) ;
+4. lancer les vérifications du projet (lint, tests) : si l'une échoue, rien n'est poussé ni déployé ;
+5. pousser sur ta branche de travail ;
+6. mettre en production, si tu l'as coché. La case est cochée d'office quand la production n'a pas le dernier code. Pour YunoHost, la version est proposée et modifiable.
+
+Un problème sur un projet n'arrête que ce projet. Le bouton ne force jamais rien : pas de push forcé ni de fusion, et pas de changement de branche. Si ta branche a divergé de GitHub ou si tu n'es pas sur la bonne branche, il te le dit et te laisse faire. Coche « Éteindre le PC à la fin » si tu pars.
+
 ---
 
 ## Ce que l'outil ajoute dans ton projet
