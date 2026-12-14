@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Auto-Improve Master</title>
+  <link rel="stylesheet" href="/style.css">
+  <script>
+    try { const t = localStorage.getItem('aim.theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>Auto-Improve <span>Master</span></h1>
+
+    <div id="status-banner" class="status status-idle">
+      <span class="status-dot" aria-hidden="true"></span>
+      <button id="btn-show-run" type="button" class="status-text" title="Voir le suivi du cycle" aria-live="polite">
+        <span id="status-headline">Prêt à lancer</span>
+        <span id="status-subline"></span>
+      </button>
+      <span id="status-timer" class="status-timer" hidden>00:00</span>
+      <button id="btn-stop" type="button" class="btn btn-sm" hidden>Arrêter après l’étape</button>
+      <button id="btn-kill" type="button" class="btn btn-sm btn-danger" hidden>Forcer l’arrêt</button>
+      <button id="btn-cancel-shutdown" type="button" class="btn btn-sm btn-danger" hidden>Annuler l’extinction</button>
+    </div>
+
+    <div class="top-actions">
+      <span id="sse-status" class="conn" hidden>Reconnexion au serveur…</span>
+      <button id="btn-history" type="button" class="btn btn-quiet">Historique</button>
+      <button id="btn-refresh" type="button" class="btn btn-quiet" title="Relire Git, GitHub et les quotas">Actualiser</button>
+      <button id="btn-theme" type="button" class="btn btn-quiet">Thème</button>
+      <button id="btn-setup" type="button" class="btn btn-quiet btn-setup">Configuration</button>
+    </div>
+  </header>
+
+  <main class="deck">
+    <section class="panel engine" aria-labelledby="engine-title">
+      <div class="panel-head">
+        <h2 id="engine-title">Avec quelle IA ?</h2>
+        <div class="pilot">
+          <span class="muted" title="Surveille les quotas : remplace un moteur épuisé et utilise un quota qui va être remis à zéro">Pilote par quota</span>
+          <div id="pilot-mode" class="seg" role="group" aria-label="Pilote par quota">
+            <button type="button" data-pilot="off" aria-pressed="true">Désactivé</button>
+            <button type="button" data-pilot="suggest" aria-pressed="false">Suggère</button>
+            <button type="button" data-pilot="auto" aria-pressed="false">Automatique</button>
+          </div>
+        </div>
+      </div>
+      <div id="pilot-bar" class="pilot-bar" role="status" hidden></div>
+      <div class="panel-scroll">
+        <div id="engine-advice" class="engine-advice" hidden></div>
+        <div id="pools" class="pools" role="radiogroup" aria-labelledby="engine-title"></div>
+        <div id="model-picker" class="model-picker"></div>
+      </div>
+    </section>
+
+    <section class="panel work" aria-labelledby="work-title">
+      <div class="panel-head">
+        <div>
+          <h2 id="work-title">Sur quels projets ?</h2>
+          <p id="work-summary" class="muted">Lecture des dépôts…</p>
+        </div>
+        <div class="seg" role="group" aria-label="Sélection rapide">
+          <button type="button" data-select="all">Tous</button>
+          <button type="button" data-select="open">Avec issues ou PR</button>
+          <button type="button" data-select="none">Aucun</button>
+        </div>
+      </div>
+
+      <ul id="projects" class="projects panel-scroll">
+        <li class="empty">Lecture de l’état des projets…</li>
+      </ul>
+
+      <form id="run-form" class="dock">
+        <div class="dock-until">
+          <label for="until-type">Durée du cycle</label>
+          <select id="until-type">
+            <option value="count">Nombre de passes fixe</option>
+            <option value="time">Jusqu’à une date et heure</option>
+            <option value="quota">Jusqu’à épuisement du quota</option>
+          </select>
+          <input id="until-at" type="datetime-local" aria-label="Date et heure de fin" hidden>
+          <select id="until-window" aria-label="Quota à épuiser" hidden>
+            <option value="5h">Fenêtre de 5 heures</option>
+            <option value="7d">Fenêtre hebdomadaire</option>
+          </select>
+          <small id="until-help" class="muted" hidden></small>
+        </div>
+
+        <div class="dock-passes">
+          <div id="passes-field" class="stepper-field">
+            <label for="catalog-iterations">Passes d’amélioration<small>par projet, depuis les tâches</small></label>
+            <div class="stepper">
+              <button type="button" data-step="-1" data-for="catalog-iterations" aria-label="Une passe de moins">−</button>
+              <input id="catalog-iterations" type="number" min="0" max="20" value="1" required>
+              <button type="button" data-step="1" data-for="catalog-iterations" aria-label="Une passe de plus">+</button>
+            </div>
+          </div>
+          <div class="stepper-field">
+            <label for="max-issues">Issues à corriger<small>maximum par projet</small></label>
+            <div class="stepper">
+              <button type="button" data-step="-1" data-for="max-issues" aria-label="Une issue de moins">−</button>
+              <input id="max-issues" type="number" min="1" max="10" value="2" required>
+              <button type="button" data-step="1" data-for="max-issues" aria-label="Une issue de plus">+</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="dock-options">
+          <label class="switch"><input id="run-issues" type="checkbox" checked><span>Corriger les issues</span></label>
+          <label class="switch"><input id="run-prs" type="checkbox" checked><span>Analyser les PR</span></label>
+          <label class="switch" title="Prévisualise sans modifier le code"><input id="dry-run" type="checkbox"><span>Simulation</span></label>
+          <label class="switch" title="Un autre moteur relit le diff avant le commit (consomme des tokens en plus)"><input id="review" type="checkbox"><span>Contre-expertise</span></label>
+          <select id="review-provider" aria-label="Moteur relecteur" hidden>
+            <option value="">Relecteur automatique</option>
+            <option value="claude">Relu par Claude</option>
+            <option value="codex">Relu par ChatGPT</option>
+            <option value="agy">Relu par Gemini</option>
+          </select>
+          <label class="switch switch-power"><input id="shutdown" type="checkbox"><span>Éteindre le PC à la fin</span></label>
+        </div>
+
+        <div id="form-error" class="form-error" role="alert" hidden></div>
+
+        <button id="btn-start" type="submit" class="launch">
+          <span id="launch-label">Lancer le cycle</span>
+          <small id="launch-detail"></small>
+        </button>
+      </form>
+    </section>
+
+    <section id="run-panel" class="panel run" aria-labelledby="run-title">
+      <div class="panel-head">
+        <h2 id="run-title">Suivi</h2>
+        <span id="pipeline-progress" class="muted"></span>
+      </div>
+      <div id="progress" class="progress" aria-hidden="true"></div>
+      <div id="token-usage-content" class="tokens" hidden></div>
+      <ol id="steps-list" class="steps"></ol>
+      <div id="log-zone" class="log-zone" hidden>
+        <div class="log-bar">
+          <span id="selected-step-label" class="muted"></span>
+          <div class="log-actions">
+            <button id="btn-all-logs" type="button" class="btn btn-sm" hidden>Tout le journal</button>
+            <button id="btn-autoscroll" type="button" class="btn btn-sm" aria-pressed="true">Suivre la fin</button>
+            <button id="btn-copy-logs" type="button" class="btn btn-sm">Copier</button>
+            <button id="btn-download-logs" type="button" class="btn btn-sm">Télécharger</button>
+          </div>
+        </div>
+        <pre id="log-output" class="log" tabindex="0"></pre>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="tasks-modal" class="modal" aria-labelledby="tasks-modal-title">
+    <div class="modal-head">
+      <div>
+        <h2 id="tasks-modal-title">Tâches du projet</h2>
+        <p id="tasks-modal-subtitle" class="muted"></p>
+      </div>
+      <button id="tasks-modal-close" type="button" class="btn btn-sm">Fermer</button>
+    </div>
+    <div class="modal-toolbar">
+      <input id="tasks-filter" type="search" placeholder="Filtrer par mot-clé, domaine ou identifiant…" aria-label="Filtrer les tâches">
+    </div>
+    <div id="tasks-modal-body" class="modal-body"></div>
+  </dialog>
+
+  <dialog id="history-modal" class="modal" aria-labelledby="history-modal-title">
+    <div class="modal-head">
+      <div>
+        <h2 id="history-modal-title">Historique des cycles</h2>
+        <p class="muted">Les 30 derniers cycles enregistrés sur ce PC</p>
+      </div>
+      <button id="history-modal-close" type="button" class="btn btn-sm">Fermer</button>
+    </div>
+    <div id="history-modal-body" class="modal-body"></div>
+  </dialog>
+
+  <dialog id="idea-modal" class="modal" aria-labelledby="idea-modal-title">
+    <div class="modal-head">
+      <div>
+        <h2 id="idea-modal-title">Idée</h2>
+        <p class="muted">Créée en issue GitHub, traitée au prochain cycle « Corriger les issues »</p>
+      </div>
+      <button type="button" class="btn btn-sm" data-close>Fermer</button>
+    </div>
+    <form id="idea-form" class="modal-body">
+      <input id="idea-title" type="text" maxlength="200" required placeholder="Le bouton est illisible sur mobile" aria-label="Titre de l’idée">
+      <textarea id="idea-details" rows="5" maxlength="4000" placeholder="Détails (facultatif)" aria-label="Détails"></textarea>
+      <p id="idea-feedback" class="flag-bad" role="alert"></p>
+      <button id="idea-submit" type="submit" class="btn btn-primary">Ajouter</button>
+    </form>
+  </dialog>
+
+  <dialog id="patch-modal" class="modal" aria-labelledby="patch-modal-title">
+    <div class="modal-head">
+      <div>
+        <h2 id="patch-modal-title">Correctifs refusés</h2>
+        <p id="patch-modal-subtitle" class="muted"></p>
+      </div>
+      <button type="button" class="btn btn-sm" data-close>Fermer</button>
+    </div>
+    <div id="patch-modal-body" class="modal-body"></div>
+  </dialog>
+
+  <dialog id="map-modal" class="modal map-modal" aria-labelledby="map-title">
+    <div id="map-stage" class="map-stage-zone" tabindex="0" role="application" aria-label="Carte du projet">
+      <div id="map-layer" class="map-layer"></div>
+      <p id="map-empty" class="map-empty" role="status" hidden></p>
+    </div>
+    <div class="map-pill map-head">
+      <h2 id="map-title">Carte</h2>
+      <span class="muted">30 derniers cycles · ✓ réussie · ✕ échec · – sans changement · ★ à relever</span>
+    </div>
+    <div class="map-pill map-tools">
+      <button id="map-expand" type="button" class="btn btn-sm btn-quiet">Tout déplier</button>
+      <button id="map-zoom-out" type="button" class="btn btn-sm btn-quiet" aria-label="Réduire">−</button>
+      <span id="map-zoom" class="muted">100 %</span>
+      <button id="map-zoom-in" type="button" class="btn btn-sm btn-quiet" aria-label="Agrandir">+</button>
+      <button id="map-fit" type="button" class="btn btn-sm btn-quiet">Tout voir</button>
+      <button type="button" class="btn btn-sm" data-close>Fermer</button>
+    </div>
+    <p class="map-hint">Glisse pour te déplacer · molette pour zoomer · clique une branche pour la déplier, une passe pour son résumé</p>
+    <aside id="map-detail" class="map-detail" aria-live="polite" hidden></aside>
+  </dialog>
+
+  <dialog id="setup-modal" class="modal setup-modal" aria-labelledby="setup-title">
+    <div class="modal-head">
+      <div>
+        <h2 id="setup-title">Configuration</h2>
+        <p class="muted">Tout se règle ici : aucun fichier à modifier à la main</p>
+      </div>
+      <button type="button" class="btn btn-sm" data-close>Fermer</button>
+    </div>
+    <div class="setup">
+      <nav id="setup-nav" class="setup-nav" aria-label="Rubriques de la configuration"></nav>
+      <div id="setup-body" class="setup-body" tabindex="-1"></div>
+    </div>
+  </dialog>
+
+  <div id="model-tip" class="model-tip" role="tooltip" hidden></div>
+
+  <script src="/model-info.js"></script>
+  <script src="/recommend.js"></script>
+  <script src="/app.js"></script>
+  <script src="/features.js"></script>
+  <script src="/mindmap.js"></script>
+  <script src="/setup.js"></script>
+</body>
+</html>

@@ -1,0 +1,1042 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deployGithubWorkflow, deployYnh } from './lib/deploy.mjs';
+import { getAgyUsage, getAvailableModels } from './lib/agy-usage.mjs';
+import { getClaudeUsage } from './lib/claude-usage.mjs';
+import { getCodexUsage } from './lib/codex.mjs';
+import { runAsync, runSync, spawnStreaming } from './lib/exec.mjs';
+import { ensureWorkBranch, workBranch } from './lib/git.mjs';
+import { runPrAudit } from './lib/github.mjs';
+import { getRun, listRuns, recoverRuns, saveRun } from './lib/history.mjs';
+import { validateRequestSecurity } from './lib/http-security.mjs';
+import { allowSleep, keepAwake } from './lib/keep-awake.mjs';
+import { buildMap } from './lib/mindmap.mjs';
+import { deletePatch, readPatch } from './lib/patches.mjs';
+import {
+  expiringQuotas, loadPilot, nextExpiring, PILOT_MODES, PROVIDER_LABELS, quotaView, savePilot, stoppedByQuota, suggestSwitch,
+} from './lib/pilot.mjs';
+import { getProjectStatus, loadProjects, removeRunLock } from './lib/projects.mjs';
+import { buildQueue, parseStepOutcome, redoStep, switchEngine } from './lib/queue.mjs';
+import { handleSetupRoute } from './lib/setup-routes.mjs';
+import { cancelPcShutdown, schedulePcShutdown } from './lib/shutdown.mjs';
+import { mergeTokenUsage, parseUsageMarkerLine, USAGE_MARKER } from './lib/token-usage.mjs';
+import { checkReadable, parseUntil, UntilRun } from './lib/until.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+// Réglages propres au poste (clés d'API, port…) : transmis aussi aux moteurs, à git et à gh.
+const ENV_FILE = path.join(HERE, '.env');
+if (fs.existsSync(ENV_FILE)) {
+  try {
+    process.loadEnvFile(ENV_FILE);
+  } catch (err) {
+    console.error(`.env illisible : ${err.message}`);
+    process.exit(1);
+  }
+}
+const PUBLIC_DIR = path.join(HERE, 'public');
+const PROJECTS_FILE = path.join(HERE, 'projects.json');
+const RUNS_DIR = path.join(HERE, '.runs');
+const PILOT_FILE = path.join(HERE, '.auto-improve', 'pilot.json');
+const PILOT_INTERVAL_MS = 5 * 60_000;
+const SAVE_INTERVAL_MS = 15_000;
+const PORT = Number(process.env.PORT || 4100);
+const ALLOWED_HOSTS = (process.env.ALLOWED_HOSTS || '')
+  .split(',')
+  .map((h) => h.trim())
+  .filter(Boolean);
+const MAX_MEM_LOG_CHARS = 500_000;
+const MAX_BODY_BYTES = 1024 * 1024;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+};
+
+const clients = new Set();
+
+const state = {
+  running: false,
+  starting: false,
+  maintenance: false,
+  stopRequested: false,
+  activeChild: null,
+  queue: [],
+  activeStepIndex: -1,
+  logsByStep: {},
+  tokenUsageByModel: {},
+  startedAt: null,
+  finishedAt: null,
+  shutdownOnFinish: false,
+  waiting: null, // attente d'un quota : { at, reason }
+  stopReason: null, // pourquoi un cycle en boucle s'est terminé
+};
+
+function recordStepTokenUsage(step, entries) {
+  if (!entries || entries.length === 0) return;
+  mergeTokenUsage(state.tokenUsageByModel, entries);
+  step.tokenUsage = mergeTokenUsage(step.tokenUsage || {}, entries);
+  broadcast('token_usage', {
+    tokenUsageByModel: state.tokenUsageByModel,
+    stepId: step.id,
+    stepTokenUsage: step.tokenUsage,
+  });
+}
+
+const pilot = await loadPilot(PILOT_FILE);
+let pilotOffer = null; // suggestion en attente d'une réponse
+let saveChain = Promise.resolve();
+let saveTimer = null;
+
+// L'historique est écrit au fil du cycle, pour survivre à une coupure.
+function persistRun(complete = false) {
+  const snapshot = structuredClone({
+    id: state.runId,
+    complete,
+    startedAt: state.startedAt,
+    finishedAt: state.finishedAt || new Date().toISOString(),
+    queue: state.queue,
+    logsByStep: state.logsByStep,
+    tokenUsageByModel: state.tokenUsageByModel,
+  });
+  saveChain = saveChain.then(() => saveRun(RUNS_DIR, snapshot)).catch((err) => {
+    console.error("Échec de sauvegarde de l'historique :", err);
+  });
+  return saveChain;
+}
+
+function beginRun() {
+  state.running = true;
+  state.stopRequested = false;
+  state.startedAt = new Date().toISOString();
+  state.finishedAt = null;
+  state.runId = `run-${state.startedAt.replace(/[:.]/g, '-').slice(0, 23)}`;
+  keepAwake();
+  persistRun();
+  saveTimer = setInterval(persistRun, SAVE_INTERVAL_MS);
+}
+
+async function allUsages(force = false) {
+  const [claude, agy, codex] = await Promise.all([getClaudeUsage({ force }), getAgyUsage({ force }), getCodexUsage({ force })]);
+  return { claude, agy, codex };
+}
+
+function setOffer(offer) {
+  pilotOffer = offer;
+  broadcast('pilot', { mode: pilot.mode, offer });
+}
+
+function persistPilot() {
+  return savePilot(PILOT_FILE, pilot).catch((err) => console.error('Réglage du pilote non enregistré :', err));
+}
+
+const switchText = (c) => `${PROVIDER_LABELS[c.from]} est à ${c.left} %. ${PROVIDER_LABELS[c.to]} a ${c.toLeft} %.`;
+
+/**
+ * Avant chaque étape : si le moteur prévu est à 0 %, suggère ou applique un remplacement.
+ * Retourne false si l'étape ne doit pas être lancée (plus aucun quota nulle part).
+ */
+async function pilotStep(step) {
+  if (pilot.mode === 'off' || !step.provider) return true;
+  const usages = await allUsages();
+  const change = suggestSwitch(usages, step.provider, step.model);
+  // Lancer sans quota ferait échouer l'étape pour rien.
+  if (!change) return !(pilot.mode === 'auto' && quotaView(usages[step.provider], step.provider, step.model)?.headroom <= 0);
+  const text = switchText(change);
+  if (pilot.mode === 'auto') {
+    switchEngine(step, change.to);
+    appendLog(step.id, `Pilote : ${text} Étape confiée à ${PROVIDER_LABELS[change.to]} (${step.model}).\n\n`);
+  } else if (!pilot.handled.includes(`switch:${state.runId}:${change.from}`)) {
+    setOffer({ ...change, kind: 'switch', key: `switch:${state.runId}:${change.from}`, message: `${text} Basculer les étapes restantes ?` });
+  }
+  return true;
+}
+
+/** Après un échec faute de quota : la tâche non terminée est refaite avec un autre moteur. */
+async function pilotRedo(step, index) {
+  if (pilot.mode === 'off' || !step.provider || step.status !== 'failed' || state.stopRequested) return;
+  const usages = await allUsages(true);
+  const logText = state.logsByStep[step.id] || '';
+  if (!stoppedByQuota(usages[step.provider], step.provider, step.model, logText)) return;
+  step.detail = `Coupée par le quota. ${step.detail || ''}`.trim();
+  // Le moteur est à bout : on l'écarte même s'il lui reste une miette au compteur.
+  const spent = { available: true, fiveHour: { usedPercent: 100 } };
+  const left = { ...usages, [step.provider]: spent };
+  for (const tried of step.triedEngines || []) left[tried] = null;
+  const change = suggestSwitch(left, step.provider, '');
+  if (!change) return;
+  const redo = redoStep(step, change.to, logText);
+  if (pilot.mode === 'auto') {
+    state.queue.splice(index + 1, 0, redo);
+    broadcast('steps', { queue: state.queue });
+  } else {
+    setOffer({
+      ...change, kind: 'switch', redo, key: `redo:${state.runId}:${step.id}`,
+      message: `${PROVIDER_LABELS[change.from]} est épuisé, la tâche n'est pas terminée. La refaire avec ${PROVIDER_LABELS[change.to]} ?`,
+    });
+  }
+}
+
+/** Au repos : signale (ou utilise) un quota qui va être remis à zéro sans avoir servi. */
+async function pilotTick() {
+  if (pilot.mode === 'off' || !pilot.lastRun || state.running || state.starting || state.maintenance) return;
+  const found = nextExpiring(expiringQuotas(await allUsages(true)), pilot.handled, pilot.launched);
+  if (!found) {
+    if (pilotOffer?.kind === 'launch') setOffer(null);
+    return;
+  }
+  const windowName = found.window === '5h' ? 'sur 5 heures' : 'sur 7 jours';
+  const delay = found.minutes >= 120 ? `${Math.round(found.minutes / 60)} h` : `${found.minutes} min`;
+  const message = `${PROVIDER_LABELS[found.provider]} : ${found.left} % du quota ${windowName} seront perdus dans ${delay}.`;
+  if (pilot.mode === 'auto') {
+    pilot.launched[found.key] = found.left;
+    await persistPilot();
+    const error = launchFromPilot(found.provider);
+    setOffer({ kind: 'notice', key: found.key, message: error ? `${message} Lancement impossible : ${error}` : `${message} Cycle lancé automatiquement.` });
+  } else {
+    setOffer({ kind: 'launch', key: found.key, provider: found.provider, left: found.left, message: `${message} Relancer le dernier cycle ?` });
+  }
+}
+
+function setWaiting(waiting) {
+  state.waiting = waiting;
+  broadcast('waiting', { waiting });
+}
+
+/** Attend l'heure donnée ; le bouton d'arrêt reste pris en compte. */
+async function sleepUntil(at) {
+  while (!state.stopRequested && Date.now() < at) {
+    await new Promise((resolve) => { setTimeout(resolve, Math.min(2000, at - Date.now())); });
+  }
+}
+
+/** Cycle en boucle : prépare l'étape `index`, en attendant les quotas si besoin. False = terminé. */
+async function prepareUntil(run, index) {
+  while (!state.stopRequested) {
+    const usages = await allUsages();
+    if (state.stopRequested) break;
+    const before = state.queue.map((s) => s.id).join();
+    const next = run.prepare(state.queue, index, usages);
+    if (state.queue.map((s) => s.id).join() !== before) broadcast('steps', { queue: state.queue });
+    if (next.action === 'run') return true;
+    if (next.action === 'end') {
+      state.stopReason = next.reason;
+      return false;
+    }
+    // Ne pas garder un processus terminé : « Forcer l'arrêt » viserait un PID peut-être réattribué.
+    state.activeChild = null;
+    state.activeStepIndex = -1;
+    setWaiting({ at: next.at, reason: next.reason });
+    persistRun();
+    await sleepUntil(next.at);
+    setWaiting(null);
+  }
+  state.stopReason = "Arrêté par l'utilisateur";
+  return false;
+}
+
+function startQueue(queue, run = null) {
+  state.queue = queue;
+  state.stopReason = null;
+  state.logsByStep = {};
+  state.tokenUsageByModel = {};
+  executeQueue(run).catch((err) => {
+    console.error("Erreur lors de l'exécution de la file :", err);
+  });
+}
+
+/** Rejoue le dernier cycle lancé à la main avec le moteur donné. Retourne un message d'erreur ou null. */
+function launchFromPilot(provider) {
+  if (state.running || state.starting || state.maintenance) return 'une opération est déjà en cours';
+  // Sans « engines » : le pilote vise le seul quota qui va expirer.
+  const { model, perProject, engines, ...base } = pilot.lastRun;
+  const queue = buildQueue({ ...base, perProject, provider }, getProjects());
+  if (queue.length === 0) return 'le dernier cycle ne contient aucune étape';
+  startQueue(queue);
+  return null;
+}
+
+function getProjects() {
+  return loadProjects(PROJECTS_FILE);
+}
+
+function broadcast(event, data) {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of clients) {
+    try {
+      res.write(payload);
+    } catch {
+      clients.delete(res);
+    }
+  }
+}
+
+function appendLog(stepId, chunk) {
+  const text = chunk.toString('utf8');
+  const next = (state.logsByStep[stepId] || '') + text;
+  state.logsByStep[stepId] = next.length > MAX_MEM_LOG_CHARS
+    ? `[... tronqué ...]\n${next.slice(-MAX_MEM_LOG_CHARS)}`
+    : next;
+  broadcast('log', { stepId, text });
+}
+
+function setActiveChild(child) {
+  state.activeChild = child;
+}
+
+function markStepCancelled(index, step) {
+  step.status = 'skipped';
+  step.outcome = 'annulé';
+  step.detail = "Arrêt demandé par l'utilisateur";
+  broadcast('step_end', { index, step });
+}
+
+function runnerSupports(projectPath, marker) {
+  try {
+    return fs.readFileSync(path.join(projectPath, 'scripts', 'auto-improve', 'run.mjs'), 'utf8').includes(marker);
+  } catch {
+    return false;
+  }
+}
+
+async function executeQueue(run) {
+  beginRun();
+  const skipRemainingIssuesFor = new Set();
+
+  try {
+    const projects = getProjects();
+
+    broadcast('queue', { queue: state.queue, running: true });
+
+    let round = 1;
+    for (let i = 0; ; i++) {
+      if (run && !state.stopRequested && !await prepareUntil(run, i)) break;
+      if (i >= state.queue.length) break;
+      const step = state.queue[i];
+      // Nouveau tour : les constats du précédent ont pu créer des issues.
+      if (step.round > round) {
+        round = step.round;
+        skipRemainingIssuesFor.clear();
+      }
+      if (state.stopRequested) {
+        markStepCancelled(i, step);
+        continue;
+      }
+
+      if (step.kind === 'issues' && skipRemainingIssuesFor.has(step.projectId)) {
+        step.status = 'skipped';
+        step.outcome = 'rien à faire';
+        step.detail = 'Plus aucune issue ouverte à traiter';
+        broadcast('step_end', { index: i, step });
+        continue;
+      }
+
+      // En boucle, c'est le quota du moteur choisi qui décide : le pilote ne le remplace pas.
+      const hasQuota = run || await pilotStep(step).catch((err) => { console.error('Pilote :', err); return true; });
+      if (state.stopRequested) {
+        markStepCancelled(i, step);
+        continue;
+      }
+      if (!hasQuota) {
+        step.status = 'skipped';
+        step.outcome = 'quota épuisé';
+        step.detail = 'Plus de tokens sur aucun moteur';
+        broadcast('step_end', { index: i, step });
+        continue;
+      }
+      state.activeStepIndex = i;
+      step.status = 'running';
+      state.logsByStep[step.id] = '';
+      const t0 = Date.now();
+      broadcast('step_start', { index: i, step });
+      persistRun();
+
+      const project = projects.find((p) => p.id === step.projectId);
+      if (!project) {
+        appendLog(step.id, `Erreur : projet "${step.projectId}" introuvable dans projects.json.\n`);
+        step.durationMs = Date.now() - t0;
+        step.status = 'failed';
+        step.outcome = 'échec';
+        step.detail = 'Projet introuvable';
+        broadcast('step_end', { index: i, step });
+        continue;
+      }
+
+      if (step.kind === 'prs') {
+        const res = await runPrAudit(project, step.id, step.dryRun, {
+          appendLog,
+          setActiveChild,
+          provider: step.provider,
+          model: step.model,
+          onUsage: (entries) => recordStepTokenUsage(step, entries),
+        });
+        step.durationMs = Date.now() - t0;
+        step.status = res.outcome === 'échec' ? 'failed' : 'done';
+        step.outcome = res.outcome;
+        step.detail = res.detail;
+      } else {
+        const branchCheck = await ensureWorkBranch(project.path, { autoCheckout: true, branch: workBranch(project) });
+        if (state.stopRequested) {
+          markStepCancelled(i, step);
+          continue;
+        }
+        if (!branchCheck.ok) {
+          appendLog(step.id, `Erreur : ${branchCheck.error}\n`);
+          step.durationMs = Date.now() - t0;
+          step.status = 'failed';
+          step.outcome = 'échec';
+          step.detail = branchCheck.error;
+          broadcast('step_end', { index: i, step });
+          continue;
+        }
+        if (branchCheck.switched) {
+          appendLog(step.id, `Bascule automatique de "${branchCheck.previousBranch}" vers "${branchCheck.branch}".\n\n`);
+        }
+
+        // Un ancien run.mjs ignore « --provider codex » et lancerait Claude avec un modèle GPT.
+        const outdated = (step.provider === 'codex' && !runnerSupports(step.projectPath, 'handleCodexEvent'))
+          || ((step.review || step.kind === 'retry') && !runnerSupports(step.projectPath, 'AIM_RUNNER_V2'))
+          || (workBranch(project) !== 'main' && !runnerSupports(step.projectPath, 'AIM_BRANCH'));
+        if (outdated) {
+          const detail = 'run.mjs du projet trop ancien : Configuration › projet › « Mettre à jour le runner », puis commite';
+          appendLog(step.id, `Erreur : ${detail}.\n`);
+          step.durationMs = Date.now() - t0;
+          step.status = 'failed';
+          step.outcome = 'échec';
+          step.detail = detail;
+          broadcast('step_end', { index: i, step });
+          continue;
+        }
+
+        let lineBuf = '';
+        const handleChunk = (c) => {
+          lineBuf += c.toString('utf8');
+          let nl;
+          while ((nl = lineBuf.indexOf('\n')) !== -1) {
+            const line = lineBuf.slice(0, nl);
+            lineBuf = lineBuf.slice(nl + 1);
+            if (line.includes(USAGE_MARKER)) {
+              const entries = parseUsageMarkerLine(line);
+              if (entries) recordStepTokenUsage(step, entries);
+            } else {
+              appendLog(step.id, `${line}\n`);
+            }
+          }
+        };
+
+        const code = await spawnStreaming('node', step.args, step.projectPath, {
+          env: { AIM_BRANCH: workBranch(project) },
+          onData: handleChunk,
+          onChild: setActiveChild,
+        });
+        if (lineBuf) {
+          if (lineBuf.includes(USAGE_MARKER)) {
+            const entries = parseUsageMarkerLine(lineBuf);
+            if (entries) recordStepTokenUsage(step, entries);
+          } else {
+            appendLog(step.id, lineBuf);
+          }
+        }
+        step.durationMs = Date.now() - t0;
+        const logText = state.logsByStep[step.id] || '';
+        const parsed = parseStepOutcome(logText, code, step.dryRun);
+        step.outcome = parsed.outcome;
+        step.detail = parsed.detail;
+        step.status = parsed.outcome === 'échec' || code !== 0 ? 'failed' : 'done';
+
+        if (step.kind === 'issues' && /Aucune issue auto-improve à corriger/i.test(logText)) {
+          skipRemainingIssuesFor.add(step.projectId);
+        }
+      }
+
+      if (run) run.afterStep(step, await allUsages(true), state.logsByStep[step.id] || '');
+      else await pilotRedo(step, i).catch((err) => console.error('Pilote :', err));
+      broadcast('step_end', { index: i, step });
+    }
+  } finally {
+    state.activeStepIndex = -1;
+    await finishRun();
+  }
+}
+
+async function executeDeploy(project, version) {
+  const step = {
+    id: 'step-deploy-1',
+    projectId: project.id,
+    projectName: project.name,
+    projectPath: project.path,
+    kind: 'deploy',
+    label: project.deployType === 'yunohost' ? `Release & YunoHost v${version}` : `Déploiement prod (${project.workflow})`,
+    status: 'running',
+    outcome: null,
+    detail: '',
+    durationMs: 0,
+  };
+  state.queue = [step];
+  state.stopReason = null;
+  state.logsByStep = { [step.id]: '' };
+  state.tokenUsageByModel = {};
+  beginRun();
+  state.activeStepIndex = 0;
+  broadcast('queue', { queue: state.queue, running: true });
+  broadcast('step_start', { index: 0, step });
+
+  const t0 = Date.now();
+  let res;
+  try {
+    if (project.deployType === 'yunohost') {
+      res = await deployYnh(project, version, step.id, { appendLog, setActiveChild });
+    } else {
+      res = await deployGithubWorkflow(project, step.id, { appendLog, setActiveChild });
+    }
+  } catch (err) {
+    appendLog(step.id, `\nErreur : ${err instanceof Error ? err.message : String(err)}\n`);
+    res = { outcome: 'échec', detail: err instanceof Error ? err.message : String(err) };
+  }
+
+  step.durationMs = Date.now() - t0;
+  step.outcome = res.outcome;
+  step.detail = res.detail;
+  step.status = res.outcome === 'échec' ? 'failed' : 'done';
+  broadcast('step_end', { index: 0, step });
+
+  state.activeStepIndex = -1;
+  await finishRun();
+}
+
+async function finishRun() {
+  clearInterval(saveTimer);
+  state.finishedAt = new Date().toISOString();
+  await persistRun(true);
+  state.running = false;
+  state.waiting = null;
+  allowSleep();
+  if (pilotOffer?.kind === 'switch' && !pilotOffer.redo) setOffer(null);
+
+  broadcast('run_end', { queue: state.queue, finishedAt: state.finishedAt, stopReason: state.stopReason });
+
+  if (state.shutdownOnFinish) {
+    const wasStopped = state.stopRequested;
+    state.shutdownOnFinish = false;
+    broadcast('shutdown_changed', { enabled: false });
+
+    if (wasStopped) {
+      broadcast('shutdown_status', {
+        triggered: false,
+        cancelledByStop: true,
+        message: "Extinction automatique annulée suite à l'arrêt du cycle.",
+      });
+    } else {
+      const res = schedulePcShutdown();
+      broadcast('shutdown_status', {
+        triggered: res.ok,
+        error: res.error,
+        delaySeconds: 15,
+        message: res.ok
+          ? 'Extinction du PC programmée dans 15 secondes.'
+          : `Échec de l'extinction automatique : ${res.error}`,
+      });
+    }
+  }
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let bytes = 0;
+    let settled = false;
+    req.on('data', (c) => {
+      if (settled) return;
+      bytes += c.length;
+      if (bytes > MAX_BODY_BYTES) {
+        settled = true;
+        req.pause();
+        const err = new Error('Corps de requête trop volumineux.');
+        err.status = 413;
+        reject(err);
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        const parsed = raw ? JSON.parse(raw) : {};
+        // Un corps `null`, `0`, `false`, un tableau ou une chaîne ferait planter les routes (ex. /api/stop : body.force)
+        // ou laisserait la requête sans réponse (`if (!body) return;`).
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Corps JSON non objet.');
+        }
+        resolve(parsed);
+      } catch {
+        reject(new Error('JSON invalide.'));
+      }
+    });
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
+async function readJsonBody(req, res) {
+  try {
+    return await readBody(req);
+  } catch (err) {
+    const status = err?.status || 400;
+    if (status === 413) {
+      res.writeHead(413, {
+        'Content-Type': 'application/json; charset=utf-8',
+        Connection: 'close',
+      });
+      res.end(JSON.stringify({ error: err.message || 'Corps de requête trop volumineux.' }));
+    } else {
+      sendJson(res, status, { error: err.message || 'Requête invalide.' });
+    }
+    return null;
+  }
+}
+
+function sendJson(res, status, data) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(data));
+}
+
+/** Le message du commit dit ce qui a été fait ; un commit disparu (rebase) laisse la passe telle quelle. */
+async function addCommitSummaries(projectPath, attempts) {
+  await Promise.all(attempts.map(async (attempt) => {
+    const r = await runAsync('git', ['show', '-s', '--format=%B', attempt.commit], projectPath);
+    if (r.status !== 0) return;
+    const [subject, ...rest] = r.stdout.trim().split('\n');
+    attempt.summary = subject.trim();
+    attempt.body = rest.filter((l) => !/^(Co-Authored-By|Tâche automatique) ?:/i.test(l)).join('\n').trim();
+  }));
+}
+
+async function handleRequest(req, res) {
+  const securityError = validateRequestSecurity(req, PORT, ALLOWED_HOSTS);
+  if (securityError) {
+    return sendJson(res, securityError.status, { error: securityError.error });
+  }
+  const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+
+  if (await handleSetupRoute(req, res, url, {
+    toolRoot: HERE,
+    projectsFile: PROJECTS_FILE,
+    envFile: ENV_FILE,
+    envExampleFile: path.join(HERE, '.env.example'),
+    port: PORT,
+    readJsonBody,
+    sendJson,
+    isBusy: () => state.running || state.starting || state.maintenance,
+  })) return;
+
+  if (req.method === 'GET' && url.pathname === '/api/events') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    });
+    res.write(`event: init\ndata: ${JSON.stringify({
+      running: state.running,
+      queue: state.queue,
+      activeStepIndex: state.activeStepIndex,
+      logsByStep: state.logsByStep,
+      tokenUsageByModel: state.tokenUsageByModel,
+      startedAt: state.startedAt,
+      finishedAt: state.finishedAt,
+      shutdownOnFinish: state.shutdownOnFinish,
+      waiting: state.waiting,
+      stopReason: state.stopReason,
+    })}\n\n`);
+    clients.add(res);
+    res.on('close', () => clients.delete(res));
+    res.on('error', () => clients.delete(res));
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/status') {
+    const projectsList = getProjects();
+    const projects = await Promise.all(projectsList.map(getProjectStatus));
+    return sendJson(res, 200, {
+      running: state.running,
+      shutdownOnFinish: state.shutdownOnFinish,
+      projects,
+    });
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/claude-usage') {
+    const force = url.searchParams.get('force') === '1';
+    const usage = await getClaudeUsage({ force });
+    return sendJson(res, 200, usage);
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/agy-usage') {
+    const force = url.searchParams.get('force') === '1';
+    const usage = await getAgyUsage({ force });
+    return sendJson(res, 200, usage);
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/codex-usage') {
+    const force = url.searchParams.get('force') === '1';
+    const usage = await getCodexUsage({ force });
+    return sendJson(res, 200, usage);
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/models') {
+    const force = url.searchParams.get('force') === '1';
+    const models = await getAvailableModels({ force });
+    return sendJson(res, 200, models);
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/history') {
+    const runs = await listRuns(RUNS_DIR);
+    return sendJson(res, 200, { runs });
+  }
+
+  if (req.method === 'GET' && url.pathname.startsWith('/api/history/')) {
+    const runId = url.pathname.slice('/api/history/'.length);
+    const run = await getRun(RUNS_DIR, runId);
+    if (!run) return sendJson(res, 404, { error: 'Historique introuvable.' });
+    return sendJson(res, 200, { run });
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/map') {
+    const project = getProjects().find((p) => p.id === url.searchParams.get('projectId'));
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    const records = await Promise.all((await listRuns(RUNS_DIR)).map((r) => getRun(RUNS_DIR, r.id)));
+    const map = buildMap(records.filter(Boolean), project.id);
+    await addCommitSummaries(project.path, map.stages.flatMap((s) => s.attempts).filter((a) => a.commit));
+    return sendJson(res, 200, { project: { id: project.id, name: project.name }, ...map });
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/pilot') {
+    const provider = url.searchParams.get('provider');
+    let hint = null;
+    if (pilot.mode !== 'off' && !state.running && Object.hasOwn(PROVIDER_LABELS, provider)) {
+      const change = suggestSwitch(await allUsages(), provider, url.searchParams.get('model') || '');
+      if (change) hint = { ...change, message: switchText(change) };
+    }
+    return sendJson(res, 200, { mode: pilot.mode, offer: pilotOffer, hint });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/pilot') {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    if (body.mode !== undefined) {
+      if (!PILOT_MODES.includes(body.mode)) return sendJson(res, 400, { error: 'Mode inconnu.' });
+      pilot.mode = body.mode;
+      setOffer(null);
+    } else if (pilotOffer && body.key === pilotOffer.key) {
+      const offer = pilotOffer;
+      if (body.accept && offer.kind === 'launch') pilot.launched[offer.key] = offer.left;
+      else pilot.handled.push(offer.key);
+      setOffer(null);
+      if (body.accept && offer.kind === 'launch') {
+        const error = launchFromPilot(offer.provider);
+        if (error) return sendJson(res, 409, { error });
+      } else if (body.accept && offer.kind === 'switch') {
+        for (const step of state.queue) {
+          if (step.status === 'pending' && step.provider === offer.from) switchEngine(step, offer.to);
+        }
+        if (offer.redo && state.running) state.queue.splice(state.activeStepIndex + 1, 0, offer.redo);
+        broadcast('steps', { queue: state.queue });
+        if (offer.redo && !state.running && !state.starting && !state.maintenance) startQueue([offer.redo]);
+      }
+    }
+    await persistPilot();
+    sendJson(res, 200, { ok: true, mode: pilot.mode });
+    pilotTick().catch((err) => console.error('Pilote :', err));
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/patch') {
+    const project = getProjects().find((p) => p.id === url.searchParams.get('projectId'));
+    const patch = project && await readPatch(project.path, url.searchParams.get('id'));
+    return patch ? sendJson(res, 200, patch) : sendJson(res, 404, { error: 'Correctif introuvable.' });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/patch-delete') {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const project = getProjects().find((p) => p.id === body.projectId);
+    if (!project || !await deletePatch(project.path, body.id)) return sendJson(res, 404, { error: 'Correctif introuvable.' });
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/idea') {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const project = getProjects().find((p) => p.id === body.projectId);
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    const title = String(body.title || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (!title) return sendJson(res, 400, { error: 'Écris au moins un titre.' });
+    const details = String(body.details || '').trim().slice(0, 4000);
+    await runAsync('gh', ['label', 'create', 'source:auto-improve', '--color', 'EDEDED', '--force'], project.path);
+    const created = await runAsync(
+      'gh',
+      ['issue', 'create', `--title=${title}`, `--body=${details || title}`, '--label=source:auto-improve'],
+      project.path,
+    );
+    if (created.status !== 0) return sendJson(res, 500, { error: (created.stderr || 'gh issue create en échec').trim() });
+    return sendJson(res, 200, { ok: true, url: created.stdout.trim() });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/shutdown-on-finish') {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    state.shutdownOnFinish = Boolean(body.enabled);
+    broadcast('shutdown_changed', { enabled: state.shutdownOnFinish });
+    return sendJson(res, 200, { ok: true, enabled: state.shutdownOnFinish });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/shutdown-cancel') {
+    const cancelRes = cancelPcShutdown();
+    if (!cancelRes.ok) {
+      return sendJson(res, 500, { ok: false, error: cancelRes.error });
+    }
+    broadcast('shutdown_status', {
+      triggered: false,
+      cancelledByUser: true,
+      message: "Extinction du PC annulée par l'utilisateur.",
+    });
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/run') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Une opération est déjà en cours.' });
+    }
+    state.starting = true;
+    try {
+      const body = await readJsonBody(req, res);
+      if (!body) return;
+      const projects = getProjects();
+      // La simulation et les lancements ciblés ne bouclent jamais.
+      const single = body.dryRun || body.specificIssue || body.specificTask || body.retryPatch;
+      const stop = single ? null : parseUntil(body.until);
+      if (stop?.error) return sendJson(res, 400, { error: stop.error });
+      const run = stop && new UntilRun(stop.until, body, projects);
+      const queue = run ? run.start() : buildQueue(body, projects);
+      if (queue.length === 0) return sendJson(res, 400, { error: 'Aucune étape sélectionnée.' });
+      const unreadable = run && checkReadable(stop.until, queue, await allUsages(true));
+      if (unreadable) return sendJson(res, 400, { error: unreadable });
+      // Seul un cycle complet et réel sert de modèle au pilote.
+      if (!body.dryRun && !body.specificIssue && !body.specificTask && !body.retryPatch) {
+        // Le pilote rejoue un seul tour : une date de fin passée n'aurait plus de sens.
+        const { until, ...replay } = body;
+        pilot.lastRun = replay;
+        persistPilot();
+      }
+      if (pilotOffer) setOffer(null);
+      startQueue(queue, run);
+      return sendJson(res, 200, { ok: true, count: queue.length });
+    } finally {
+      state.starting = false;
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/stop') {
+    const body = await readBody(req).catch(() => ({}));
+    state.stopRequested = true;
+    if (body.force && state.activeChild) {
+      if (process.platform === 'win32') {
+        runSync('taskkill', ['/pid', String(state.activeChild.pid), '/t', '/f']);
+      } else {
+        state.activeChild.kill('SIGKILL');
+      }
+      const activeStep = state.queue[state.activeStepIndex];
+      if (activeStep && activeStep.projectPath && activeStep.kind !== 'prs' && activeStep.kind !== 'deploy') {
+        await removeRunLock(activeStep.projectPath).catch((err) => {
+          console.error(`Impossible de supprimer le verrou d'exécution de ${activeStep.projectId} :`, err);
+        });
+      }
+    }
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/reset') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Impossible pendant une exécution ou une opération de maintenance.' });
+    }
+    state.maintenance = true;
+    try {
+      const body = await readJsonBody(req, res);
+      if (!body) return;
+      const project = getProjects().find((p) => p.id === body.projectId);
+      if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+      const r = await runAsync('node', ['scripts/auto-improve/run.mjs', '--reset'], project.path);
+      return sendJson(res, r.status === 0 ? 200 : 500, {
+        ok: r.status === 0,
+        output: (r.stdout || r.stderr || '').trim(),
+      });
+    } finally {
+      state.maintenance = false;
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/remove-lock') {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const project = getProjects().find((p) => p.id === body.projectId);
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    const projectRunning = state.running && state.queue.some((s) => s.status === 'running' && s.projectId === project.id);
+    if (projectRunning) {
+      return sendJson(res, 409, { error: 'Impossible : une étape est actuellement en cours sur ce projet.' });
+    }
+    try {
+      const result = await removeRunLock(project.path);
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 500, { error: err?.message || 'Impossible de supprimer run.lock.' });
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/commit') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Impossible pendant une exécution ou une opération de maintenance.' });
+    }
+    state.maintenance = true;
+    try {
+      const body = await readJsonBody(req, res);
+      if (!body) return;
+      const project = getProjects().find((p) => p.id === body.projectId);
+      if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+      const branchCheck = await ensureWorkBranch(project.path, { autoCheckout: false, branch: workBranch(project) });
+      if (!branchCheck.ok) {
+        return sendJson(res, 400, { error: branchCheck.error });
+      }
+      const statusRes = await runAsync('git', ['status', '--porcelain'], project.path);
+      if (statusRes.status !== 0 || !statusRes.stdout.trim()) {
+        return sendJson(res, 400, { error: 'Aucune modification à commiter.' });
+      }
+      const msg = String(body.message || '').trim() || 'chore: sauvegarde locale avant auto-improve';
+      const addRes = await runAsync('git', ['add', '-A'], project.path);
+      if (addRes.status !== 0) {
+        return sendJson(res, 500, { error: (addRes.stderr || addRes.stdout || 'git add en échec').trim() });
+      }
+      const commitRes = await runAsync('git', ['commit', '-m', msg], project.path);
+      return sendJson(res, commitRes.status === 0 ? 200 : 500, {
+        ok: commitRes.status === 0,
+        output: (commitRes.stdout || commitRes.stderr || '').trim(),
+        error: commitRes.status === 0 ? undefined : (commitRes.stderr || commitRes.stdout || 'git commit en échec').trim(),
+      });
+    } finally {
+      state.maintenance = false;
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/push') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Impossible pendant une exécution ou une opération de maintenance.' });
+    }
+    state.maintenance = true;
+    try {
+      const body = await readJsonBody(req, res);
+      if (!body) return;
+      const project = getProjects().find((p) => p.id === body.projectId);
+      if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+      const branchCheck = await ensureWorkBranch(project.path, { autoCheckout: false, branch: workBranch(project) });
+      if (!branchCheck.ok) {
+        return sendJson(res, 400, { error: branchCheck.error });
+      }
+      const pushRes = await runAsync('git', ['push', 'origin', workBranch(project)], project.path, { timeoutMs: 60000 });
+      return sendJson(res, pushRes.status === 0 ? 200 : 500, {
+        ok: pushRes.status === 0,
+        output: (pushRes.stdout || pushRes.stderr || '').trim(),
+        error: pushRes.status === 0 ? undefined : (pushRes.stderr || pushRes.stdout || 'git push en échec').trim(),
+      });
+    } finally {
+      state.maintenance = false;
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/deploy') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Une opération est déjà en cours.' });
+    }
+    state.starting = true;
+    try {
+      const body = await readJsonBody(req, res);
+      if (!body) return;
+      const project = getProjects().find((p) => p.id === body.projectId);
+      if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+      if (!project.deployType || project.deployType === 'none') {
+        return sendJson(res, 400, { error: 'Ce projet n’a pas de déploiement configuré.' });
+      }
+      const branchCheck = await ensureWorkBranch(project.path, { autoCheckout: true, branch: workBranch(project) });
+      if (!branchCheck.ok) {
+        return sendJson(res, 400, { error: branchCheck.error });
+      }
+      if (project.deployType === 'yunohost' && project.ynhPath && fs.existsSync(project.ynhPath)) {
+        const ynhCheck = await ensureWorkBranch(project.ynhPath, { autoCheckout: true, branch: project.ynhBranch || 'main' });
+        if (!ynhCheck.ok) {
+          return sendJson(res, 400, { error: `dépôt YunoHost : ${ynhCheck.error}` });
+        }
+      }
+      const statusRes = await runAsync('git', ['status', '--porcelain'], project.path);
+      if (statusRes.status !== 0 || statusRes.stdout.trim()) {
+        return sendJson(res, 400, { error: "Des modifications non commitées existent : commite-les d'abord." });
+      }
+      let version = null;
+      if (project.deployType === 'yunohost') {
+        version = String(body.version || '').trim().replace(/^v/, '');
+        if (!/^\d+\.\d+\.\d+$/.test(version)) {
+          return sendJson(res, 400, { error: 'Version invalide (format attendu : X.Y.Z, ex. 0.3.1).' });
+        }
+      }
+      executeDeploy(project, version).catch((err) => {
+        console.error('Erreur lors du déploiement :', err);
+      });
+      return sendJson(res, 200, { ok: true });
+    } finally {
+      state.starting = false;
+    }
+  }
+
+  // Static files
+  const reqPath = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/+/, '');
+  let filePath = path.resolve(PUBLIC_DIR, reqPath);
+  const rel = path.relative(PUBLIC_DIR, filePath);
+  if (rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    filePath = path.join(PUBLIC_DIR, 'index.html');
+  }
+  const ext = path.extname(filePath);
+  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+  fs.createReadStream(filePath).pipe(res);
+}
+
+const server = http.createServer((req, res) => {
+  handleRequest(req, res).catch((err) => {
+    console.error('Erreur serveur non gérée :', err);
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: err?.message || 'Erreur interne du serveur.' });
+    } else if (!res.destroyed) {
+      res.destroy();
+    }
+  });
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  // Ici seulement : le port est à nous, donc aucun autre serveur n'écrit ces cycles.
+  recoverRuns(RUNS_DIR)
+    .then((n) => { if (n) console.log(`${n} cycle(s) interrompu(s) récupéré(s) dans l'historique.`); })
+    .catch((err) => console.error('Récupération de l’historique impossible :', err));
+  setInterval(() => pilotTick().catch((err) => console.error('Pilote :', err)), PILOT_INTERVAL_MS);
+  const url = `http://127.0.0.1:${PORT}`;
+  console.log(`Auto-Improve Master prêt sur ${url}`);
+  if (!process.argv.includes('--no-open') && process.env.AIM_NO_OPEN !== '1') {
+    const opener = { win32: ['cmd', ['/c', 'start', '', url]], darwin: ['open', [url]] }[process.platform] || ['xdg-open', [url]];
+    const child = spawn(opener[0], opener[1], { detached: true, stdio: 'ignore' });
+    child.on('error', () => {}); // Pas de navigateur (serveur, WSL…) : l'adresse est affichée ci-dessus.
+    child.unref();
+  }
+});

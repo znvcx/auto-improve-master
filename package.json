@@ -1,0 +1,17 @@
+{
+  "name": "auto-improve-master",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Interface web locale qui orchestre l'amélioration automatique de plusieurs projets par Claude Code, Codex CLI ou Antigravity CLI.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "add-project": "node scripts/add-project.mjs",
+    "sync-runners": "node scripts/sync-runners.mjs",
+    "test": "node --test"
+  }
+}

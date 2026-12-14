@@ -1,0 +1,754 @@
+/* Assistant de configuration : prérequis, projets, clés et aide. Chargé après app.js, dont il reprend $, esc et postJson. */
+
+const setupModal = $('setup-modal');
+const setupNav = $('setup-nav');
+const setupBody = $('setup-body');
+const setupButton = $('btn-setup');
+
+const SETUP_VIEWS = [
+  ['welcome', 'Bienvenue'],
+  ['prereq', 'Prérequis'],
+  ['projects', 'Projets'],
+  ['env', 'Clés et réglages'],
+  ['help', 'Comment ça marche'],
+];
+const LEVEL_ICON = { ok: '✓', warn: '!', bad: '✕', off: '–' };
+
+const setupState = {
+  data: null,
+  view: 'welcome',
+  // Formulaire de projet en cours : { mode: 'add' | 'edit', id, path, info, initial, result, error }
+  form: null,
+  browse: null,
+  busy: false,
+};
+
+/* ---------- Données ---------- */
+
+async function loadSetup(force = false) {
+  try {
+    const res = await fetch(`/api/setup${force ? '?force=1' : ''}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Erreur serveur (${res.status})`);
+    setupState.data = data;
+  } catch (err) {
+    setupState.data = { error: err.message, prerequisites: [], projects: [], env: { values: {} } };
+  }
+  renderSetupBadge();
+  return setupState.data;
+}
+
+function prereqLevel() {
+  const items = setupState.data?.prerequisites || [];
+  if (items.some((i) => i.level === 'bad')) return 'bad';
+  if (items.some((i) => i.level === 'warn')) return 'warn';
+  return items.length ? 'ok' : '';
+}
+
+function projectIssues() {
+  return (setupState.data?.projects || []).filter((p) => !p.exists || p.runner !== 'à jour').length;
+}
+
+function renderSetupBadge() {
+  const bad = prereqLevel() === 'bad' || !(setupState.data?.projects || []).length;
+  setupButton.classList.toggle('has-alert', bad);
+  setupButton.title = bad ? 'Configuration à terminer' : 'Prérequis, projets, clés d’API et aide';
+}
+
+/* ---------- Navigation ---------- */
+
+function openSetup(view) {
+  if (view) setupState.view = view;
+  if (!setupModal.open) setupModal.showModal();
+  renderSetup();
+  loadSetup().then(renderSetup);
+}
+
+function goSetup(view) {
+  setupState.view = view;
+  if (view !== 'project') setupState.browse = null;
+  renderSetup();
+  setupBody.scrollTop = 0;
+  setupBody.focus({ preventScroll: true });
+}
+
+function navBadge(view) {
+  const d = setupState.data;
+  if (!d) return '';
+  if (view === 'prereq') {
+    const lvl = prereqLevel();
+    return lvl ? `<span class="su-dot su-${lvl}" aria-label="${lvl === 'ok' ? 'tout est prêt' : 'à vérifier'}">${LEVEL_ICON[lvl]}</span>` : '';
+  }
+  if (view === 'projects') {
+    const n = d.projects.length;
+    const issues = projectIssues();
+    return `<span class="su-count ${n === 0 || issues ? 'su-warn' : ''}">${n}</span>`;
+  }
+  return '';
+}
+
+function renderSetup() {
+  const current = setupState.view === 'project' ? 'projects' : setupState.view;
+  setupNav.innerHTML = SETUP_VIEWS.map(([id, label], i) => `
+    <button type="button" data-view="${id}" aria-current="${id === current ? 'step' : 'false'}">
+      <span class="su-step">${i + 1}</span><span>${label}</span>${navBadge(id)}
+    </button>`).join('');
+  const views = { welcome: viewWelcome, prereq: viewPrereq, projects: viewProjects, project: viewProject, env: viewEnv, help: viewHelp };
+  setupBody.innerHTML = setupState.data?.error && setupState.view !== 'help'
+    ? `<div class="su-alert su-bad">Lecture de la configuration impossible : ${esc(setupState.data.error)}</div>`
+    : (setupState.data ? views[setupState.view]() : '<p class="muted">Lecture de la configuration…</p>');
+}
+
+/* ---------- Petits composants ---------- */
+
+function copyBlock(text) {
+  return `<div class="su-cmd"><pre>${esc(text)}</pre><button type="button" class="btn btn-sm" data-copy="${esc(text)}">Copier</button></div>`;
+}
+
+function tip(html) {
+  return `<p class="su-tip">${html}</p>`;
+}
+
+function field(label, control, help = '') {
+  return `<label class="su-field"><span class="su-label">${label}</span>${control}${help ? `<small class="muted">${help}</small>` : ''}</label>`;
+}
+
+/* ---------- 1. Bienvenue ---------- */
+
+function viewWelcome() {
+  const d = setupState.data;
+  const lvl = prereqLevel();
+  const n = d.projects.length;
+  const step = (done, title, text, view, action) => `
+    <li class="${done ? 'is-done' : ''}">
+      <span class="su-check" aria-hidden="true">${done ? '✓' : ''}</span>
+      <div><strong>${title}</strong><p class="muted">${text}</p></div>
+      ${view ? `<button type="button" class="btn btn-sm ${done ? '' : 'btn-primary'}" data-view="${view}">${action}</button>` : ''}
+    </li>`;
+  return `
+    <h3>Bienvenue dans Auto-Improve Master</h3>
+    <p>Cet outil confie à une IA (Claude, ChatGPT ou Gemini) de <strong>petites améliorations de tes projets</strong>, une à la fois :
+      corriger un bug, combler une faille, ajouter un test, mettre la doc à jour… Chaque changement est vérifié par tes propres tests,
+      puis enregistré dans un commit sur ta machine. <strong>Rien n’est envoyé sur GitHub sans que tu cliques sur « Pousser ».</strong></p>
+    <ol class="su-steps">
+      ${step(lvl === 'ok' || lvl === 'warn', 'Vérifier ton poste', lvl === 'bad' ? 'Il manque quelque chose : on t’explique quoi installer.' : 'Les outils nécessaires sont là.', 'prereq', lvl === 'bad' ? 'Voir ce qui manque' : 'Revoir')}
+      ${step(n > 0, 'Ajouter un projet', n ? `${n} projet${n > 1 ? 's' : ''} configuré${n > 1 ? 's' : ''}.` : 'Choisis un dossier : l’outil devine le reste, tu n’as qu’à relire.', 'projects', n ? 'Gérer' : 'Ajouter')}
+      ${step(false, 'Lancer un premier cycle', 'Ferme cette fenêtre, choisis l’IA, coche ton projet, garde 1 passe et active « Simulation » pour voir sans rien modifier. Puis relance sans simulation.', '', '')}
+    </ol>
+    ${tip('Une question en route ? La rubrique <a href="#" data-view="help">Comment ça marche</a> explique chaque option et les messages d’erreur courants.')}`;
+}
+
+/* ---------- 2. Prérequis ---------- */
+
+function viewPrereq() {
+  const items = setupState.data.prerequisites;
+  const cards = items.map((i) => `
+    <li class="su-item su-${i.level}">
+      <span class="su-dot su-${i.level}" aria-hidden="true">${LEVEL_ICON[i.level]}</span>
+      <div class="su-item-main">
+        <strong>${esc(i.label)}</strong> <span class="muted">${esc(i.detail)}</span>
+        ${i.help && i.level !== 'ok' ? `<div class="su-help">
+          <p>${esc(i.help.text)}${i.help.url ? ` <a href="${esc(safeUrl(i.help.url))}" target="_blank" rel="noreferrer">${esc(new URL(i.help.url).host)} ↗</a>` : ''}</p>
+          ${i.help.command ? copyBlock(i.help.command) : ''}
+        </div>` : ''}
+      </div>
+    </li>`).join('');
+  const lvl = prereqLevel();
+  const summary = lvl === 'bad'
+    ? '<div class="su-alert su-bad">Il manque au moins un élément indispensable (en rouge). Installe-le, puis clique sur « Revérifier ».</div>'
+    : lvl === 'warn'
+      ? '<div class="su-alert su-warn">L’essentiel est là. Les points en orange limitent certaines fonctions : tu peux continuer et y revenir plus tard.</div>'
+      : '<div class="su-alert su-ok">Tout est prêt.</div>';
+  return `
+    <div class="su-head"><h3>Prérequis</h3><button type="button" class="btn btn-sm" data-act="recheck">Revérifier</button></div>
+    ${summary}
+    <ul class="su-list">${cards}</ul>
+    ${tip('Un seul moteur d’IA suffit. Les commandes s’exécutent dans un terminal : <em>PowerShell</em> sous Windows, <em>Terminal</em> sous macOS ou Linux.')}
+    ${tip('<strong>Tu viens d’installer un outil et il reste introuvable ?</strong> Ferme l’outil (la fenêtre du serveur, ou Ctrl+C dans le terminal) et relance-le : il ne voit les nouveaux programmes qu’au démarrage.')}
+    <div class="su-actions"><button type="button" class="btn btn-primary" data-view="projects">Continuer : les projets</button></div>`;
+}
+
+/* ---------- 3. Projets ---------- */
+
+function runnerLine(p) {
+  if (!p.exists) return `<span class="flag-bad">Dossier introuvable : ${esc(p.path)}</span>`;
+  if (p.runner === 'absent') return '<span class="flag-bad">Pas encore préparé : ouvre « Modifier » puis « Enregistrer »</span>';
+  if (p.runner === 'ancien') return '<span class="flag-warn">Le script de l’outil dans ce projet est d’une version plus ancienne</span> <button type="button" class="btn btn-sm" data-act="runner">Mettre à jour</button>';
+  const wrong = p.currentBranch && p.currentBranch !== p.branch
+    ? ` · <span class="flag-warn" title="Au lancement, l’outil bascule sur la branche de travail si tu n’as pas de modifications en cours">actuellement sur ${esc(p.currentBranch)}</span>`
+    : '';
+  return `<span class="su-ok-text">Prêt</span>${wrong}`;
+}
+
+function viewProjects() {
+  const { projects, projectsError } = setupState.data;
+  const list = projects.map((p) => `
+    <li class="su-project" data-id="${esc(p.id)}">
+      <span class="su-color" style="background:${esc(p.color)}"></span>
+      <div class="su-item-main">
+        <strong>${esc(p.name)}</strong> <span class="muted">branche ${esc(p.branch)}${p.deployType !== 'none' ? ` · déploiement ${p.deployType === 'yunohost' ? 'YunoHost' : 'GitHub Actions'}` : ''}</span>
+        <small class="muted su-path">${esc(p.path)}</small>
+        <div>${runnerLine(p)}</div>
+      </div>
+      <div class="su-row-actions">
+        ${p.exists ? '<button type="button" class="btn btn-sm" data-act="edit">Modifier</button>' : ''}
+        <button type="button" class="btn btn-sm btn-danger" data-act="remove">Retirer</button>
+      </div>
+    </li>`).join('');
+  return `
+    <div class="su-head"><h3>Projets</h3><button type="button" class="btn btn-primary" data-act="add">Ajouter un projet</button></div>
+    ${projectsError ? `<div class="su-alert su-bad">${esc(projectsError)}<br><small>Le fichier projects.json, dans le dossier de l’outil, est abîmé. Corrige-le ou supprime-le pour repartir de zéro.</small></div>` : ''}
+    ${projects.length ? `<ul class="su-list">${list}</ul>` : `<div class="su-empty">
+      <p><strong>Aucun projet pour l’instant.</strong></p>
+      <p class="muted">Un projet, c’est un dossier de code suivi par git (un « dépôt »), celui que tu ouvres d’habitude dans ton éditeur.</p>
+      <button type="button" class="btn btn-primary" data-act="add">Ajouter mon premier projet</button></div>`}
+    ${tip('« Retirer » enlève seulement le projet de cette liste : ses fichiers ne sont pas touchés.')}`;
+}
+
+/* ---------- Formulaire de projet ---------- */
+
+function startProjectForm(mode, project) {
+  setupState.form = { mode, id: project?.id || null, path: project?.path || '', entry: project || null, info: null, error: '', result: null };
+  setupState.browse = null;
+  goSetup('project');
+  if (project) inspectPath(project.path);
+}
+
+async function inspectPath(dir) {
+  const form = setupState.form;
+  form.path = dir;
+  form.error = '';
+  form.info = null;
+  form.loading = true;
+  renderSetup();
+  const res = await postJson('/api/setup/inspect', { path: dir, name: form.entry?.name });
+  form.loading = false;
+  if (!res.ok || !res.data.ok) {
+    form.error = res.data.error || 'Analyse impossible.';
+    form.notGit = Boolean(res.data.notGit);
+    form.pendingInfo = res.data.notGit ? res.data : null;
+    form.suggestion = res.data.suggestion || null;
+    if (res.data.path) form.path = res.data.path;
+  } else {
+    form.info = res.data;
+    form.path = res.data.path;
+    form.notGit = false;
+    form.draft = null;
+    form.initial = initialValues(res.data, form.entry);
+  }
+  renderSetup();
+}
+
+/** Valeurs de départ du formulaire : réglages existants, sinon ceux devinés par l'outil. */
+function initialValues(info, entry) {
+  const cfg = info.config || info.proposed;
+  const checks = cfg.checks || [];
+  const protectedPaths = cfg.protectedPaths
+    || (info.config ? String(cfg.protectedText || '').split(/\s*,\s*/).filter((s) => s && s !== 'aucun') : info.proposed.protectedPaths);
+  return {
+    name: entry?.name || info.suggestedName,
+    color: entry?.color || '#38bdf8',
+    branch: entry?.branch || info.suggestedBranch,
+    stack: cfg.stack || '',
+    contextFile: cfg.contextFile || 'README.md',
+    projectRule: cfg.projectRule || '',
+    jsLint: checks.some((c) => c.kind === 'js-lint'),
+    phpLint: checks.some((c) => c.kind === 'php-lint'),
+    commands: checks.filter((c) => c.command).map((c) => c.command).join('\n'),
+    protectedPaths: protectedPaths.join('\n'),
+    deployType: entry?.deployType || 'none',
+    workflow: entry?.workflow || info.workflows[0] || '',
+    githubRepo: entry?.githubRepo || '',
+    ynhAppName: entry?.ynhAppName || '',
+    ynhPath: entry?.ynhPath || '',
+    ynhSshHost: entry?.ynhSshHost || '',
+    ynhRepoUrl: entry?.ynhRepoUrl || '',
+    ynhBranch: entry?.ynhBranch || '',
+  };
+}
+
+function viewBrowser() {
+  const b = setupState.browse;
+  if (!b) return '';
+  if (b.loading) return '<div class="su-browser"><p class="muted">Lecture du dossier…</p></div>';
+  if (b.error) return `<div class="su-browser"><p class="flag-bad">${esc(b.error)}</p><button type="button" class="btn btn-sm" data-browse-home>Revenir au dossier personnel</button></div>`;
+  const rows = b.entries.map((e) => `
+    <li><button type="button" data-browse="${esc(e.path)}" class="${e.isGit ? 'is-git' : ''}">
+      <span aria-hidden="true">${e.isGit ? '◆' : '▸'}</span> ${esc(e.name)}${e.isGit ? ' <small>dépôt git</small>' : ''}</button></li>`).join('');
+  const up = b.parent !== null && b.parent !== undefined
+    ? `<button type="button" class="btn btn-sm" data-browse="${esc(b.parent)}" ${b.parent === '' ? 'data-drives' : ''}>↑ Dossier parent</button>` : '';
+  return `<div class="su-browser">
+    <div class="su-browser-bar">${up}<button type="button" class="btn btn-sm" data-browse-home>Dossier personnel</button>
+      <code title="${esc(b.dir)}">${esc(b.dir || 'Lecteurs')}</code></div>
+    <ul>${rows || '<li class="muted">Aucun sous-dossier.</li>'}</ul>
+    <div class="su-browser-bar">
+      ${b.dir ? `<button type="button" class="btn btn-sm btn-primary" data-pick="${esc(b.dir)}">Choisir ce dossier${b.isGit ? '' : ' (pas un dépôt git)'}</button>` : ''}
+      <button type="button" class="btn btn-sm" data-browse-close>Fermer</button>
+      <small class="muted">◆ = dépôt git. Clique un dépôt pour le choisir directement, un autre dossier pour y entrer.</small>
+    </div></div>`;
+}
+
+async function browseTo(dir, drives = false) {
+  setupState.browse = { loading: true };
+  renderSetup();
+  try {
+    const q = new URLSearchParams({ dir: dir || '' });
+    if (drives) q.set('drives', '1');
+    const res = await fetch(`/api/setup/browse?${q}`);
+    const data = await res.json();
+    setupState.browse = res.ok ? data : { error: data.error || 'Lecture impossible.' };
+  } catch {
+    setupState.browse = { error: 'Serveur injoignable.' };
+  }
+  renderSetup();
+}
+
+function folderStep() {
+  const f = setupState.form;
+  const win = setupState.data.platform === 'win32';
+  const example = win ? 'C:\\Users\\toi\\projets\\mon-site' : '~/projets/mon-site';
+  const howToCopy = win
+    ? 'Dans l’Explorateur : clic droit sur le dossier › « Copier en tant que chemin d’accès », puis colle ici.'
+    : 'Dans le Finder : clic droit sur le dossier en maintenant Option › « Copier … en tant que chemin d’accès ».';
+  let status = '';
+  if (f.loading) status = '<p class="muted">Analyse du dossier…</p>';
+  else if (f.error) {
+    status = `<div class="su-alert su-bad">${esc(f.error)}
+      ${f.suggestion ? `<div><button type="button" class="btn btn-sm" data-pick="${esc(f.suggestion)}">Utiliser ${esc(f.suggestion)}</button></div>` : ''}
+      ${f.notGit ? `<p>Un projet doit être suivi par git pour que chaque modification de l’IA soit un commit que tu peux annuler.</p>
+        <label class="su-inline"><input type="checkbox" id="su-init-git"> Créer un dépôt git dans ce dossier à l’enregistrement</label>
+        <div><button type="button" class="btn btn-sm" data-act="force-form">Continuer avec ce dossier</button></div>` : ''}
+    </div>`;
+  }
+  return `
+    <section class="su-section">
+      <h4>1. Le dossier du projet</h4>
+      <div class="su-path-row">
+        <input id="su-path" type="text" value="${esc(f.path)}" placeholder="${esc(example)}" aria-label="Chemin du dossier" spellcheck="false">
+        <button type="button" class="btn" data-act="browse">Parcourir…</button>
+        <button type="button" class="btn btn-primary" data-act="inspect">Analyser</button>
+      </div>
+      <small class="muted">${howToCopy}</small>
+      ${viewBrowser()}
+      ${status}
+    </section>`;
+}
+
+function viewProject() {
+  const f = setupState.form;
+  if (!f) return viewProjects();
+  if (f.result) return viewProjectResult();
+  const back = '<button type="button" class="btn btn-sm" data-view="projects">← Projets</button>';
+  const title = f.mode === 'edit' ? `Modifier ${esc(f.entry.name)}` : 'Ajouter un projet';
+  const header = `<div class="su-head"><h3>${title}</h3>${back}</div>`;
+  if (f.mode === 'add' && !f.info) return header + folderStep();
+  if (f.mode === 'edit' && !f.info) return header + (f.error ? `<div class="su-alert su-bad">${esc(f.error)}</div>` : '<p class="muted">Lecture du projet…</p>');
+  return header + (f.mode === 'add' ? folderStep() : `<p class="muted su-path">${esc(f.path)}</p>`) + projectFormBody();
+}
+
+function projectFormBody() {
+  const f = setupState.form;
+  const { info } = f;
+  if (!f.initial) f.initial = initialValues(info, null);
+  const v = f.draft || f.initial;
+  const branchOptions = [...new Set([v.branch, ...info.branches, 'main'])].filter(Boolean);
+  const contextOptions = [...new Set([v.contextFile, ...info.contextFiles])];
+  const deploy = (type, label, desc) => `<label class="su-radio"><input type="radio" name="su-deploy" value="${type}" ${v.deployType === type ? 'checked' : ''}><span><strong>${label}</strong><small class="muted">${desc}</small></span></label>`;
+  const runnerNote = info.runner === 'ancien'
+    ? tip('Le script de l’outil dans ce projet est d’une version plus ancienne : il sera conservé. Utilise « Mettre à jour » dans la liste des projets pour le remplacer.')
+    : '';
+
+  return `
+  <form id="su-project-form" class="su-form">
+    <section class="su-section">
+      <h4>2. Comment l’appeler</h4>
+      <div class="su-grid">
+        ${field('Nom affiché', `<input id="su-name" type="text" maxlength="80" required value="${esc(v.name)}">`)}
+        ${field('Couleur', `<input id="su-color" type="color" value="${esc(v.color.length === 7 ? v.color : '#38bdf8')}">`)}
+      </div>
+    </section>
+
+    <section class="su-section">
+      <h4>3. Sur quelle branche travailler</h4>
+      ${field('Branche de travail', `<input id="su-branch" type="text" list="su-branches" required value="${esc(v.branch)}" spellcheck="false">
+        <datalist id="su-branches">${branchOptions.map((b) => `<option value="${esc(b)}">`).join('')}</datalist>`,
+        `Les commits de l’IA sont faits sur cette branche, et l’outil y bascule tout seul au lancement si tu n’as rien en cours.
+         Branches de ce dépôt : ${info.branches.length ? info.branches.map((b) => `<code>${esc(b)}</code>`).join(' ') : 'aucune (dépôt vide)'}.`)}
+      ${tip('Prudent : crée une branche dédiée (par exemple <code>auto-improve</code>) et fusionne-la après relecture. Direct : choisis ta branche principale (<code>main</code> ou <code>master</code>).')}
+    </section>
+
+    <section class="su-section">
+      <h4>4. Ce que l’IA doit savoir</h4>
+      <div class="su-grid">
+        ${field('Technologies', `<input id="su-stack" type="text" value="${esc(v.stack)}" placeholder="Node.js (React), PHP 8 + MySQL…">`, 'Deviné d’après tes fichiers : corrige si besoin.')}
+        ${field('Fichier qui décrit le projet', `<input id="su-context" type="text" list="su-contexts" value="${esc(v.contextFile)}" spellcheck="false">
+          <datalist id="su-contexts">${contextOptions.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>`, 'L’IA le lit en premier. Un README qui explique l’architecture et les commandes aide beaucoup.')}
+      </div>
+      ${field('Règles du projet', `<textarea id="su-rule" rows="3" maxlength="4000">${esc(v.projectRule)}</textarea>`,
+        'Tout ce qu’un nouveau développeur devrait savoir : conventions, ce qu’il ne faut jamais faire, langue des textes. Exemple : « Pas de nouvelle dépendance, textes en français, toute requête SQL passe par lib/db.php. »')}
+    </section>
+
+    <section class="su-section">
+      <h4>5. Comment vérifier un changement</h4>
+      <p class="muted">Après chaque modification, ces vérifications doivent réussir ; sinon tout est annulé automatiquement. Plus elles sont complètes, plus tu peux faire confiance aux commits.</p>
+      <div class="su-checks">
+        <label class="su-inline"><input id="su-jslint" type="checkbox" ${v.jsLint ? 'checked' : ''}> Syntaxe des fichiers JavaScript modifiés (<code>node --check</code>)</label>
+        <label class="su-inline"><input id="su-phplint" type="checkbox" ${v.phpLint ? 'checked' : ''}> Syntaxe des fichiers PHP modifiés (<code>php -l</code>)</label>
+      </div>
+      ${field('Commandes à lancer, une par ligne', `<textarea id="su-commands" rows="3" spellcheck="false" placeholder="npm test&#10;npm run lint">${esc(v.commands)}</textarea>`,
+        'Lancées depuis le dossier du projet. Tes tests, ton linter, une compilation… Elles doivent se terminer seules (pas de mode « watch »).')}
+    </section>
+
+    <section class="su-section">
+      <h4>6. Ce que l’IA ne doit jamais modifier</h4>
+      ${field('Fichiers et dossiers protégés, un par ligne', `<textarea id="su-protected" rows="3" spellcheck="false">${esc(v.protectedPaths)}</textarea>`,
+        'Chemins depuis la racine du projet. Termine par / pour un dossier entier, * remplace n’importe quels caractères. Exemples : <code>.env*</code>, <code>migrations/</code>, <code>package-lock.json</code>. Si l’IA y touche, son changement est annulé.')}
+    </section>
+
+    <section class="su-section">
+      <h4>7. Déploiement <span class="muted">(facultatif)</span></h4>
+      <div class="su-radios">
+        ${deploy('none', 'Aucun', 'Tu publies toi-même. Le plus courant.')}
+        ${deploy('github-workflow', 'GitHub Actions', 'Un bouton « Déployer » pousse la branche puis lance ton workflow.')}
+        ${deploy('yunohost', 'YunoHost', 'Publie une version et met à jour l’app sur ton serveur YunoHost.')}
+      </div>
+      <div class="su-deploy" data-deploy="github-workflow" ${v.deployType === 'github-workflow' ? '' : 'hidden'}>
+        ${field('Fichier du workflow', `<input id="su-workflow" type="text" list="su-workflows" value="${esc(v.workflow)}" placeholder="deploy.yml" spellcheck="false">
+          <datalist id="su-workflows">${info.workflows.map((w) => `<option value="${esc(w)}">`).join('')}</datalist>`,
+          info.workflows.length ? `Trouvés dans .github/workflows : ${info.workflows.map((w) => `<code>${esc(w)}</code>`).join(' ')}` : 'Aucun fichier dans .github/workflows pour l’instant.')}
+      </div>
+      <div class="su-deploy su-grid" data-deploy="yunohost" ${v.deployType === 'yunohost' ? '' : 'hidden'}>
+        ${field('Nom de l’app YunoHost', `<input id="su-ynh-app" type="text" value="${esc(v.ynhAppName)}" placeholder="monapp">`)}
+        ${field('Dossier du paquet YunoHost (dépôt *_ynh)', `<input id="su-ynh-path" type="text" value="${esc(v.ynhPath)}" spellcheck="false">`)}
+        ${field('Hôte SSH du serveur', `<input id="su-ynh-host" type="text" value="${esc(v.ynhSshHost)}" placeholder="mon-serveur">`, 'Nom défini dans ~/.ssh/config, avec une clé SSH. Vide : la commande de mise à jour est affichée, à lancer toi-même.')}
+        ${field('URL du paquet sur GitHub', `<input id="su-ynh-url" type="text" value="${esc(v.ynhRepoUrl)}" placeholder="https://github.com/toi/monapp_ynh">`)}
+        ${field('Dépôt GitHub de l’app', `<input id="su-gh-repo" type="text" value="${esc(v.githubRepo)}" placeholder="toi/monapp">`, 'Vide : déduit du dépôt du projet.')}
+        ${field('Branche du paquet', `<input id="su-ynh-branch" type="text" value="${esc(v.ynhBranch)}" placeholder="main">`)}
+      </div>
+    </section>
+
+    <section class="su-section">
+      <label class="su-inline"><input id="su-commit" type="checkbox" checked>
+        Commiter les fichiers de l’outil dans le projet (dossier <code>scripts/auto-improve</code> et <code>.gitignore</code>)</label>
+      <small class="muted">Recommandé : un cycle refuse de démarrer tant qu’il reste des modifications non commitées. Tes autres fichiers ne sont pas inclus.</small>
+      ${runnerNote}
+    </section>
+
+    <div id="su-form-error" class="su-alert su-bad" role="alert" ${f.saveError ? '' : 'hidden'}>${esc(f.saveError || '')}</div>
+    <div class="su-actions">
+      <button type="submit" class="btn btn-primary" ${setupState.busy ? 'disabled' : ''}>${f.mode === 'edit' ? 'Enregistrer' : 'Ajouter le projet'}</button>
+      <button type="button" class="btn" data-view="projects">Annuler</button>
+    </div>
+  </form>`;
+}
+
+function readProjectForm() {
+  const val = (id) => $(id)?.value ?? '';
+  const lines = (id) => val(id).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const deployType = setupBody.querySelector('input[name="su-deploy"]:checked')?.value || 'none';
+  const current = {
+    name: val('su-name').trim(), color: val('su-color'), branch: val('su-branch').trim(),
+    stack: val('su-stack').trim(), contextFile: val('su-context').trim(), projectRule: val('su-rule').trim(),
+    jsLint: $('su-jslint').checked, phpLint: $('su-phplint').checked,
+    commands: lines('su-commands').join('\n'), protectedPaths: lines('su-protected').join('\n'),
+    deployType,
+  };
+  const entry = { name: current.name, color: current.color, branch: current.branch, deployType };
+  if (deployType === 'github-workflow') entry.workflow = val('su-workflow').trim();
+  if (deployType === 'yunohost') {
+    Object.assign(entry, {
+      ynhAppName: val('su-ynh-app').trim(), ynhPath: val('su-ynh-path').trim(), ynhSshHost: val('su-ynh-host').trim(),
+      ynhRepoUrl: val('su-ynh-url').trim(), githubRepo: val('su-gh-repo').trim(), ynhBranch: val('su-ynh-branch').trim(),
+    });
+  }
+  // Seuls les réglages modifiés sont envoyés : un config.json écrit à la main garde ses particularités.
+  const init = setupState.form.initial;
+  const isNew = !setupState.form.info?.config;
+  const changed = (k) => isNew || current[k] !== init[k];
+  const config = {};
+  for (const k of ['stack', 'contextFile', 'projectRule']) if (changed(k)) config[k] = current[k];
+  if (changed('jsLint') || changed('phpLint') || changed('commands')) {
+    config.checks = { jsLint: current.jsLint, phpLint: current.phpLint, commands: lines('su-commands') };
+  }
+  if (changed('protectedPaths')) config.protectedPaths = lines('su-protected');
+  return { entry, config };
+}
+
+async function saveProjectForm() {
+  const f = setupState.form;
+  const { entry, config } = readProjectForm();
+  if (!entry.name || !entry.branch) {
+    f.saveError = 'Le nom et la branche sont obligatoires.';
+    renderSetup();
+    return;
+  }
+  setupState.busy = true;
+  f.saveError = '';
+  renderSetup();
+  const res = await postJson('/api/setup/project', {
+    mode: f.mode, id: f.id, path: f.path, entry, config,
+    commit: $('su-commit')?.checked ?? true,
+    initGit: Boolean(f.initGit),
+  });
+  setupState.busy = false;
+  if (!res.ok) {
+    // Les valeurs saisies sont gardées : on les réinjecte avant de réafficher.
+    f.draft = flattenForm();
+    f.saveError = res.data.error || 'Enregistrement impossible.';
+    renderSetup();
+    return;
+  }
+  f.result = res.data;
+  await loadSetup();
+  renderSetup();
+  if (typeof refreshStatus === 'function') refreshStatus();
+}
+
+/** Valeurs actuelles du formulaire, au format de initialValues. */
+function flattenForm() {
+  const val = (id) => $(id)?.value ?? '';
+  return {
+    name: val('su-name'), color: val('su-color'), branch: val('su-branch'), stack: val('su-stack'), contextFile: val('su-context'),
+    projectRule: val('su-rule'), jsLint: $('su-jslint')?.checked, phpLint: $('su-phplint')?.checked, commands: val('su-commands'),
+    protectedPaths: val('su-protected'),
+    deployType: setupBody.querySelector('input[name="su-deploy"]:checked')?.value || 'none',
+    workflow: val('su-workflow'), ynhAppName: val('su-ynh-app'), ynhPath: val('su-ynh-path'), ynhSshHost: val('su-ynh-host'),
+    ynhRepoUrl: val('su-ynh-url'), githubRepo: val('su-gh-repo'), ynhBranch: val('su-ynh-branch'),
+  };
+}
+
+function viewProjectResult() {
+  const { result, mode } = setupState.form;
+  const p = result.project;
+  const files = result.files.map(([file, status]) => `<li><code>${esc(file)}</code> <span class="muted">${esc(status)}</span></li>`).join('');
+  let commit = '';
+  if (result.commit?.ok && result.commit.committed) commit = '<div class="su-alert su-ok">Fichiers commités dans le projet.</div>';
+  else if (result.commit?.ok) commit = '<div class="su-alert su-ok">Rien de nouveau à commiter.</div>';
+  else if (result.commit) commit = `<div class="su-alert su-warn">Commit non effectué : ${esc(result.commit.error)}<br><small>Tu peux aussi utiliser le bouton « Commiter » sur la ligne du projet.</small></div>`;
+  else commit = '<div class="su-alert su-warn">Pense à commiter <code>scripts/auto-improve</code> et <code>.gitignore</code> avant le premier cycle.</div>';
+  return `
+    <div class="su-head"><h3>${mode === 'edit' ? 'Réglages enregistrés' : `${esc(p.name)} est ajouté`}</h3></div>
+    ${(result.warnings || []).map((w) => `<div class="su-alert su-ok">${esc(w)}</div>`).join('')}
+    ${commit}
+    <details><summary>Fichiers du projet</summary><ul class="su-files">${files}</ul></details>
+    <h4>Et maintenant ?</h4>
+    <ol class="su-next">
+      <li>Ferme cette fenêtre : ${esc(p.name)} apparaît dans « Sur quels projets ? ».</li>
+      <li>Choisis une IA en haut à gauche, garde <strong>1 passe</strong> et active <strong>Simulation</strong> pour voir quelle tâche serait faite.</li>
+      <li>Relance sans simulation. Le résultat s’affiche dans « Suivi » ; chaque réussite est un commit sur <code>${esc(p.branch)}</code>, à relire puis pousser avec « Pousser ».</li>
+      <li>Le catalogue des tâches (« Détails › Choisir une tâche ») est générique : adapte <code>scripts/auto-improve/tasks.json</code> à ton projet quand tu veux.</li>
+    </ol>
+    <div class="su-actions">
+      <button type="button" class="btn btn-primary" data-act="close">Fermer et lancer</button>
+      <button type="button" class="btn" data-view="projects">Retour aux projets</button>
+      ${mode === 'add' ? '<button type="button" class="btn" data-act="add">Ajouter un autre projet</button>' : ''}
+    </div>`;
+}
+
+/* ---------- 4. Clés et réglages ---------- */
+
+function viewEnv() {
+  const e = setupState.data.env.values;
+  const secret = (key, label, help) => {
+    const s = e[key] || {};
+    return `<div class="su-field">
+      <span class="su-label">${label} ${s.set ? `<span class="su-ok-text">définie (${esc(s.hint)})</span>` : '<span class="muted">non définie</span>'}</span>
+      <div class="su-path-row">
+        <input type="password" data-env="${key}" autocomplete="off" spellcheck="false" placeholder="${s.set ? 'Laisser vide pour garder la clé actuelle' : 'Coller la clé ici'}">
+        ${s.set ? `<label class="su-inline"><input type="checkbox" data-env-clear="${key}"> Effacer</label>` : ''}
+      </div>
+      <small class="muted">${help}</small></div>`;
+  };
+  return `
+    <div class="su-head"><h3>Clés et réglages</h3></div>
+    <p>Rien n’est obligatoire ici. <strong>Sans clé, chaque IA utilise la connexion de son outil</strong> (ton abonnement Claude, ChatGPT ou Google), et c’est le plus simple.
+      Ces réglages sont enregistrés dans le fichier <code>.env</code> du dossier de l’outil, qui reste sur ton ordinateur : il n’est jamais commité ni envoyé.</p>
+    <form id="su-env-form" class="su-form">
+      <section class="su-section">
+        <h4>Clés d’API</h4>
+        ${secret('ANTHROPIC_API_KEY', 'Clé Anthropic (Claude)', 'Seulement si tu préfères payer à l’usage sur console.anthropic.com plutôt que ton abonnement. L’affichage des quotas d’abonnement Claude n’a alors plus de sens.')}
+        ${secret('OPENAI_API_KEY', 'Clé OpenAI (Codex / ChatGPT)', 'Même principe, sur platform.openai.com.')}
+        ${secret('GH_TOKEN', 'Jeton GitHub', 'Remplace « gh auth login ». Jeton créé sur github.com › Settings › Developer settings, avec les droits repo et workflow.')}
+      </section>
+      <section class="su-section">
+        <h4>Serveur</h4>
+        <div class="su-grid">
+          ${field('Port', `<input type="number" min="1024" max="65535" data-env="PORT" value="${esc(e.PORT?.value || '')}" placeholder="4100">`, `Actuellement ${esc(setupState.data.port)}. À changer seulement si 4100 est déjà pris ; redémarrage nécessaire.`)}
+          <label class="su-inline su-field"><input type="checkbox" data-env-flag="AIM_NO_OPEN" ${e.AIM_NO_OPEN?.value === '1' ? 'checked' : ''}> Ne pas ouvrir le navigateur au démarrage</label>
+        </div>
+      </section>
+      <div id="su-env-feedback" role="status"></div>
+      <div class="su-actions"><button type="submit" class="btn btn-primary">Enregistrer</button></div>
+    </form>`;
+}
+
+async function saveEnvForm() {
+  const values = {};
+  setupBody.querySelectorAll('[data-env]').forEach((input) => {
+    const key = input.dataset.env;
+    const v = input.value.trim();
+    if (input.type === 'password') { if (v) values[key] = v; } else values[key] = v;
+  });
+  setupBody.querySelectorAll('[data-env-clear]').forEach((c) => { if (c.checked) values[c.dataset.envClear] = ''; });
+  setupBody.querySelectorAll('[data-env-flag]').forEach((c) => { values[c.dataset.envFlag] = c.checked ? '1' : ''; });
+  const res = await postJson('/api/setup/env', { values });
+  const fb = $('su-env-feedback');
+  if (!res.ok) {
+    fb.innerHTML = `<div class="su-alert su-bad">${esc(res.data.error || 'Enregistrement impossible.')}</div>`;
+    return;
+  }
+  setupState.data.env = res.data.env;
+  renderSetup();
+  $('su-env-feedback').innerHTML = res.data.restartNeeded
+    ? '<div class="su-alert su-warn">Enregistré. Le nouveau port sera utilisé au prochain démarrage de l’outil.</div>'
+    : '<div class="su-alert su-ok">Enregistré. Les clés servent dès le prochain cycle.</div>';
+  loadSetup(true).then(renderSetupBadge);
+}
+
+/* ---------- 5. Comment ça marche ---------- */
+
+function viewHelp() {
+  const qa = (q, a) => `<details class="su-faq"><summary>${q}</summary><div>${a}</div></details>`;
+  return `
+    <h3>Comment ça marche</h3>
+    <h4>Le principe</h4>
+    <p>Chaque projet a un <strong>catalogue de tâches</strong> (sécurité, bugs, performance, tests, documentation…).
+      Une <strong>passe</strong> = l’IA choisie traite la tâche suivante du catalogue, avec une consigne simple : corriger <em>un</em> problème réel et vérifié, avec le minimum de changements.</p>
+    <ol class="su-next">
+      <li>L’outil vérifie que le projet est propre (rien de non commité) et sur sa branche de travail.</li>
+      <li>L’IA lit le projet et propose une correction.</li>
+      <li>L’outil contrôle : taille limitée, aucun fichier protégé touché, tes vérifications au vert.</li>
+      <li>Tout est bon : un commit local. Sinon : retour arrière complet, et le correctif est gardé dans « Correctifs refusés » pour que tu puisses le relire.</li>
+    </ol>
+    <p>Les problèmes trop gros pour être corrigés seuls deviennent des <strong>issues GitHub</strong> (label <code>source:auto-improve</code>), que l’option « Corriger les issues » traite aux cycles suivants.
+      <strong>Rien n’est poussé sur GitHub sans ton clic sur « Pousser ».</strong></p>
+
+    <h4>Les réglages du cycle</h4>
+    ${qa('Simulation', 'Affiche la tâche qui serait faite, sans lancer l’IA ni modifier quoi que ce soit. Idéal pour un premier essai.')}
+    ${qa('Passes d’amélioration', 'Nombre de tâches du catalogue traitées par projet. Commence par 1 pour voir le résultat.')}
+    ${qa('Corriger les issues / Analyser les PR', 'Corrige les issues GitHub marquées <code>source:auto-improve</code> (dont tes « Idées »), et relit les pull requests ouvertes. Nécessite gh connecté.')}
+    ${qa('Contre-expertise', 'Une deuxième IA relit le changement avant le commit ; s’il est refusé, rien n’est commité. Plus sûr, mais consomme deux fois plus.')}
+    ${qa('Pilote par quota', 'Surveille les quotas de tes abonnements : remplace une IA épuisée, et propose d’utiliser un quota qui va être remis à zéro.')}
+    ${qa('Durée du cycle', 'Un nombre de passes fixe, ou des tours successifs jusqu’à une heure donnée ou jusqu’à épuisement d’un quota.')}
+    ${qa('Idée', 'Le bouton « Idée » sur un projet crée une issue GitHub que l’IA traitera au prochain cycle « Corriger les issues ».')}
+
+    <h4>En cas de souci</h4>
+    ${qa('« La commande claude (ou codex, agy) est introuvable »', 'L’outil n’est pas installé, ou l’a été après le démarrage de l’outil : relance l’outil. Vérifie dans <a href="#" data-view="prereq">Prérequis</a>.')}
+    ${qa('« Des modifications non commitées existent »', 'Le projet doit être propre avant un passage, pour que chaque changement de l’IA soit isolé. Utilise « Commiter » sur la ligne du projet, ou range tes modifications (git stash).')}
+    ${qa('« Branche active X au lieu de Y »', 'Le projet est sur une autre branche que sa branche de travail, avec des modifications en cours : l’outil ne bascule pas tout seul dans ce cas. Commite ou range tes modifications, ou change la branche de travail dans <a href="#" data-view="projects">Projets › Modifier</a>.')}
+    ${qa('« run.mjs du projet trop ancien »', 'Le script de l’outil dans le projet date d’une version précédente. <a href="#" data-view="projects">Projets</a> › « Mettre à jour ».')}
+    ${qa('« Verrouillé (run.lock) »', 'Un passage précédent a été interrompu brutalement. Vérifie qu’aucun cycle ne tourne, puis « Déverrouiller ».')}
+    ${qa('« GitHub injoignable »', 'gh n’est pas installé ou pas connecté, ou le projet n’a pas de dépôt GitHub (remote origin). Les passes du catalogue fonctionnent quand même.')}
+    ${qa('Rien n’est commité, « rien à faire »', 'Normal de temps en temps : l’IA n’a rien trouvé de sûr à corriger sur cet axe. La passe suivante prendra une autre tâche.')}
+    ${qa('Je veux annuler ce que l’IA a fait', 'Chaque réussite est un commit séparé : <code>git revert &lt;commit&gt;</code>, ou <code>git reset --hard origin/&lt;branche&gt;</code> tant que rien n’est poussé.')}
+
+    <h4>Pour aller plus loin</h4>
+    <p class="muted">Le catalogue de tâches est dans <code>scripts/auto-improve/tasks.json</code> de chaque projet : ajoute tes propres axes (id, area, title, focus). Le guide complet est dans le README du dépôt de l’outil.</p>`;
+}
+
+/* ---------- Événements ---------- */
+
+setupButton.addEventListener('click', () => openSetup());
+document.addEventListener('click', (e) => {
+  const opener = e.target.closest('[data-open-setup]');
+  if (opener) openSetup(opener.dataset.openSetup);
+});
+setupModal.querySelector('[data-close]').addEventListener('click', () => setupModal.close());
+setupModal.addEventListener('close', () => { if (typeof refreshStatus === 'function') refreshStatus(); });
+
+setupNav.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-view]');
+  if (btn) goSetup(btn.dataset.view);
+});
+
+setupBody.addEventListener('click', async (e) => {
+  const view = e.target.closest('[data-view]');
+  if (view) { e.preventDefault(); goSetup(view.dataset.view); return; }
+
+  const copy = e.target.closest('[data-copy]');
+  if (copy) {
+    try { await navigator.clipboard.writeText(copy.dataset.copy); copy.textContent = 'Copié'; } catch { copy.textContent = 'Sélectionne et copie'; }
+    setTimeout(() => { copy.textContent = 'Copier'; }, 1500);
+    return;
+  }
+
+  const browse = e.target.closest('[data-browse]');
+  if (browse) {
+    const entry = setupState.browse?.entries?.find((x) => x.path === browse.dataset.browse);
+    // Un dépôt git se choisit d'un clic ; un autre dossier s'ouvre.
+    if (entry?.isGit) { setupState.browse = null; inspectPath(entry.path); } else browseTo(browse.dataset.browse, browse.hasAttribute('data-drives'));
+    return;
+  }
+  if (e.target.closest('[data-browse-home]')) { browseTo(''); return; }
+  if (e.target.closest('[data-browse-close]')) { setupState.browse = null; renderSetup(); return; }
+  const pick = e.target.closest('[data-pick]');
+  if (pick) { setupState.browse = null; inspectPath(pick.dataset.pick); return; }
+
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (!act) return;
+  const row = e.target.closest('[data-id]');
+  const project = row && setupState.data.projects.find((p) => p.id === row.dataset.id);
+
+  if (act === 'recheck') {
+    e.target.disabled = true;
+    e.target.textContent = 'Vérification…';
+    await loadSetup(true);
+    renderSetup();
+  } else if (act === 'add') startProjectForm('add');
+  else if (act === 'edit' && project) startProjectForm('edit', project);
+  else if (act === 'remove' && project) {
+    if (!window.confirm(`Retirer ${project.name} de la liste ?\n\nSes fichiers ne sont pas modifiés ; tu pourras l’ajouter à nouveau.`)) return;
+    const res = await postJson('/api/setup/project/remove', { id: project.id });
+    if (!res.ok) window.alert(res.data.error || 'Impossible de retirer le projet.');
+    await loadSetup();
+    renderSetup();
+  } else if (act === 'runner' && project) {
+    const commit = window.confirm(`Mettre à jour le script de l’outil dans ${project.name} ?\n\nOK : mettre à jour et commiter ce fichier.\nAnnuler : ne rien faire.`);
+    if (!commit) return;
+    const res = await postJson('/api/setup/project/runner', { id: project.id, commit: true });
+    if (!res.ok) window.alert(res.data.error || 'Mise à jour impossible.');
+    else if (res.data.commit && !res.data.commit.ok) window.alert(`Mis à jour, mais pas commité : ${res.data.commit.error}`);
+    await loadSetup();
+    renderSetup();
+  } else if (act === 'browse') {
+    const typed = $('su-path')?.value.trim();
+    browseTo(typed || setupState.form?.path || '');
+  } else if (act === 'inspect') {
+    const typed = $('su-path')?.value.trim();
+    if (typed) inspectPath(typed);
+    else $('su-path')?.focus();
+  } else if (act === 'force-form') {
+    setupState.form.forced = true;
+    setupState.form.initGit = $('su-init-git')?.checked;
+    if (!setupState.form.initGit) {
+      window.alert('Coche « Créer un dépôt git dans ce dossier » pour continuer : l’outil a besoin de git.');
+      setupState.form.forced = false;
+      return;
+    }
+    setupState.form.error = '';
+    setupState.form.info = setupState.form.pendingInfo;
+    setupState.form.initial = initialValues(setupState.form.info, null);
+    renderSetup();
+  } else if (act === 'close') setupModal.close();
+});
+
+setupBody.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.id === 'su-path') { e.preventDefault(); const v = e.target.value.trim(); if (v) inspectPath(v); }
+});
+
+setupBody.addEventListener('change', (e) => {
+  if (e.target.name === 'su-deploy') {
+    setupBody.querySelectorAll('[data-deploy]').forEach((el) => { el.hidden = el.dataset.deploy !== e.target.value; });
+  }
+});
+
+setupBody.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (e.target.id === 'su-project-form') saveProjectForm();
+  else if (e.target.id === 'su-env-form') saveEnvForm();
+});
+
+/* Premier lancement : sans projet, l'assistant s'ouvre tout seul. */
+loadSetup().then((data) => {
+  if (!data.error && data.projects.length === 0 && !data.projectsError) openSetup('welcome');
+});

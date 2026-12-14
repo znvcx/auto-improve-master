@@ -1,0 +1,27 @@
+[
+  {
+    "id": "mon-site",
+    "name": "Mon site",
+    "path": "~/code/mon-site",
+    "color": "#38bdf8",
+    "deployType": "none"
+  },
+  {
+    "id": "mon-api",
+    "name": "Mon API",
+    "path": "~/code/mon-api",
+    "deployType": "github-workflow",
+    "workflow": "deploy.yml"
+  },
+  {
+    "id": "mon-app-yunohost",
+    "name": "Mon app YunoHost",
+    "path": "~/code/mon-app",
+    "deployType": "yunohost",
+    "githubRepo": "mon-compte/mon-app",
+    "ynhAppName": "monapp",
+    "ynhPath": "~/code/mon-app_ynh",
+    "ynhSshHost": "mon-serveur",
+    "ynhRepoUrl": "https://github.com/mon-compte/mon-app_ynh"
+  }
+]

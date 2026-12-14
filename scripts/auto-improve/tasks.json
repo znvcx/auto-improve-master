@@ -1,0 +1,66 @@
+[
+  {
+    "id": "secu-validation-chemins",
+    "area": "sécurité",
+    "title": "Validation des entrées, chemins et sous-processus",
+    "scope": "fix",
+    "sensitive": true,
+    "focus": "Relis server.mjs, lib/http-security.mjs, lib/exec.mjs, lib/git.mjs, lib/github.mjs, lib/deploy.mjs, lib/history.mjs et lib/projects.mjs : vérifie la validation des paramètres (/api/run, /api/deploy, /api/commit, /api/runs/:id, /api/projects/*), la protection contre la traversée de chemin et l'absence d'injection lors des appels git/gh/ssh."
+  },
+  {
+    "id": "secu-xss-ui",
+    "area": "sécurité",
+    "title": "Échappement HTML et XSS dans l'interface",
+    "scope": "fix",
+    "focus": "Relis public/app.js et public/index.html : vérifie que toutes les données dynamiques (noms de projets, titres/corps d'issues/PR, messages de commit, journaux, erreurs, usages) sont échappées avec esc() avant injection dans innerHTML."
+  },
+  {
+    "id": "bugs-queue-sse",
+    "area": "bugs",
+    "title": "File d'exécution, SSE et arrêt propre",
+    "scope": "fix",
+    "focus": "Relis server.mjs, lib/queue.mjs et lib/shutdown.mjs : vérifie la cohérence de la file (round-robin, arrêt demandé, nettoyage des verrous/processus enfants, reconnexion SSE, gestion des requêtes concurrentes et limites de taille de corps JSON)."
+  },
+  {
+    "id": "bugs-git-github-deploy",
+    "area": "bugs",
+    "title": "Opérations Git, GitHub et déploiement",
+    "scope": "fix",
+    "focus": "Relis lib/git.mjs, lib/github.mjs, lib/deploy.mjs et lib/projects.mjs : vérifie la gestion des erreurs git/gh, les dépôts absents ou hors branche main, le suivi des workflows GitHub Actions, la mise à jour du manifest YunoHost et le parsing des statuts."
+  },
+  {
+    "id": "bugs-usage-history",
+    "area": "bugs",
+    "title": "Suivi des tokens, quotas et historique des runs",
+    "scope": "fix",
+    "focus": "Relis lib/token-usage.mjs, lib/claude-usage.mjs, lib/agy-usage.mjs et lib/history.mjs : vérifie le parsing des sorties CLI (claude/agy), les calculs de fenêtres temporelles, l'agrégation des tokens et la lecture/écriture de l'historique dans .runs/."
+  },
+  {
+    "id": "qualite-erreurs",
+    "area": "qualité",
+    "title": "Gestion des erreurs et code mort",
+    "scope": "fix",
+    "focus": "Cherche les catch vides, erreurs avalées sans retour clair, promesses non attendues et fonctions/imports inutilisés dans server.mjs, lib/*.mjs, templates/run.mjs, scripts/sync-runners.mjs et public/app.js."
+  },
+  {
+    "id": "tests-unitaires",
+    "area": "tests",
+    "title": "Tests manquants (node:test)",
+    "scope": "fix",
+    "focus": "Lis test/unit.test.mjs pour suivre le style existant, puis ajoute des tests node:test pour des fonctions non ou peu couvertes dans lib/ (projects.mjs, git.mjs, github.mjs, deploy.mjs, shutdown.mjs, token-usage.mjs). Ajoute uniquement des tests, sauf bug avéré."
+  },
+  {
+    "id": "ux-interface",
+    "area": "interface",
+    "title": "UX, accessibilité et états de chargement",
+    "scope": "fix",
+    "focus": "Relis public/index.html, public/app.js et public/style.css : repère les boutons sans état désactivé/retour visuel pendant les appels API, les modales sans fermeture Échap ou aria-label, les libellés peu clairs ou les problèmes de mise en page. Corrige un ensemble ciblé de défauts avérés."
+  },
+  {
+    "id": "meta-auto-improve",
+    "area": "méta",
+    "title": "Améliorer le script et le modèle d'auto-amélioration",
+    "scope": "report",
+    "focus": "Relis scripts/auto-improve/tasks.json, scripts/auto-improve/config.json, templates/run.mjs, scripts/sync-runners.mjs et les derniers commits (git log -n 20) pour repérer les angles morts du catalogue ou des améliorations utiles au runner partagé. Consigne 1 à 3 propositions concrètes dans les constats (scripts/auto-improve/ est protégé)."
+  }
+]

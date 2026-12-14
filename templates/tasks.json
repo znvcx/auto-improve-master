@@ -1,0 +1,74 @@
+[
+  {
+    "id": "secu-entrees",
+    "area": "sécurité",
+    "title": "Validation des entrées et injections",
+    "scope": "fix",
+    "sensitive": true,
+    "focus": "Repère les points d'entrée (routes, formulaires, paramètres d'URL, lecture de fichiers, appels de commandes) : vérifie la validation des données, l'absence d'injection (SQL, commande, HTML), de traversée de chemin et de secret écrit en dur."
+  },
+  {
+    "id": "secu-acces",
+    "area": "sécurité",
+    "title": "Authentification, droits et données sensibles",
+    "scope": "fix",
+    "sensitive": true,
+    "focus": "Vérifie que chaque action protégée contrôle bien l'utilisateur et ses droits, que les données personnelles ne fuient pas (journaux, réponses d'API, messages d'erreur) et que les jetons ou mots de passe sont traités correctement."
+  },
+  {
+    "id": "bugs-logique",
+    "area": "bugs",
+    "title": "Erreurs de logique et cas limites",
+    "scope": "fix",
+    "focus": "Cherche les erreurs de logique : conditions inversées, décalages d'un, valeurs nulles ou vides non gérées, dates et fuseaux horaires, arrondis, comparaisons de types."
+  },
+  {
+    "id": "bugs-erreurs",
+    "area": "bugs",
+    "title": "Gestion des erreurs et de l'asynchrone",
+    "scope": "fix",
+    "focus": "Cherche les erreurs avalées sans trace, les promesses non attendues, les ressources jamais libérées (fichiers, connexions, minuteurs) et les messages d'erreur inutilisables pour l'utilisateur."
+  },
+  {
+    "id": "perf",
+    "area": "performance",
+    "title": "Lenteurs évitables",
+    "scope": "fix",
+    "focus": "Cherche un travail répété inutilement : requêtes en boucle, calculs refaits à chaque rendu, fichiers relus, absence de pagination sur une liste qui grandit. Ne corrige que ce qui a un effet mesurable."
+  },
+  {
+    "id": "interface",
+    "area": "interface",
+    "title": "Accessibilité et clarté de l'interface",
+    "scope": "fix",
+    "focus": "S'il y a une interface : vérifie les libellés des champs et boutons, la navigation au clavier, le contraste, les textes alternatifs et les messages vides ou d'erreur. Sinon, ne modifie rien."
+  },
+  {
+    "id": "tests",
+    "area": "tests",
+    "title": "Un test sur une fonction importante",
+    "scope": "fix",
+    "focus": "Choisis une fonction importante et peu testée (calcul, validation, transformation de données) et ajoute un test ciblé avec l'outil de test déjà en place. N'introduis pas de nouvel outil de test."
+  },
+  {
+    "id": "qualite",
+    "area": "qualité",
+    "title": "Code mort et duplications",
+    "scope": "fix",
+    "focus": "Cherche du code jamais appelé, des variables inutilisées ou un bloc copié-collé à plusieurs endroits. Vérifie par une recherche dans tout le projet avant de supprimer quoi que ce soit."
+  },
+  {
+    "id": "docs",
+    "area": "documentation",
+    "title": "Documentation à jour",
+    "scope": "fix",
+    "focus": "Compare le README et les commentaires importants au code réel : commandes d'installation, variables d'environnement, scripts, comportements décrits. Corrige ce qui est faux ou obsolète."
+  },
+  {
+    "id": "audit-architecture",
+    "area": "méta",
+    "title": "Audit d'architecture",
+    "scope": "report",
+    "focus": "Parcours l'architecture du projet et consigne les problèmes structurels (couplages, responsabilités mélangées, risques de régression) qui mériteraient un chantier dédié."
+  }
+]

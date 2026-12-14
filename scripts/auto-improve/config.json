@@ -1,0 +1,20 @@
+{
+  "name": "Auto Improve Master",
+  "stack": "Node.js 22+ (ESM, zéro dépendance), serveur HTTP/SSE natif, interface web Vanilla JS/CSS",
+  "contextFile": "README.md",
+  "projectRule": "Respecte l'architecture sans dépendance (Node.js natif + Vanilla JS/CSS), aucun build ni framework front, garde les routes /api/* sûres (validation des entrées, pas d'injection de commande, pas de traversée de chemin), échappement HTML dans public/app.js. Code, textes et commentaires en français.",
+  "protectedText": "projects.json, .env, Auto-Improve Master.bat, .runs/",
+  "protected": [
+    "^projects\\.json$",
+    "^\\.env$",
+    "^Auto-Improve Master\\.bat$",
+    "^\\.runs/"
+  ],
+  "checks": [
+    { "label": "node --check", "kind": "js-lint" },
+    { "label": "node --test", "command": "node --test" }
+  ],
+  "allowedBash": [
+    "node --test", "node --test:*", "node --check:*", "git diff:*", "git status:*", "git log:*", "git ls-files:*", "git grep:*"
+  ]
+}

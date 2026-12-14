@@ -1,0 +1,1645 @@
+const $ = (id) => document.getElementById(id);
+const projectsEl = $('projects');
+const poolsEl = $('pools');
+const adviceEl = $('engine-advice');
+const pickerEl = $('model-picker');
+const workSummary = $('work-summary');
+const runForm = $('run-form');
+const formError = $('form-error');
+const catalogInput = $('catalog-iterations');
+const maxIssuesInput = $('max-issues');
+const runIssuesInput = $('run-issues');
+const runPrsInput = $('run-prs');
+const dryRunInput = $('dry-run');
+const shutdownInput = $('shutdown');
+const reviewInput = $('review');
+const reviewProviderInput = $('review-provider');
+const untilTypeInput = $('until-type');
+const untilAtInput = $('until-at');
+const untilWindowInput = $('until-window');
+const stepsList = $('steps-list');
+const progressEl = $('progress');
+const pipelineProgress = $('pipeline-progress');
+const logZone = $('log-zone');
+const logOutput = $('log-output');
+const selectedStepLabel = $('selected-step-label');
+const sseStatus = $('sse-status');
+const btnStart = $('btn-start');
+const btnCancelShutdown = $('btn-cancel-shutdown');
+const btnStop = $('btn-stop');
+const btnKill = $('btn-kill');
+const btnRefresh = $('btn-refresh');
+const btnHistory = $('btn-history');
+const btnTheme = $('btn-theme');
+const btnAutoscroll = $('btn-autoscroll');
+const btnAllLogs = $('btn-all-logs');
+const btnCopyLogs = $('btn-copy-logs');
+const btnDownloadLogs = $('btn-download-logs');
+const tasksModal = $('tasks-modal');
+const tasksModalTitle = $('tasks-modal-title');
+const tasksModalSubtitle = $('tasks-modal-subtitle');
+const tasksModalBody = $('tasks-modal-body');
+const tasksModalClose = $('tasks-modal-close');
+const tasksFilter = $('tasks-filter');
+const historyModal = $('history-modal');
+const historyModalBody = $('history-modal-body');
+const historyModalClose = $('history-modal-close');
+const statusBanner = $('status-banner');
+const statusHeadline = $('status-headline');
+const statusSubline = $('status-subline');
+const statusTimer = $('status-timer');
+const tokenUsageContent = $('token-usage-content');
+
+const STORE_KEY = 'aim.prefs';
+function loadPrefs() {
+  try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch { return {}; }
+}
+const prefs = loadPrefs();
+
+let projectsData = [];
+let projectOrder = Array.isArray(prefs.order) ? prefs.order : [];
+const excluded = new Set(prefs.excluded || []);
+const expanded = new Set();
+const perProjectOverrides = { ...(prefs.overrides || {}) };
+let modalProjectId = null;
+let queue = [];
+let waiting = null;
+let stopReason = null;
+let logsByStep = {};
+let selectedStepId = null;
+let autoScroll = true;
+let isRunning = false;
+let shutdownPending = false;
+let shutdownNotice = null;
+let runStartedAt = null;
+let timerInterval = null;
+let logRenderRaf = null;
+let claudeUsageData = null;
+let agyUsageData = null;
+let codexUsageData = null;
+let tokenUsageByModel = {};
+let recentRuns = [];
+const removedLockProjects = new Set();
+let availableModels = {
+  defaults: { claude: 'sonnet', agy: 'gemini-4-hydrogen-medium', codex: 'gpt-6.2-sol:medium' },
+  providers: {
+    claude: [{ id: 'sonnet', label: 'Claude Sonnet (défaut)' }],
+    agy: [{ id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' }],
+    codex: [{ id: 'gpt-6.2-sol:medium', label: 'GPT-6.2-Sol (Medium)' }],
+  },
+};
+
+/* Une carte par abonnement. Chez agy, les modèles Claude ont leur propre quota : la carte affiche celui du modèle choisi. */
+const POOLS = [
+  { key: 'claude', name: 'Claude', via: 'claude', provider: 'claude' },
+  { key: 'agy', name: 'Gemini (AGY)', via: 'agy', provider: 'agy' },
+  { key: 'codex', name: 'ChatGPT', via: 'codex', provider: 'codex' },
+];
+const modelByPool = { ...(prefs.models || {}) };
+// Modèles entre lesquels répartir le travail ; actif à partir de deux.
+let team = Array.isArray(prefs.team) ? prefs.team.filter((m) => POOLS.some((p) => p.key === m?.pool) && m.model) : [];
+// Anciennes préférences : Gemini et « Claude & GPT » formaient deux cartes distinctes.
+if (prefs.pool === 'gemini' || prefs.pool === 'third') modelByPool.agy ??= modelByPool[prefs.pool];
+let pool = POOLS.some((p) => p.key === prefs.pool) ? prefs.pool : (prefs.pool ? 'agy' : 'claude');
+
+if (prefs.catalog !== undefined) catalogInput.value = prefs.catalog;
+if (prefs.maxIssues !== undefined) maxIssuesInput.value = prefs.maxIssues;
+if (prefs.runIssues !== undefined) runIssuesInput.checked = prefs.runIssues;
+if (prefs.runPrs !== undefined) runPrsInput.checked = prefs.runPrs;
+
+reviewInput.checked = Boolean(prefs.review);
+reviewProviderInput.value = prefs.reviewProvider || '';
+reviewProviderInput.hidden = !reviewInput.checked;
+
+/* Prochaine occurrence de l'heure mémorisée (07:00 par défaut), au format du champ datetime-local. */
+function nextClock(clock = '07:00') {
+  const [h, m] = clock.split(':').map(Number);
+  const d = new Date();
+  d.setHours(h, m, 0, 0);
+  if (d <= new Date()) d.setDate(d.getDate() + 1);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(h)}:${pad(m)}`;
+}
+
+untilTypeInput.value = prefs.untilType || 'count';
+untilWindowInput.value = prefs.untilWindow || '5h';
+untilAtInput.value = nextClock(prefs.untilClock);
+
+const UNTIL_HELP = {
+  time: 'Un tour après l’autre. Si un quota se vide, attend sa remise à zéro. L’étape commencée avant l’heure se termine.',
+  '5h': 'Un tour après l’autre jusqu’à 0 % sur 5 heures (ou jusqu’à sa remise à zéro).',
+  '7d': 'Vide la fenêtre de 5 heures, attend sa remise à zéro, reprend, jusqu’à 0 % sur la semaine.',
+};
+
+function renderUntil() {
+  const type = untilTypeInput.value;
+  untilAtInput.hidden = type !== 'time';
+  untilWindowInput.hidden = type !== 'quota';
+  $('passes-field').hidden = type !== 'count';
+  $('until-help').hidden = type === 'count';
+  $('until-help').textContent = UNTIL_HELP[type === 'quota' ? untilWindowInput.value : type] || '';
+}
+renderUntil();
+
+function untilChoice() {
+  const type = untilTypeInput.value;
+  if (type === 'time') {
+    const at = new Date(untilAtInput.value);
+    return { type, at: Number.isNaN(at.getTime()) ? null : at.toISOString() };
+  }
+  return type === 'quota' ? { type, window: untilWindowInput.value } : { type };
+}
+
+function fmtClock(at) {
+  return new Date(at).toLocaleString('fr-FR', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+function savePrefs() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify({
+      order: projectOrder,
+      excluded: [...excluded],
+      pool,
+      models: modelByPool,
+      team,
+      catalog: catalogInput.value,
+      maxIssues: maxIssuesInput.value,
+      runIssues: runIssuesInput.checked,
+      runPrs: runPrsInput.checked,
+      overrides: perProjectOverrides,
+      review: reviewInput.checked,
+      reviewProvider: reviewProviderInput.value,
+      untilType: untilTypeInput.value,
+      untilWindow: untilWindowInput.value,
+      untilClock: untilAtInput.value.slice(11, 16) || undefined,
+    }));
+  } catch {
+    // stockage indisponible : les préférences ne survivent pas au rechargement
+  }
+}
+
+function showError(message) {
+  formError.textContent = message || '';
+  formError.hidden = !message;
+  if (message) formError.scrollIntoView({ block: 'nearest' });
+}
+
+async function withButtonLoading(btn, loadingLabel, fn) {
+  if (!btn) return fn();
+  const prevText = btn.textContent;
+  btn.disabled = true;
+  if (loadingLabel) btn.textContent = loadingLabel;
+  try {
+    return await fn();
+  } finally {
+    btn.disabled = false;
+    if (loadingLabel) btn.textContent = prevText;
+  }
+}
+
+async function postJson(url, body) {
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, data };
+  } catch {
+    return { ok: false, data: { error: 'Serveur injoignable.' } };
+  }
+}
+
+function esc(str) {
+  return String(str ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
+function safeUrl(url) {
+  try {
+    const u = new URL(String(url ?? ''));
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : '#';
+  } catch {
+    return '#';
+  }
+}
+
+function fmtDuration(ms) {
+  if (!ms) return '';
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+
+function fmtElapsed(ms) {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const s = String(totalSec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function baseTitle() {
+  const names = projectsData.map((p) => p.name).filter(Boolean).join(', ');
+  return names ? `Auto-Improve Master — ${names}` : 'Auto-Improve Master';
+}
+
+function updateBanner() {
+  btnCancelShutdown.hidden = !shutdownPending;
+
+  if (isRunning && waiting) {
+    statusBanner.className = 'status status-warn';
+    statusHeadline.textContent = `En attente — reprise ${fmtClock(waiting.at)}`;
+    statusSubline.textContent = `${waiting.reason}. Ne ferme pas la fenêtre.`;
+    statusTimer.hidden = false;
+    document.title = '⏸ En attente — Auto-Improve Master';
+    return;
+  }
+
+  if (isRunning) {
+    const active = queue.find((s) => s.status === 'running');
+    const done = queue.filter((s) => s.status === 'done' || s.status === 'failed' || s.status === 'skipped').length;
+    statusBanner.className = 'status status-running';
+    statusHeadline.textContent = active
+      ? `En cours (${done + 1}/${queue.length}) — [${active.projectName}] ${active.label}`
+      : `Exécution en cours (${done}/${queue.length})…`;
+    statusSubline.textContent = "Ne ferme pas la fenêtre pendant l'exécution.";
+    statusTimer.hidden = false;
+    if (runStartedAt) statusTimer.textContent = fmtElapsed(Date.now() - runStartedAt);
+    document.title = `⏳ (${done + 1}/${queue.length}) Auto-Improve Master`;
+    return;
+  }
+
+  if (queue.length === 0) {
+    statusBanner.className = 'status status-idle';
+    statusHeadline.textContent = 'Prêt à lancer';
+    statusSubline.textContent = 'Aucun cycle en cours';
+    statusTimer.hidden = true;
+    document.title = baseTitle();
+    return;
+  }
+
+  const failed = queue.filter((s) => s.status === 'failed').length;
+  const skipped = queue.filter((s) => s.outcome === 'annulé').length;
+  const commits = queue.filter((s) => s.outcome === 'commit' || s.outcome === 'déployé').length;
+  const totalMs = queue.reduce((acc, s) => acc + (s.durationMs || 0), 0);
+  statusTimer.hidden = false;
+  statusTimer.textContent = fmtElapsed(totalMs);
+  const shutdownSuffix = `${stopReason ? ` · ${stopReason}` : ''}${shutdownNotice ? ` · ${shutdownNotice}` : ''}`;
+
+  if (failed > 0) {
+    statusBanner.className = 'status status-err';
+    statusHeadline.textContent = `Terminé avec ${failed} échec(s)`;
+    statusSubline.textContent = `${commits} succès · ${failed} échec(s) · ${queue.length} étape(s) au total.${shutdownSuffix}`;
+    document.title = `❌ Terminé (${failed} échec) — Auto-Improve Master`;
+  } else if (skipped > 0) {
+    statusBanner.className = 'status status-warn';
+    statusHeadline.textContent = "Cycle arrêté par l'utilisateur";
+    statusSubline.textContent = `${commits} succès · ${skipped} étape(s) annulée(s).${shutdownSuffix}`;
+    document.title = '⏹ Arrêté — Auto-Improve Master';
+  } else {
+    statusBanner.className = 'status status-done';
+    statusHeadline.textContent = 'Cycle terminé avec succès';
+    statusSubline.textContent = `${commits} commit(s)/déploiement(s) · ${queue.length} étape(s) traitée(s).${shutdownSuffix}`;
+    document.title = '✅ Terminé — Auto-Improve Master';
+  }
+}
+
+function setRunningUi(running) {
+  isRunning = running;
+  btnStop.hidden = !running;
+  btnKill.hidden = !running;
+
+  if (running && !timerInterval) {
+    if (!runStartedAt) runStartedAt = Date.now();
+    timerInterval = setInterval(() => {
+      if (runStartedAt) statusTimer.textContent = fmtElapsed(Date.now() - runStartedAt);
+    }, 1000);
+  } else if (!running && timerInterval) {
+    clearInterval(timerInterval);
+    timerInterval = null;
+  }
+  updateBanner();
+  renderLaunch();
+}
+
+/* ---------- Réserves et modèles ---------- */
+
+function isThirdParty(id) {
+  return /^(claude|gpt)/i.test(id || '');
+}
+
+function modelsOfPool(key) {
+  return availableModels.providers?.[key] || [];
+}
+
+const EFFORTS = ['Low', 'Medium', 'High', 'XHigh'];
+const EFFORT_LABELS = { Low: 'Léger', Medium: 'Moyen', High: 'Élevé', XHigh: 'Maximal' };
+
+function parseModel(m) {
+  const clean = m.label.replace(/\s*\(défaut\)/i, '');
+  const match = clean.match(/^(.*?)\s*\((Low|Medium|High|XHigh)\)$/i);
+  const effort = match ? EFFORTS.find((e) => e.toLowerCase() === match[2].toLowerCase()) : null;
+  const family = (match ? match[1] : clean).replace(/^(Gemini|Claude)\s+/i, '');
+  return { id: m.id, family, effort, third: pool === 'agy' && isThirdParty(m.id) };
+}
+
+function currentModel() {
+  const list = modelsOfPool(pool);
+  if (list.some((m) => m.id === modelByPool[pool])) return modelByPool[pool];
+  const def = availableModels.defaults?.[pool];
+  return list.find((m) => m.id === def)?.id || list[0]?.id;
+}
+
+/* La répartition choisie, sans les modèles qui ne sont plus proposés. */
+function teamMembers() {
+  return team.filter((m) => modelsOfPool(m.pool).length === 0 || modelsOfPool(m.pool).some((x) => x.id === m.model));
+}
+
+function memberName({ pool: key, model }) {
+  const found = modelsOfPool(key).find((m) => m.id === model);
+  return `${POOLS.find((p) => p.key === key).name} · ${found ? found.label.replace(/\s*\(défaut\)/i, '') : model}`;
+}
+
+function renderTeamRow() {
+  const members = teamMembers();
+  const model = currentModel();
+  const chips = members.map((m) => `<button type="button" class="chip" data-team-remove="${esc(`${m.pool}|${m.model}`)}" title="Retirer de la répartition">${esc(memberName(m))} ×</button>`).join('');
+  const add = members.some((m) => m.pool === pool && m.model === model)
+    ? ''
+    : '<button type="button" class="chip chip-add" data-team-add>+ Ajouter ce modèle</button>';
+  const note = members.length === 1 ? '<span class="muted">Ajoutes-en un second pour répartir.</span>' : '';
+  return `<div class="picker-row"><span title="Les étapes du cycle sont confiées à tour de rôle aux modèles ajoutés">Répartir</span><div class="chips">${chips}${add}${note}</div></div>`;
+}
+
+function engineChoice() {
+  const members = teamMembers();
+  const engines = members.length > 1
+    ? members.map((m) => ({ provider: POOLS.find((p) => p.key === m.pool).provider, model: m.model }))
+    : null;
+  return {
+    provider: engines?.[0].provider ?? POOLS.find((p) => p.key === pool).provider,
+    model: engines?.[0].model ?? currentModel(),
+    ...(engines && { engines }),
+    review: reviewInput.checked,
+    reviewProvider: reviewProviderInput.value,
+  };
+}
+
+function poolWindows(key) {
+  const data = { claude: claudeUsageData, agy: agyUsageData, codex: codexUsageData }[key];
+  if (!data) return { error: 'Lecture du quota…' };
+  if (!data.available) return { error: `Quota indisponible : ${data.error || 'erreur inconnue'}` };
+  return key === 'agy' && isThirdParty(modelByPool.agy)
+    ? { short: data.thirdPartyFiveHour, long: data.thirdPartySevenDay }
+    : { short: data.fiveHour, long: data.sevenDay };
+}
+
+/* Tokens restants, temps restant avant remise à zéro, et lecture de l'écart entre les deux. */
+function windowStats(win) {
+  if (!win || typeof win.usedPercent !== 'number') return null;
+  const tokens = Math.max(0, Math.min(100, Math.round(100 - win.usedPercent)));
+  let remMs = null;
+  let time = null;
+  const resetsMs = win.resetsAt ? Date.parse(win.resetsAt) : NaN;
+  if (!Number.isNaN(resetsMs) && win.periodMs > 0) {
+    remMs = Math.max(0, resetsMs - Date.now());
+    time = Math.max(0, Math.min(100, Math.round((remMs / win.periodMs) * 100)));
+  }
+  let tone = 'ok';
+  let verdict = time === null ? 'Fenêtre non entamée' : 'Dans le rythme';
+  if (tokens <= 10) {
+    tone = 'bad';
+    verdict = 'Presque épuisé';
+  } else if (time !== null && tokens < time - 10) {
+    tone = 'warn';
+    verdict = 'Tu consommes trop vite';
+  } else if (time !== null && tokens >= time + 10) {
+    verdict = 'Tu as de la marge';
+  }
+  return { tokens, time, remMs, tone, verdict, resetsAt: win.resetsAt };
+}
+
+function renderWindow(title, win) {
+  const s = windowStats(win);
+  if (!s) return `<span class="win"><span class="win-title">${title}</span><span class="reset">Pas de donnée</span></span>`;
+  const clock = fmtResetClock(s.resetsAt, s.remMs);
+  const reset = s.remMs === null ? 'Aucune remise à zéro prévue' : `Remis à zéro dans ${fmtRemainingTime(s.remMs)} (${esc(clock)})`;
+  const time = s.time ?? 100;
+  return `<span class="win tone-${s.tone}" title="${reset}">
+    <span class="win-title">${title}</span>
+    <span class="meter meter-tokens"><span>Tokens</span><span class="track"><i style="width:${s.tokens}%"></i></span><b>${s.tokens}%</b></span>
+    <span class="meter meter-time"><span>Temps</span><span class="track"><i style="width:${time}%"></i></span><b>${time}%</b></span>
+    <span class="verdict">${s.verdict}</span>
+    <span class="reset">${reset}</span>
+  </span>`;
+}
+
+function renderAdvice() {
+  const candidates = POOLS.map((p) => {
+    const w = poolWindows(p.key);
+    return { key: p.key, windows: [w.short, w.long] };
+  });
+  const best = recommendEngine(candidates);
+  adviceEl.hidden = !best;
+  if (!best) return;
+  const { name } = POOLS.find((p) => p.key === best.key);
+  const reset = best.remMs === null ? 'fenêtre non entamée' : `remis à zéro dans ${fmtRemainingTime(best.remMs)}`;
+  const action = best.key === pool
+    ? '<span class="muted">Sélectionnée</span>'
+    : `<button type="button" class="btn btn-sm btn-primary" data-advice="${best.key}">Choisir</button>`;
+  const html = `<span>IA conseillée : <strong>${esc(name)}</strong> — ${best.tokens} % de tokens restants sur 7 jours, ${reset}.</span>${action}`;
+  // Ne pas réécrire à l'identique : le bouton garderait sinon mal le focus.
+  if (adviceEl.innerHTML !== html) adviceEl.innerHTML = html;
+}
+
+adviceEl.addEventListener('click', (e) => {
+  const key = e.target.closest('[data-advice]')?.dataset.advice;
+  // Passe par la carte : même effet qu'un choix à la main, pilote compris.
+  if (key) poolsEl.querySelector(`[data-pool="${key}"]`)?.click();
+});
+
+function renderPools() {
+  renderAdvice();
+  const focused = document.activeElement?.dataset?.pool;
+  poolsEl.innerHTML = POOLS.map((p) => {
+    const w = poolWindows(p.key);
+    const on = p.key === pool;
+    const scope = p.key === 'agy'
+      ? `<span class="pool-scope">Quota des modèles ${isThirdParty(modelByPool.agy) ? 'Claude' : 'Gemini'}</span>`
+      : '';
+    const body = w.error
+      ? `<span class="reset">${esc(w.error)}</span>`
+      : `<span class="windows">${renderWindow('Sur 5 heures', w.short)}${renderWindow('Sur 7 jours', w.long)}</span>`;
+    return `<button type="button" class="pool" role="radio" aria-checked="${on}" data-pool="${p.key}">
+      <span class="pool-name"><strong>${esc(p.name)}</strong><small>${on ? 'Sélectionné' : `via ${p.via}`}</small></span>
+      ${scope}${body}
+    </button>`;
+  }).join('');
+  if (focused) poolsEl.querySelector(`[data-pool="${focused}"]`)?.focus();
+}
+
+function renderPicker() {
+  const models = modelsOfPool(pool).map(parseModel);
+  if (models.length === 0) {
+    pickerEl.innerHTML = '<p class="muted">Aucun modèle disponible pour cette réserve.</p>';
+    renderLaunch();
+    return;
+  }
+  const selected = models.find((m) => m.id === currentModel()) || models[0];
+  const families = [...new Set(models.map((m) => m.family))];
+  const efforts = models
+    .filter((m) => m.family === selected.family && m.effort)
+    .sort((a, b) => EFFORTS.indexOf(a.effort) - EFFORTS.indexOf(b.effort));
+  const chip = (id, label, on, info = false) => `<button type="button" class="chip" data-model="${esc(id)}" aria-pressed="${on}"${info ? ' data-info' : ''}>${esc(label)}</button>`;
+  const familyTarget = (family) => {
+    const list = models.filter((m) => m.family === family);
+    return (list.find((m) => m.effort === selected.effort) || list.find((m) => m.effort === 'Medium') || list[0]).id;
+  };
+
+  const familyRow = (label, third) => {
+    const chips = families
+      .filter((f) => models.some((m) => m.family === f && m.third === third))
+      .map((f) => chip(familyTarget(f), f, f === selected.family, true))
+      .join('');
+    return chips ? `<div class="picker-row"><span>${label}</span><div class="chips">${chips}</div></div>` : '';
+  };
+  const effortRow = efforts.length > 1
+    ? `<div class="picker-row"><span>Effort</span><div class="chips">${efforts.map((m) => chip(m.id, EFFORT_LABELS[m.effort], m.id === selected.id)).join('')}</div></div>`
+    : '';
+  const hasThird = models.some((m) => m.third);
+  pickerEl.innerHTML = `${familyRow(hasThird ? 'Gemini' : 'Modèle', false)}${familyRow('Claude', true)}${effortRow}${renderTeamRow()}`;
+  hideModelTip();
+  renderLaunch();
+}
+
+/* ---------- Bulle d'information des modèles ---------- */
+
+const tipEl = $('model-tip');
+let tipTarget = null;
+
+function hideModelTip() {
+  tipTarget?.removeAttribute('aria-describedby');
+  tipTarget = null;
+  tipEl.hidden = true;
+}
+
+function showModelTip(chip) {
+  if (chip === tipTarget) return;
+  hideModelTip();
+  const info = modelInfo(chip.dataset.model);
+  const rows = info
+    ? `<dl>${MODEL_INFO_LABELS.map(([key, label]) => `<dt>${label}</dt><dd>${esc(info[key])}</dd>`).join('')}</dl>`
+    : '<p>Pas encore de fiche pour ce modèle.</p>';
+  tipEl.innerHTML = `<strong>${esc(chip.textContent)}</strong>${rows}`;
+  tipEl.hidden = false;
+  tipTarget = chip;
+  chip.setAttribute('aria-describedby', tipEl.id);
+
+  // Sous le bouton, ou au-dessus s'il n'y a pas la place, sans sortir de la fenêtre.
+  const box = chip.getBoundingClientRect();
+  const { offsetWidth: width, offsetHeight: height } = tipEl;
+  const below = box.bottom + 8;
+  const top = below + height <= window.innerHeight - 8 ? below : box.top - height - 8;
+  tipEl.style.top = `${Math.max(8, top)}px`;
+  tipEl.style.left = `${Math.max(8, Math.min(box.left, document.documentElement.clientWidth - width - 8))}px`;
+}
+
+for (const [type, show] of [['mouseover', true], ['focusin', true], ['mouseout', false], ['focusout', false]]) {
+  pickerEl.addEventListener(type, (e) => {
+    const chip = e.target.closest('[data-info]');
+    if (!chip || chip.contains(e.relatedTarget)) return;
+    if (show) showModelTip(chip);
+    else hideModelTip();
+  });
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideModelTip(); });
+window.addEventListener('scroll', hideModelTip, true);
+
+poolsEl.addEventListener('click', (e) => {
+  const card = e.target.closest('[data-pool]');
+  if (!card) return;
+  pool = card.dataset.pool;
+  savePrefs();
+  renderPools();
+  renderPicker();
+});
+
+pickerEl.addEventListener('click', (e) => {
+  const add = e.target.closest('[data-team-add]');
+  const remove = e.target.closest('[data-team-remove]');
+  if (!add && !remove) return;
+  team = add
+    ? [...teamMembers(), { pool, model: currentModel() }]
+    : teamMembers().filter((m) => `${m.pool}|${m.model}` !== remove.dataset.teamRemove);
+  savePrefs();
+  renderPicker();
+});
+
+pickerEl.addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-model]');
+  if (!chip) return;
+  modelByPool[pool] = chip.dataset.model;
+  savePrefs();
+  renderPools();
+  renderPicker();
+  pickerEl.querySelector(`[data-model="${CSS.escape(chip.dataset.model)}"]`)?.focus();
+});
+
+/* ---------- Projets ---------- */
+
+function syncProjectOrder() {
+  const knownIds = projectsData.map((p) => p.id);
+  projectOrder = projectOrder.filter((id) => knownIds.includes(id));
+  for (const id of knownIds) {
+    if (!projectOrder.includes(id)) projectOrder.push(id);
+  }
+}
+
+function selectedProjectIds() {
+  return projectOrder.filter((id) => !excluded.has(id) && projectsData.find((p) => p.id === id)?.exists);
+}
+
+function isAutoIssue(issue) {
+  return issue.labels?.some((l) => l.name === 'source:auto-improve');
+}
+
+/* Une issue déjà tentée n'est plus reprise toute seule : on dit pourquoi, et quoi faire. */
+function renderTried(issue, off) {
+  const t = issue.tried;
+  if (!t) return '';
+  const date = new Date(t.date).toLocaleDateString('fr-FR');
+  const text = t.outcome === 'commit'
+    ? `Corrigée le ${date}, à pousser`
+    : `Abandonnée le ${date} (${t.outcome}) : plus reprise automatiquement. ${t.detail || ''}`;
+  const retry = t.patchId
+    ? ` <button type="button" class="btn btn-sm" data-act="retry" data-patch="${esc(t.patchId)}" ${off}>Réessayer avec le correctif refusé</button>`
+    : '';
+  return `<small class="tried ${t.outcome === 'commit' ? '' : 'flag-warn'}" title="${esc(text)}">${esc(text)}</small>${retry}`;
+}
+
+function renderOpenItems(p) {
+  if (p.openIssues.length + p.openPrs.length === 0) return '';
+  const off = isRunning ? 'disabled' : '';
+  const issues = p.openIssues.map((i) => {
+    const number = esc(i.number);
+    const action = isAutoIssue(i)
+      ? `<button type="button" class="btn btn-sm btn-primary" data-act="fix" data-issue="${number}" ${off}>Corriger</button>`
+      : '<span class="muted" title="Seules les issues avec le label source:auto-improve peuvent être corrigées automatiquement">Sans label auto</span>';
+    return `<li class="open-item"><b>#${number}</b><span><a href="${esc(safeUrl(i.url))}" target="_blank" rel="noreferrer" title="${esc(i.title)}">${esc(i.title)}</a>${renderTried(i, off)}</span>${action}</li>`;
+  }).join('');
+  const prs = p.openPrs.map((pr) => `<li class="open-item"><b>PR ${pr.number}</b><span><a href="${esc(safeUrl(pr.url))}" target="_blank" rel="noreferrer" title="${esc(pr.headRefName)} → ${esc(pr.baseRefName)}">${esc(pr.title)}</a></span><span class="muted">${pr.isDraft ? 'Brouillon' : 'Ouverte'}</span></li>`).join('');
+  const fixAll = p.autoIssuesCount > 1
+    ? `<button type="button" class="btn btn-sm btn-primary" data-act="fix-all" ${off}>Corriger les ${p.autoIssuesCount} issues</button>`
+    : '';
+  const audit = p.openPrs.length
+    ? `<button type="button" class="btn btn-sm btn-primary" data-act="audit" ${off}>Analyser ${p.openPrs.length > 1 ? `les ${p.openPrs.length} PR` : 'la PR'}</button>`
+    : '';
+  const bulk = fixAll + audit;
+  return `<ul class="open-items">${issues}${prs}${bulk ? `<li class="open-bulk">${bulk}</li>` : ''}</ul>`;
+}
+
+function renderDeployButton(p) {
+  const onMain = p.branch === p.workBranch;
+  const title = !onMain ? `Impossible hors de la branche ${p.workBranch}` : (p.dirty ? 'Commite tes modifications avant de déployer' : '');
+  return `<button type="button" class="btn btn-sm" data-act="deploy" title="${esc(title)}" ${isRunning || p.dirty || !onMain ? 'disabled' : ''}>Déployer en production</button>`;
+}
+
+function renderDetails(p, idx) {
+  const ov = perProjectOverrides[p.id] || {};
+  // Les projets YunoHost ont leur bouton de déploiement sur la ligne du projet.
+  const canDeploy = p.deployType && p.deployType !== 'none' && p.deployType !== 'yunohost';
+  const next = p.nextTask ? `${p.nextTask.title} (${p.nextTask.area})` : 'aucune';
+  return `<div class="details">
+    <p><span class="muted">Prochaine tâche :</span> ${esc(next)}</p>
+    <div class="override">
+      <span class="muted">Réglage propre à ce projet</span>
+      <label>Passes <input type="number" min="0" max="20" data-ov="catalogIterations" value="${ov.catalogIterations ?? ''}" placeholder="${esc(catalogInput.value)}"></label>
+      <label><input type="checkbox" data-ov="runIssues" ${(ov.runIssues ?? runIssuesInput.checked) ? 'checked' : ''}> Issues</label>
+      <label><input type="checkbox" data-ov="runPrs" ${(ov.runPrs ?? runPrsInput.checked) ? 'checked' : ''}> PR</label>
+      ${perProjectOverrides[p.id] ? '<button type="button" class="btn btn-sm" data-act="ov-reset">Revenir au réglage commun</button>' : ''}
+    </div>
+    <ul>${p.recentCommits.slice(0, 3).map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
+    <div class="row-actions row-actions-start">
+      <button type="button" class="btn btn-sm" data-act="tasks">Choisir une tâche (${p.tasksCount})</button>
+      ${canDeploy ? renderDeployButton(p) : ''}
+      <button type="button" class="btn btn-sm" data-act="reset" ${isRunning ? 'disabled' : ''}>Repartir de la 1re tâche</button>
+      <button type="button" class="btn btn-sm" data-act="up" ${idx === 0 ? 'disabled' : ''}>Monter dans la file</button>
+      <button type="button" class="btn btn-sm" data-act="down" ${idx === projectOrder.length - 1 ? 'disabled' : ''}>Descendre dans la file</button>
+    </div>
+  </div>`;
+}
+
+function renderProject(p, idx) {
+  const on = !excluded.has(p.id) && p.exists;
+  const check = `<input type="checkbox" data-include ${on ? 'checked' : ''} ${p.exists ? '' : 'disabled'} aria-label="Inclure ${esc(p.name)} dans le cycle">`;
+  if (!p.exists) {
+    return `<li class="project is-off" data-id="${esc(p.id)}" style="--accent-project:${esc(p.color)}">
+      <div class="project-row">${check}<div class="project-name"><strong>${esc(p.name)}</strong><span class="flags flag-bad">${esc(p.error || `Dossier introuvable : ${p.path}`)}</span></div></div></li>`;
+  }
+
+  const onMain = p.branch === p.workBranch;
+  const flags = [
+    onMain ? '' : `<span class="flag-bad" title="Passe sur ${esc(p.workBranch)} avant de pousser ou déployer (branche de travail réglable dans Configuration)">Branche ${esc(p.branch)}</span>`,
+    p.dirty ? '<span class="flag-warn">Modifications non commitées</span>' : '',
+    p.ahead > 0 ? `<span class="flag-warn">${p.ahead} commit${p.ahead > 1 ? 's' : ''} à pousser</span>` : '',
+    p.hasLock ? '<span class="flag-bad" title="Fichier .auto-improve/run.lock présent">Verrouillé (run.lock)</span>' : '',
+    p.ghError ? `<span class="flag-warn" title="${esc(p.ghError)}">GitHub injoignable</span>` : '',
+  ].join('');
+  const count = (n, label) => (p.ghError
+    ? `<span class="count unknown"><b>?</b>${label}</span>`
+    : `<span class="count ${n ? 'has' : ''}"><b>${n}</b>${label}</span>`);
+  const off = isRunning || !onMain ? 'disabled' : '';
+  const actions = [
+    p.hasLock ? '<button type="button" class="btn btn-sm btn-danger" data-act="unlock">Déverrouiller</button>' : '',
+    p.dirty ? `<button type="button" class="btn btn-sm" data-act="commit" ${off}>Commiter</button>` : '',
+    p.patches?.length ? `<button type="button" class="btn btn-sm" data-act="patches">Correctifs refusés (${p.patches.length})</button>` : '',
+    '<button type="button" class="btn btn-sm" data-act="idea">Idée</button>',
+    p.ahead > 0 ? `<button type="button" class="btn btn-sm" data-act="push" ${off}>Pousser</button>` : '',
+    p.deployType === 'yunohost' ? renderDeployButton(p) : '',
+    `<button type="button" class="btn btn-sm more" data-act="more" aria-expanded="${expanded.has(p.id)}">Détails</button>`,
+  ].join('');
+
+  return `<li class="project ${on ? '' : 'is-off'}" data-id="${esc(p.id)}" style="--accent-project:${esc(p.color)}">
+    <div class="project-row">
+      ${check}
+      <div class="project-name"><button type="button" class="project-map" data-act="map" title="Voir la carte du travail effectué">${esc(p.name)}</button><span class="flags">${flags}</span>${p.nextTask ? `<span class="next-task" title="${esc(p.nextTask.title)}">Prochaine tâche : ${esc(p.nextTask.title)}</span>` : ''}</div>
+      <div class="counts">${count(p.openIssues.length, p.openIssues.length > 1 ? 'issues' : 'issue')}${count(p.openPrs.length, 'PR')}</div>
+      <div class="row-actions">${actions}</div>
+    </div>
+    ${renderOpenItems(p)}
+    ${expanded.has(p.id) ? renderDetails(p, idx) : ''}
+  </li>`;
+}
+
+function renderProjects() {
+  if (projectsData.length === 0) {
+    projectsEl.innerHTML = `<li class="empty">Aucun projet configuré pour l’instant.
+      <button type="button" class="btn btn-primary" data-open-setup="projects">Ajouter un projet</button></li>`;
+    return;
+  }
+  if (!isRunning && queue.length === 0) document.title = baseTitle();
+  syncProjectOrder();
+
+  // Ne pas écraser une saisie en cours dans les réglages d'un projet.
+  if (projectsEl.contains(document.activeElement) && document.activeElement.type === 'number') return;
+
+  const scroll = projectsEl.scrollTop;
+  projectsEl.innerHTML = projectOrder
+    .map((id, idx) => renderProject(projectsData.find((p) => p.id === id), idx))
+    .join('');
+  projectsEl.scrollTop = scroll;
+
+  const issues = projectsData.reduce((n, p) => n + (p.openIssues?.length || 0), 0);
+  const prs = projectsData.reduce((n, p) => n + (p.openPrs?.length || 0), 0);
+  const blind = projectsData.filter((p) => p.ghError).length;
+  const open = issues + prs === 0
+    ? 'Aucune issue ni PR ouverte'
+    : `${issues} issue${issues > 1 ? 's' : ''} et ${prs} PR à traiter`;
+  workSummary.textContent = blind ? `${open}, mais GitHub est injoignable pour ${blind} projet${blind > 1 ? 's' : ''}` : open;
+  updateSelectionButtons();
+  renderLaunch();
+}
+
+async function commitProject(p, btn) {
+  const message = window.prompt('Message de commit :', 'chore: sauvegarde locale avant auto-improve');
+  if (message === null) return;
+  await withButtonLoading(btn, 'Commit…', async () => {
+    const res = await postJson('/api/commit', { projectId: p.id, message });
+    showError(res.ok ? '' : (res.data.error || 'Échec du commit.'));
+    await refreshStatus();
+  });
+}
+
+async function pushProject(p, btn) {
+  const ok = window.confirm(
+    `Pousser ${p.ahead} commit(s) de ${p.name} vers origin/${p.workBranch} ?\n\nAttention : un push sur ${p.workBranch} peut déclencher le déploiement en production.`,
+  );
+  if (!ok) return;
+  await withButtonLoading(btn, 'Envoi…', async () => {
+    const res = await postJson('/api/push', { projectId: p.id });
+    showError(res.ok ? '' : (res.data.error || 'Échec du push.'));
+    await refreshStatus();
+  });
+}
+
+async function deployProject(p, btn) {
+  let version = null;
+  if (p.deployType === 'yunohost') {
+    const parts = (p.currentVersion || '0.3.0').split('.').map(Number);
+    const suggested = parts.length === 3 ? `${parts[0]}.${parts[1]}.${parts[2] + 1}` : '0.3.1';
+    version = window.prompt(
+      `Publier une nouvelle version de ${p.name} pour YunoHost (actuelle : ${p.currentVersion || '?'}) :\n\nCela va lancer npm test, tagger vX.Y.Z, créer la release GitHub et mettre à jour YunoHost.`,
+      suggested,
+    );
+    if (version === null) return;
+  } else if (!window.confirm(`Déployer ${p.name} en production ?\n\nCela va pousser ${p.workBranch} (si besoin), lancer le workflow ${p.workflow} sur GitHub Actions et le suivre.`)) {
+    return;
+  }
+  showError('');
+  await withButtonLoading(btn, 'Déploiement…', async () => {
+    const res = await postJson('/api/deploy', { projectId: p.id, version });
+    if (!res.ok) showError(res.data.error || 'Échec du lancement du déploiement.');
+  });
+}
+
+async function resetProject(p, btn) {
+  if (!window.confirm(`Réinitialiser le compteur de tâches de ${p.name} à la première tâche ?`)) return;
+  await withButtonLoading(btn, 'Réinitialisation…', async () => {
+    const res = await postJson('/api/reset', { projectId: p.id });
+    if (res.ok) await refreshStatus();
+    else showError(res.data.error || res.data.output || 'Échec de la réinitialisation.');
+  });
+}
+
+function moveProject(id, dir) {
+  const idx = projectOrder.indexOf(id);
+  const target = idx + dir;
+  if (idx < 0 || target < 0 || target >= projectOrder.length) return;
+  [projectOrder[idx], projectOrder[target]] = [projectOrder[target], projectOrder[idx]];
+  savePrefs();
+  renderProjects();
+}
+
+projectsEl.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const p = projectsData.find((x) => x.id === btn.closest('[data-id]').dataset.id);
+  if (!p) return;
+  const one = { projects: [p.id], catalogIterations: 0, runIssues: false, runPrs: false, dryRun: dryRunInput.checked };
+  const act = btn.dataset.act;
+  if (act === 'more') {
+    if (expanded.has(p.id)) expanded.delete(p.id); else expanded.add(p.id);
+    renderProjects();
+    projectsEl.querySelector(`[data-id="${CSS.escape(p.id)}"] [data-act="more"]`)?.focus();
+  } else if (act === 'fix') startSingleRun({ ...one, specificIssue: Number(btn.dataset.issue) }, null, btn);
+  else if (act === 'fix-all') startSingleRun({ ...one, runIssues: true, maxIssues: Math.min(10, p.autoIssuesCount) }, null, btn);
+  else if (act === 'audit') startSingleRun({ ...one, runPrs: true }, null, btn);
+  else if (act === 'commit') commitProject(p, btn);
+  else if (act === 'push') pushProject(p, btn);
+  else if (act === 'deploy') deployProject(p, btn);
+  else if (act === 'reset') resetProject(p, btn);
+  else if (act === 'unlock') removeProjectLock(p.id, btn);
+  else if (act === 'tasks') openTasksModal(p.id);
+  else if (act === 'idea') openIdeaModal(p.id);
+  else if (act === 'map') openMap(p.id);
+  else if (act === 'patches') openPatchModal(p.id);
+  else if (act === 'retry') retryPatch(p.id, btn.dataset.patch, null, btn);
+  else if (act === 'up') moveProject(p.id, -1);
+  else if (act === 'down') moveProject(p.id, 1);
+  else if (act === 'ov-reset') {
+    delete perProjectOverrides[p.id];
+    savePrefs();
+    renderProjects();
+  }
+});
+
+projectsEl.addEventListener('change', (e) => {
+  const el = e.target;
+  const row = el.closest('[data-id]');
+  if (!row) return;
+  const id = row.dataset.id;
+  if (el.hasAttribute('data-include')) {
+    if (el.checked) excluded.delete(id); else excluded.add(id);
+    row.classList.toggle('is-off', !el.checked);
+    savePrefs();
+    updateSelectionButtons();
+    renderLaunch();
+  } else if (el.dataset.ov) {
+    const key = el.dataset.ov;
+    const next = { ...(perProjectOverrides[id] || {}) };
+    if (el.type === 'checkbox') next[key] = el.checked;
+    else if (el.value === '') delete next[key];
+    else next[key] = Math.max(0, Math.min(20, Number(el.value) || 0));
+    if (Object.keys(next).length) perProjectOverrides[id] = next; else delete perProjectOverrides[id];
+    savePrefs();
+    renderLaunch();
+  }
+});
+
+function updateSelectionButtons() {
+  const existing = projectsData.filter((p) => p.exists);
+  const selectedCount = existing.filter((p) => !excluded.has(p.id)).length;
+  const allOn = existing.length > 0 && selectedCount === existing.length;
+  const noneOn = existing.length > 0 && selectedCount === 0;
+  const openOn = !allOn && !noneOn && existing.every((p) => {
+    const hasOpen = (p.openIssues?.length || 0) + (p.openPrs?.length || 0) > 0;
+    return excluded.has(p.id) !== hasOpen;
+  });
+  const state = { all: allOn, open: openOn, none: noneOn };
+  document.querySelectorAll('[data-select]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(Boolean(state[btn.dataset.select])));
+  });
+}
+
+document.querySelectorAll('[data-select]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    excluded.clear();
+    for (const p of projectsData) {
+      const hasOpen = (p.openIssues?.length || 0) + (p.openPrs?.length || 0) > 0;
+      if (btn.dataset.select === 'none' || (btn.dataset.select === 'open' && !hasOpen)) excluded.add(p.id);
+    }
+    savePrefs();
+    renderProjects();
+  });
+});
+
+/* ---------- Lancement ---------- */
+
+function renderLaunch() {
+  const ids = selectedProjectIds();
+  const catalog = Number(catalogInput.value) || 0;
+  const maxIssues = Number(maxIssuesInput.value) || 1;
+  // En boucle, on compte les étapes d'un tour : une passe par projet au plus.
+  const loop = untilTypeInput.value !== 'count' && !dryRunInput.checked;
+  const steps = ids.reduce((sum, id) => {
+    const ov = perProjectOverrides[id] || {};
+    const passes = Number(ov.catalogIterations ?? (loop ? 1 : catalog));
+    return sum
+      + (loop ? Math.min(1, passes) : passes)
+      + ((ov.runIssues ?? runIssuesInput.checked) ? maxIssues : 0)
+      + ((ov.runPrs ?? runPrsInput.checked) ? 1 : 0);
+  }, 0);
+
+  const model = modelsOfPool(pool).find((m) => m.id === currentModel());
+  const members = teamMembers();
+  const modelName = members.length > 1
+    ? `${members.length} modèles à tour de rôle`
+    : (model ? model.label.replace(/\s*\(défaut\)/i, '') : 'aucun modèle');
+  const w = poolWindows(pool);
+  const low = w.error || members.length > 1 ? null : [['5 h', w.short], ['7 j', w.long]]
+    .map(([name, win]) => ({ name, s: windowStats(win) }))
+    .find((x) => x.s && x.s.tone !== 'ok');
+
+  $('launch-label').textContent = isRunning
+    ? 'Cycle en cours'
+    : (dryRunInput.checked ? 'Simuler le cycle' : 'Lancer le cycle');
+  const end = untilTypeInput.value === 'time'
+    ? `jusqu’à ${untilAtInput.value ? fmtClock(untilAtInput.value) : '?'}`
+    : `jusqu’à 0 % ${untilWindowInput.value === '5h' ? 'sur 5 h' : 'sur la semaine'}`;
+  let detail = loop
+    ? `${ids.length} projet${ids.length > 1 ? 's' : ''}, ${steps} étape${steps > 1 ? 's' : ''} par tour, ${end}, avec ${modelName}`
+    : `${ids.length} projet${ids.length > 1 ? 's' : ''}, jusqu’à ${steps} étape${steps > 1 ? 's' : ''} avec ${modelName}`;
+  if (ids.length === 0) detail = 'Coche au moins un projet';
+  else if (steps === 0) detail = 'Ajoute au moins une passe';
+  else if (low) detail += ` · attention, ${low.s.tokens}% de tokens sur ${low.name}`;
+  $('launch-detail').textContent = detail;
+  btnStart.disabled = isRunning || ids.length === 0 || steps === 0;
+}
+
+document.querySelectorAll('[data-step]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const input = $(btn.dataset.for);
+    const value = (Number(input.value) || 0) + Number(btn.dataset.step);
+    input.value = Math.max(Number(input.min), Math.min(Number(input.max), value));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+});
+
+runForm.addEventListener('change', (e) => {
+  if (e.target === shutdownInput) return;
+  reviewProviderInput.hidden = !reviewInput.checked;
+  renderUntil();
+  savePrefs();
+  renderProjects();
+  renderLaunch();
+});
+runForm.addEventListener('input', renderLaunch);
+
+runForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showError('');
+  const projects = selectedProjectIds();
+  if (projects.length === 0) {
+    showError('Coche au moins un projet.');
+    return;
+  }
+
+  btnStart.disabled = true;
+  $('launch-label').textContent = 'Démarrage…';
+  const res = await postJson('/api/run', {
+    projects,
+    catalogIterations: Number(catalogInput.value),
+    runIssues: runIssuesInput.checked,
+    maxIssues: Number(maxIssuesInput.value),
+    runPrs: runPrsInput.checked,
+    dryRun: dryRunInput.checked,
+    ...engineChoice(),
+    until: untilChoice(),
+    perProject: perProjectOverrides,
+  });
+  if (!res.ok) {
+    showError(res.data.error || 'Impossible de démarrer.');
+    renderLaunch();
+  } else {
+    removedLockProjects.clear();
+  }
+});
+
+async function startSingleRun(payload, modalToClose, btn) {
+  showError('');
+  await withButtonLoading(btn, 'Lancement…', async () => {
+    const res = await postJson('/api/run', { ...engineChoice(), ...payload });
+    modalToClose?.close();
+    if (!res.ok) showError(res.data.error || 'Impossible de démarrer.');
+  });
+}
+
+/* ---------- Suivi ---------- */
+
+function isLockErrorStep(step) {
+  if (step.status !== 'failed') return false;
+  const detail = step.detail || '';
+  const log = logsByStep[step.id] || '';
+  return /\.auto-improve[\\/]run\.lock/.test(detail) || /\.auto-improve[\\/]run\.lock/.test(log);
+}
+
+async function removeProjectLock(projectId, btn) {
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Suppression…';
+  }
+  const res = await postJson('/api/remove-lock', { projectId });
+  if (!res.ok) {
+    showError(res.data.error || 'Impossible de supprimer run.lock.');
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Déverrouiller';
+    }
+    return;
+  }
+  showError('');
+  removedLockProjects.add(projectId);
+  await refreshStatus();
+  renderSteps();
+}
+
+function stepState(step) {
+  if (step.status === 'pending') return ['', 'En attente'];
+  if (step.status === 'running') return ['now', 'En cours'];
+  if (step.status === 'skipped') return ['', step.outcome || 'Ignoré'];
+  if (step.status === 'failed' || step.outcome === 'échec') return ['bad', step.outcome || 'Échec'];
+  return ['ok', step.outcome === 'commit' ? 'Commit' : (step.outcome || 'Terminé')];
+}
+
+function renderRecent() {
+  if (recentRuns.length === 0) {
+    return '<li class="empty">Aucun cycle pour l’instant. Les étapes et le journal s’afficheront ici.</li>';
+  }
+  const rows = recentRuns.slice(0, 8).map((r) => {
+    const tokens = Object.values(r.tokenUsageByModel || {}).reduce((n, u) => n + (u.totalTokens || 0), 0);
+    const result = r.interrupted
+      ? '<span class="bad">Interrompu</span>'
+      : r.failedCount > 0
+      ? `<span class="bad">${r.failedCount} échec${r.failedCount > 1 ? 's' : ''}</span>`
+      : `<span class="ok">Sans échec</span>`;
+    const date = new Date(r.finishedAt).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    return `<li class="recent"><button type="button" data-load-run="${esc(r.id)}">
+      <strong>${esc(r.projects.join(', '))}</strong>${result}
+      <small>${esc(date)} · ${r.commitsCount} succès sur ${r.stepsCount} étape${r.stepsCount > 1 ? 's' : ''}, ${fmtDuration(r.durationMs) || '0s'}${tokens ? `, ${fmtTokens(tokens)} tokens` : ''}</small>
+    </button></li>`;
+  }).join('');
+  return `<li class="muted">Derniers cycles (clique pour revoir le journal)</li>${rows}`;
+}
+
+function renderSteps() {
+  logZone.hidden = queue.length === 0;
+  stepsList.classList.toggle('is-history', queue.length === 0);
+  if (queue.length === 0) {
+    stepsList.innerHTML = renderRecent();
+    progressEl.innerHTML = '';
+    pipelineProgress.textContent = '';
+    return;
+  }
+
+  const done = queue.filter((s) => s.status === 'done' || s.status === 'failed' || s.status === 'skipped').length;
+  pipelineProgress.textContent = `${done} étape${done > 1 ? 's' : ''} sur ${queue.length}`;
+  progressEl.innerHTML = queue.map((s) => `<i class="${esc(s.status)}"></i>`).join('');
+
+  const scroll = stepsList.scrollTop;
+  stepsList.innerHTML = queue
+    .map((step) => {
+      const [tone, label] = stepState(step);
+      let lock = '';
+      if (isLockErrorStep(step)) {
+        lock = removedLockProjects.has(step.projectId)
+          ? '<span class="ok">Déverrouillé</span>'
+          : `<button type="button" class="btn btn-danger btn-sm" data-remove-lock="${esc(step.projectId)}">Déverrouiller</button>`;
+      }
+      const detail = [step.detail || (step.status === 'running' ? 'Exécution…' : ''), step.model].filter(Boolean).join(' · ');
+      return `<li class="step ${step.id === selectedStepId ? 'is-selected' : ''} ${step.status === 'running' ? 'is-running' : ''}">
+        <button type="button" class="step-open" data-step-id="${esc(step.id)}" title="${esc(step.detail || '')}">
+          <span><strong>${esc(step.projectName)}</strong> ${esc(step.label)}</span><span>${esc(detail)}</span>
+        </button>
+        <span class="step-end">${lock}<span>${fmtDuration(step.durationMs)}</span><span class="${tone}">${esc(label)}</span></span>
+      </li>`;
+    })
+    .join('');
+  stepsList.scrollTop = scroll;
+  if (!selectedStepId && isRunning) {
+    const running = stepsList.querySelector('.is-running');
+    if (running) stepsList.scrollTop = running.offsetTop - stepsList.offsetTop - 40;
+  }
+}
+
+async function loadRun(id, btn) {
+  await withButtonLoading(btn, null, async () => {
+    try {
+      const res = await fetch(`/api/history/${encodeURIComponent(id)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.run) {
+        showError(data.error || 'Impossible de charger ce cycle.');
+        return;
+      }
+      if (isRunning) return;
+      queue = data.run.queue || [];
+      logsByStep = data.run.logsByStep || {};
+      tokenUsageByModel = data.run.tokenUsageByModel || {};
+      selectedStepId = null;
+      shutdownPending = false;
+      shutdownNotice = null;
+      setRunningUi(false);
+      renderSteps();
+      renderLog();
+      renderTokenUsage();
+      historyModal.close();
+    } catch {
+      showError('Serveur injoignable lors du chargement du cycle.');
+    }
+  });
+}
+
+stepsList.addEventListener('click', (e) => {
+  const lock = e.target.closest('[data-remove-lock]');
+  if (lock) {
+    removeProjectLock(lock.dataset.removeLock, lock);
+    return;
+  }
+  const run = e.target.closest('[data-load-run]');
+  if (run) {
+    loadRun(run.dataset.loadRun, run);
+    return;
+  }
+  const step = e.target.closest('[data-step-id]');
+  if (!step) return;
+  selectedStepId = selectedStepId === step.dataset.stepId ? null : step.dataset.stepId;
+  renderSteps();
+  renderLog();
+  stepsList.querySelector(`[data-step-id="${CSS.escape(step.dataset.stepId)}"]`)?.focus();
+});
+
+function getCurrentLogText() {
+  if (queue.length === 0) return '';
+  if (selectedStepId) {
+    return logsByStep[selectedStepId] || '(aucune sortie pour le moment)';
+  }
+  const parts = [];
+  for (const step of queue) {
+    const text = logsByStep[step.id];
+    if (!text && step.status === 'pending') continue;
+    parts.push(`===== [${step.projectName}] ${step.label} (${step.outcome || step.status}) =====\n${text || step.detail || '(aucune sortie)'}`);
+  }
+  return parts.join('\n\n');
+}
+
+function formatLogHtml(rawText) {
+  const lines = rawText.split('\n');
+  if (lines.length > 2000) {
+    return esc(rawText);
+  }
+  return lines
+    .map((line) => {
+      const safe = esc(line);
+      if (line.startsWith('===== ') || line.startsWith('=== Résultat :')) {
+        return `<span class="log-line-head">${safe}</span>`;
+      }
+      if (/^(Erreur|Error|FAIL|✖|❌)/i.test(line.trim())) {
+        return `<span class="log-line-err">${safe}</span>`;
+      }
+      if (/^(✔|✅|Release |Bascule automatique)/i.test(line.trim())) {
+        return `<span class="log-line-ok">${safe}</span>`;
+      }
+      return safe;
+    })
+    .join('\n');
+}
+
+function renderLog() {
+  if (queue.length === 0) return;
+
+  if (selectedStepId) {
+    btnAllLogs.hidden = false;
+    const step = queue.find((s) => s.id === selectedStepId);
+    selectedStepLabel.textContent = step ? `${step.projectName} : ${step.label}` : '';
+  } else {
+    btnAllLogs.hidden = true;
+    selectedStepLabel.textContent = 'Journal complet';
+  }
+
+  const text = getCurrentLogText() || 'En attente de sortie…';
+  logOutput.innerHTML = formatLogHtml(text);
+  if (autoScroll) logOutput.scrollTop = logOutput.scrollHeight;
+}
+
+function scheduleRenderLog() {
+  if (logRenderRaf !== null) return;
+  logRenderRaf = requestAnimationFrame(() => {
+    logRenderRaf = null;
+    renderLog();
+  });
+}
+
+function fmtRemainingTime(ms) {
+  if (typeof ms !== 'number' || ms <= 0) return '0min';
+  const totalMin = Math.floor(ms / 60000);
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  if (days > 0) return hours > 0 ? `${days}j ${hours}h` : `${days}j`;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  return `${mins}min`;
+}
+
+function fmtResetClock(resetsAt, remMs) {
+  if (!resetsAt) return '';
+  const d = new Date(resetsAt);
+  if (Number.isNaN(d.getTime())) return '';
+  if (typeof remMs === 'number' && remMs > 20 * 3600 * 1000) {
+    return d.toLocaleString('fr-FR', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+  return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+}
+
+async function fetchUsage(url, force) {
+  try {
+    const res = await fetch(force ? `${url}?force=1` : url);
+    return await res.json();
+  } catch {
+    return { available: false, error: 'Serveur injoignable' };
+  }
+}
+
+function renderUsage() {
+  renderPools();
+  renderLaunch();
+}
+
+async function refreshClaudeUsage(force = false) {
+  claudeUsageData = await fetchUsage('/api/claude-usage', force);
+  renderUsage();
+}
+
+async function refreshAgyUsage(force = false) {
+  agyUsageData = await fetchUsage('/api/agy-usage', force);
+  renderUsage();
+}
+
+async function refreshCodexUsage(force = false) {
+  codexUsageData = await fetchUsage('/api/codex-usage', force);
+  renderUsage();
+}
+
+function fmtTokens(n) {
+  const v = Number(n) || 0;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+  return String(v);
+}
+
+function tokenSummary(usageMap) {
+  return Object.values(usageMap || {})
+    .map((u) => {
+      const cache = (u.cacheReadTokens || 0) + (u.cacheCreationTokens || 0);
+      const tip = `Entrée ${u.inputTokens} · sortie ${u.outputTokens} · réflexion ${u.thinkingTokens || 0} · cache ${cache}`;
+      return `<span title="${esc(tip)}"><b>${fmtTokens(u.totalTokens)}</b> tokens ${esc(u.model)}</span>`;
+    })
+    .join('');
+}
+
+function renderTokenUsage() {
+  const html = tokenSummary(tokenUsageByModel);
+  tokenUsageContent.innerHTML = html;
+  tokenUsageContent.hidden = !html;
+}
+
+async function loadModels() {
+  try {
+    const res = await fetch('/api/models');
+    if (res.ok) availableModels = await res.json();
+  } catch {
+    // on garde les modèles de secours
+  }
+  renderPicker();
+}
+
+async function refreshStatus() {
+  try {
+    const res = await fetch('/api/status');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showError(data.error || `Erreur serveur (${res.status}) lors du chargement du statut.`);
+      return;
+    }
+    projectsData = data.projects || [];
+    shutdownInput.checked = Boolean(data.shutdownOnFinish);
+    setRunningUi(Boolean(data.running));
+    renderProjects();
+  } catch {
+    showError('Serveur injoignable lors du chargement du statut.');
+  }
+}
+
+async function refreshRecent() {
+  try {
+    const res = await fetch('/api/history');
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => ({ runs: [] }));
+    recentRuns = data.runs || [];
+    if (queue.length === 0) renderSteps();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* ---------- Boutons globaux ---------- */
+
+btnStop.addEventListener('click', async () => {
+  btnStop.disabled = true;
+  const res = await postJson('/api/stop');
+  if (!res.ok) {
+    showError(res.data.error || "Impossible d'arrêter le cycle.");
+    btnStop.disabled = false;
+  }
+});
+
+btnKill.addEventListener('click', async () => {
+  btnKill.disabled = true;
+  const res = await postJson('/api/stop', { force: true });
+  if (!res.ok) {
+    showError(res.data.error || "Impossible de forcer l'arrêt.");
+    btnKill.disabled = false;
+  }
+});
+
+shutdownInput.addEventListener('change', async () => {
+  const next = shutdownInput.checked;
+  shutdownInput.disabled = true;
+  const res = await postJson('/api/shutdown-on-finish', { enabled: next });
+  shutdownInput.checked = res.ok ? Boolean(res.data.enabled) : !next;
+  shutdownInput.disabled = false;
+});
+
+btnCancelShutdown.addEventListener('click', async () => {
+  showError('');
+  await withButtonLoading(btnCancelShutdown, 'Annulation…', async () => {
+    const res = await postJson('/api/shutdown-cancel');
+    if (!res.ok) {
+      showError(res.data.error || 'Impossible d’annuler l’extinction.');
+      return;
+    }
+    shutdownPending = false;
+    updateBanner();
+  });
+});
+
+btnRefresh.addEventListener('click', () => {
+  withButtonLoading(btnRefresh, 'Actualisation…', () => Promise.all([
+    refreshStatus(),
+    refreshClaudeUsage(true),
+    refreshAgyUsage(true),
+    refreshCodexUsage(true),
+  ]));
+});
+
+btnTheme.addEventListener('click', () => {
+  const root = document.documentElement;
+  const dark = root.dataset.theme
+    ? root.dataset.theme === 'dark'
+    : window.matchMedia('(prefers-color-scheme: dark)').matches;
+  root.dataset.theme = dark ? 'light' : 'dark';
+  try { localStorage.setItem('aim.theme', root.dataset.theme); } catch { /* non mémorisé */ }
+});
+
+$('btn-show-run').addEventListener('click', () => {
+  $('run-panel').scrollIntoView({ block: 'nearest' });
+});
+
+btnAutoscroll.addEventListener('click', () => {
+  autoScroll = !autoScroll;
+  btnAutoscroll.setAttribute('aria-pressed', String(autoScroll));
+  if (autoScroll) logOutput.scrollTop = logOutput.scrollHeight;
+});
+
+btnAllLogs.addEventListener('click', () => {
+  selectedStepId = null;
+  renderSteps();
+  renderLog();
+});
+
+let copyResetTimer = null;
+btnCopyLogs.addEventListener('click', async () => {
+  const text = getCurrentLogText();
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    btnCopyLogs.textContent = 'Copié !';
+    clearTimeout(copyResetTimer);
+    copyResetTimer = setTimeout(() => { btnCopyLogs.textContent = 'Copier'; }, 1500);
+  } catch {
+    // ignore clipboard failures
+  }
+});
+
+btnDownloadLogs.addEventListener('click', () => {
+  const text = getCurrentLogText();
+  if (!text) return;
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `auto-improve-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.log`;
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+function renderTasksModal() {
+  const project = projectsData.find((p) => p.id === modalProjectId);
+  if (!project) return;
+  const q = tasksFilter.value.trim().toLowerCase();
+  const filtered = (project.tasks || []).filter((t) => {
+    if (!q) return true;
+    return (
+      t.id.toLowerCase().includes(q)
+      || t.area.toLowerCase().includes(q)
+      || t.title.toLowerCase().includes(q)
+      || t.focus.toLowerCase().includes(q)
+    );
+  });
+
+  tasksModalTitle.textContent = `Tâches — ${project.name}`;
+  tasksModalSubtitle.textContent = `${filtered.length} / ${project.tasksCount} tâche(s) affichée(s)`;
+
+  if (filtered.length === 0) {
+    tasksModalBody.innerHTML = '<p class="empty">Aucune tâche ne correspond à ce filtre.</p>';
+    return;
+  }
+
+  tasksModalBody.innerHTML = filtered
+    .map((t) => {
+      const kind = [
+        t.isNext ? 'Prochaine' : '',
+        t.scope === 'report' ? 'Audit en lecture seule' : 'Correction',
+        t.sensitive ? 'Sensible' : '',
+      ].filter(Boolean).join(', ');
+      const lastInfo = t.lastRun
+        ? `Dernier passage : ${esc(t.lastRun.outcome)} (${esc(t.lastRun.date.slice(0, 10))})${t.lastRun.detail ? ` — ${esc(t.lastRun.detail)}` : ''}`
+        : 'Jamais exécutée';
+
+      return `<article class="card ${t.isNext ? 'is-next' : ''}">
+        <div class="card-line"><strong>${t.index}. ${esc(t.title)}</strong><span class="muted">${esc(t.area)} · ${kind}</span></div>
+        <p>${esc(t.focus)}</p>
+        <div class="card-line">
+          <span class="muted">${lastInfo}<br>${fmtYield(t.yield)}</span>
+          <button type="button" class="btn btn-primary btn-sm" data-run-task="${esc(t.id)}" ${isRunning ? 'disabled' : ''}>Exécuter cette tâche</button>
+        </div>
+      </article>`;
+    })
+    .join('');
+
+  tasksModalBody.querySelectorAll('[data-run-task]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const dryRun = dryRunInput.checked;
+      startSingleRun({ projects: [project.id], specificTask: btn.dataset.runTask, dryRun }, tasksModal, btn);
+    });
+  });
+}
+
+function fmtYield(y) {
+  if (!y?.runs) return 'Rendement : pas encore mesuré';
+  const tokens = y.tokens ? ` · ${fmtTokens(y.tokens)} tokens` : '';
+  return `Rendement : ${y.commits} commit${y.commits > 1 ? 's' : ''} sur ${y.runs} passage${y.runs > 1 ? 's' : ''}${tokens}`;
+}
+
+function openTasksModal(projectId) {
+  modalProjectId = projectId;
+  tasksFilter.value = '';
+  renderTasksModal();
+  tasksModal.showModal();
+  tasksFilter.focus();
+}
+
+tasksFilter.addEventListener('input', renderTasksModal);
+tasksModalClose.addEventListener('click', () => tasksModal.close());
+tasksModal.addEventListener('click', (e) => {
+  if (e.target === tasksModal) tasksModal.close();
+});
+
+async function openHistoryModal() {
+  historyModalBody.innerHTML = '<p class="muted">Chargement de l’historique…</p>';
+  historyModal.showModal();
+  const ok = await refreshRecent();
+  if (!ok) {
+    historyModalBody.innerHTML = '<p class="empty">Impossible de charger l’historique (serveur injoignable).</p>';
+    return;
+  }
+
+  historyModalBody.innerHTML = recentRuns.length === 0
+    ? '<p class="empty">Aucun cycle enregistré pour le moment.</p>'
+    : recentRuns.map((r) => `<article class="card">
+        <div class="card-line">
+          <strong>${esc(new Date(r.finishedAt).toLocaleString('fr-FR'))} · ${esc(r.projects.join(', '))}</strong>
+          <button type="button" class="btn btn-sm" data-load-run="${esc(r.id)}" ${isRunning ? 'disabled' : ''}>Revoir</button>
+        </div>
+        <span class="muted">${r.stepsCount} étape(s), ${r.commitsCount} succès, ${r.failedCount} échec(s), ${fmtDuration(r.durationMs) || '0s'}</span>
+        <div class="card-line muted">${tokenSummary(r.tokenUsageByModel)}</div>
+      </article>`).join('');
+}
+
+historyModalBody.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-load-run]');
+  if (btn) loadRun(btn.dataset.loadRun, btn);
+});
+
+btnHistory.addEventListener('click', openHistoryModal);
+historyModalClose.addEventListener('click', () => historyModal.close());
+historyModal.addEventListener('click', (e) => {
+  if (e.target === historyModal) historyModal.close();
+});
+
+function connectEvents() {
+  const es = new EventSource('/api/events');
+
+  es.addEventListener('open', () => {
+    sseStatus.hidden = true;
+  });
+
+  es.addEventListener('error', () => {
+    sseStatus.hidden = false;
+  });
+
+  es.addEventListener('init', (e) => {
+    const data = JSON.parse(e.data);
+    sseStatus.hidden = true;
+    queue = data.queue || [];
+    logsByStep = data.logsByStep || {};
+    tokenUsageByModel = data.tokenUsageByModel || {};
+    waiting = data.waiting || null;
+    stopReason = data.stopReason || null;
+    runStartedAt = data.startedAt ? Date.parse(data.startedAt) : null;
+    shutdownInput.checked = Boolean(data.shutdownOnFinish);
+    setRunningUi(Boolean(data.running));
+    renderSteps();
+    renderLog();
+    renderTokenUsage();
+  });
+
+  es.addEventListener('queue', (e) => {
+    const data = JSON.parse(e.data);
+    queue = data.queue || [];
+    logsByStep = {};
+    tokenUsageByModel = {};
+    selectedStepId = null;
+    waiting = null;
+    stopReason = null;
+    shutdownNotice = null;
+    shutdownPending = false;
+    runStartedAt = Date.now();
+    setRunningUi(true);
+    btnStop.disabled = false;
+    btnKill.disabled = false;
+    renderSteps();
+    renderLog();
+    renderTokenUsage();
+  });
+
+  es.addEventListener('steps', (e) => {
+    queue = JSON.parse(e.data).queue || queue;
+    renderSteps();
+  });
+
+  es.addEventListener('waiting', (e) => {
+    waiting = JSON.parse(e.data).waiting;
+    updateBanner();
+  });
+
+  es.addEventListener('pilot', (e) => {
+    const data = JSON.parse(e.data);
+    pilotState = { ...pilotState, mode: data.mode, offer: data.offer };
+    renderPilot();
+  });
+
+  es.addEventListener('token_usage', (e) => {
+    const data = JSON.parse(e.data);
+    tokenUsageByModel = data.tokenUsageByModel || {};
+    renderTokenUsage();
+  });
+
+  es.addEventListener('step_start', (e) => {
+    const data = JSON.parse(e.data);
+    queue[data.index] = data.step;
+    updateBanner();
+    renderSteps();
+    renderLog();
+  });
+
+  es.addEventListener('log', (e) => {
+    const data = JSON.parse(e.data);
+    logsByStep[data.stepId] = (logsByStep[data.stepId] || '') + data.text;
+    if (!selectedStepId || data.stepId === selectedStepId) scheduleRenderLog();
+  });
+
+  es.addEventListener('step_end', (e) => {
+    const data = JSON.parse(e.data);
+    queue[data.index] = data.step;
+    updateBanner();
+    renderSteps();
+    renderLog();
+    refreshStatus();
+    refreshClaudeUsage(true);
+    refreshAgyUsage(true);
+    refreshCodexUsage(true);
+  });
+
+  es.addEventListener('run_end', (e) => {
+    waiting = null;
+    stopReason = JSON.parse(e.data).stopReason || null;
+    setRunningUi(false);
+    btnStop.disabled = false;
+    btnKill.disabled = false;
+    refreshStatus();
+    refreshClaudeUsage(true);
+    refreshAgyUsage(true);
+    refreshCodexUsage(true);
+    refreshRecent();
+  });
+
+  es.addEventListener('shutdown_changed', (e) => {
+    const data = JSON.parse(e.data);
+    shutdownInput.checked = Boolean(data.enabled);
+  });
+
+  es.addEventListener('shutdown_status', (e) => {
+    const data = JSON.parse(e.data);
+    shutdownPending = Boolean(data.triggered);
+    shutdownNotice = data.message || null;
+    updateBanner();
+  });
+}
+
+renderPools();
+renderPicker();
+renderSteps();
+refreshStatus();
+refreshRecent();
+refreshClaudeUsage();
+refreshAgyUsage();
+refreshCodexUsage();
+loadModels();
+setInterval(renderUsage, 30_000);
+setInterval(() => {
+  refreshClaudeUsage();
+  refreshAgyUsage();
+  refreshCodexUsage();
+}, 120_000);
+connectEvents();
