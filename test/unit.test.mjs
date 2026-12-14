@@ -1124,6 +1124,55 @@ require('node:module').syncBuiltinESMExports();`);
   fs.rmSync(fake, { force: true });
 });
 
+test('run.mjs transmet le rejet au moteur et fait relire une seule nouvelle tentative', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-relecture-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runnerDir = path.join(dir, 'scripts', 'auto-improve');
+  fs.mkdirSync(runnerDir, { recursive: true });
+  fs.copyFileSync(path.join(import.meta.dirname, '..', 'templates', 'run.mjs'), path.join(runnerDir, 'run.mjs'));
+  fs.writeFileSync(path.join(runnerDir, 'tasks.json'), JSON.stringify([{ id: 't1', area: 'bugs', title: 'Essai', focus: 'x' }]));
+  fs.writeFileSync(path.join(runnerDir, 'config.json'), JSON.stringify({ name: 'Essai', protected: [], allowedBash: [], checks: [] }));
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.auto-improve/\n');
+  fs.writeFileSync(path.join(dir, 'exemple.txt'), 'base\n');
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  git('init', '-b', 'main');
+  git('add', '-A');
+  git('-c', 'user.name=Essai', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'base');
+
+  const fake = path.join(dir, '.auto-improve', 'moteurs.cjs');
+  fs.mkdirSync(path.dirname(fake));
+  fs.writeFileSync(fake, `const cp = require('node:child_process');
+const { spawn, spawnSync } = cp;
+cp.spawnSync = (cmd, args, opts) => cmd === 'claude' ? { status: 0 } : spawnSync(cmd, args, opts);
+cp.spawn = (cmd, args, opts) => {
+  if (cmd === 'claude') return spawn(process.execPath, ['-e', ${JSON.stringify(String.raw`
+    const fs = require('node:fs');
+    const prompt = fs.readFileSync(0, 'utf8');
+    const nouvelleTentative = prompt.includes('Écrire deuxième version.');
+    if (nouvelleTentative && (!prompt.includes('+première version') || fs.readFileSync('exemple.txt', 'utf8').trimEnd() !== 'base')) process.exit(2);
+    const texte = nouvelleTentative ? 'deuxième version' : 'première version';
+    fs.writeFileSync('exemple.txt', texte + '\n');
+    console.log(texte);
+  `)}], opts);
+  if (/^agy(?:\\.exe)?$/.test(require('node:path').basename(cmd))) return spawn(process.execPath, ['-e', ${JSON.stringify(String.raw`
+    const fs = require('node:fs');
+    const texte = fs.readFileSync('exemple.txt', 'utf8');
+    const conseil = texte.includes('première') ? 'Écrire deuxième version.' : 'Deuxième rejet.';
+    console.log(JSON.stringify({ event: 'step_update', step_update: { text_delta: 'VERDICT: REJET\n' + conseil + '\n' } }));
+  `)}], opts);
+  return spawn(cmd, args, opts);
+};
+require('node:module').syncBuiltinESMExports();`);
+  const res = spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', '--review', 'agy'], { cwd: dir, encoding: 'utf8', timeout: 15_000 });
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.equal(res.stdout.match(/VERDICT: REJET/g)?.length, 2, res.stdout);
+  assert.match(res.stdout, /première version[\s\S]*Écrire deuxième version\.[\s\S]*deuxième version\r?\n[\s\S]*Deuxième rejet\./);
+  const logs = path.join(dir, '.auto-improve', 'logs');
+  assert.match(fs.readFileSync(path.join(logs, fs.readdirSync(logs)[0]), 'utf8'), /Écrire deuxième version\.[\s\S]*Deuxième rejet\./);
+  assert.equal(git('status', '--porcelain'), '');
+  assert.equal(git('rev-list', '--count', 'HEAD').trim(), '1');
+});
+
 test('déploiement : le numéro de version suit dans package-lock.json et le changelog', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-bump-'));
   const write = (file, data) => fs.writeFileSync(path.join(dir, file), JSON.stringify(data));

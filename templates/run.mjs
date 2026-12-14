@@ -247,7 +247,7 @@ function handleCodexEvent(evt, write) {
   }
 }
 
-function runClaude(prompt, logPath, { readOnly = false, onText } = {}) {
+function runClaude(prompt, logPath, { readOnly = false, appendLog = readOnly, onText } = {}) {
   return new Promise((resolve) => {
     const cmd = resolveProviderBin();
     let cliArgs;
@@ -269,7 +269,7 @@ function runClaude(prompt, logPath, { readOnly = false, onText } = {}) {
         (readOnly ? ['Read', 'Grep', 'Glob'] : ['Read', 'Edit', 'Write', 'Grep', 'Glob', ...CONFIG.allowedBash.map((c) => `Bash(${c})`)]).join(','),
       ];
     }
-    const out = fs.createWriteStream(logPath, { flags: readOnly ? 'a' : 'w' });
+    const out = fs.createWriteStream(logPath, { flags: appendLog ? 'a' : 'w' });
     const child = spawn(cmd, cliArgs, { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     const timer = setTimeout(() => {
       say(`⏱ Délai dépassé : arrêt de ${PROVIDER_NAMES[PROVIDER]}.`);
@@ -408,7 +408,7 @@ function savePatch(task, reason, output = '') {
       fs.rmSync(path.join(PATCH_DIR, f.replace(/json$/, 'patch')), { force: true });
     }
     say(`Correctif refusé conservé : .auto-improve/patches/${id}.patch`);
-    return true;
+    return id;
   } catch (err) {
     say(`[avertissement] Correctif non conservé : ${err.message}`);
     return false;
@@ -446,6 +446,7 @@ async function reviewDiff(task, logPath) {
 Objectif annoncé : ${task.title}
 Refuse seulement pour un problème réel et vérifié : bug, régression, faille, perte de données, ou changement sans rapport avec l'objectif.
 La toute première ligne de ta réponse est exactement « VERDICT: OK » ou « VERDICT: REJET », puis au plus cinq lignes d'explication.
+En cas de rejet, propose une correction concrète du problème vérifié.
 
 ${before.slice(0, 20000)}${before.length > 20000 ? '\n[diff tronqué : lis les fichiers concernés pour le reste]' : ''}`;
   let answer = '';
@@ -457,7 +458,8 @@ ${before.slice(0, 20000)}${before.length > 20000 ? '\n[diff tronqué : lis les f
     if (workingDiff() !== before) return { ok: false, reason: 'Le relecteur a modifié des fichiers', output: answer };
     const verdict = answer.match(/VERDICT\s*:\s*(OK|REJET)/i)?.[1]?.toUpperCase();
     if (code !== 0 || !verdict) return { ok: false, reason: 'Contre-expertise sans verdict', output: answer };
-    return { ok: verdict === 'OK', reason: 'Refusé par la contre-expertise', output: answer };
+    if (verdict === 'OK') return { ok: true };
+    return { ok: false, reason: 'Refusé par la contre-expertise', output: answer, diff: before };
   } finally {
     PROVIDER = author.provider;
     MODEL = author.model;
@@ -683,9 +685,10 @@ async function main() {
   let detail = '';
   let interrupted = false;
 
-  try {
+  const attempt = async (previous, canRetry) => {
     fs.rmSync(SUMMARY_FILE, { force: true });
-    const code = await runClaude(buildPrompt(task, issueMode ? [] : knownFindings()) + (patch ? retryContext(patch) : ''), logPath);
+    const prompt = buildPrompt(task, issueMode ? [] : knownFindings()) + (previous ? retryContext(previous) : '');
+    const code = await runClaude(prompt, logPath, { appendLog: !canRetry });
     say('');
 
     if (code !== 0) {
@@ -747,8 +750,9 @@ ${failOutput}`);
             const review = REVIEWER ? await reviewDiff(task, logPath) : { ok: true };
             if (!review.ok) {
               detail = `${review.reason} : retour arrière.`;
-              savePatch(task, detail, review.output);
+              const id = savePatch(task, detail, review.output);
               rollback(startHead);
+              if (canRetry && review.diff) return { id, reason: detail, output: review.output, diff: review.diff };
             } else {
             const lines0 = summary.split('\n');
             let subject = lines0[0]?.replace(/^[«"\s]+|[»"\s]+$/g, '') ?? '';
@@ -768,6 +772,15 @@ ${failOutput}`);
           }
         }
       }
+    }
+  };
+
+  let rejected;
+  try {
+    rejected = await attempt(patch, true);
+    if (rejected) {
+      say('Nouvelle tentative avec les propositions de la contre-expertise …');
+      await attempt(rejected, false);
     }
   } catch (err) {
     detail = err instanceof Error ? err.message : String(err);
@@ -789,6 +802,7 @@ ${failOutput}`);
   }
 
   // En cas d'échec, on n'avance pas next pour ne pas sauter d'axe lors d'un incident passager.
+  if (rejected?.id && outcome === 'commit') removePatch(rejected.id);
   if (patch && outcome === 'commit') removePatch(patch.id);
   // Deux échecs d'affilée : la tâche ne passera pas, et la rejouer ne ferait que consommer et recréer des constats.
   const last = state.history.at(-1);
