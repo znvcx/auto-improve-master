@@ -71,6 +71,7 @@ const state = {
   maintenance: false,
   stopRequested: false,
   activeChild: null,
+  activeChildren: new Map(),
   queue: [],
   activeStepIndex: -1,
   logsByStep: {},
@@ -180,7 +181,8 @@ async function pilotRedo(step, index) {
   if (!change) return;
   const redo = redoStep(step, change.to, logText);
   if (pilot.mode === 'auto') {
-    state.queue.splice(index + 1, 0, redo);
+    const at = state.queue.indexOf(step);
+    state.queue.splice(at >= 0 ? at + 1 : index + 1, 0, redo);
     broadcast('steps', { queue: state.queue });
   } else {
     setOffer({
@@ -293,15 +295,27 @@ function appendLog(stepId, chunk) {
   broadcast('log', { stepId, text });
 }
 
-function setActiveChild(child) {
-  state.activeChild = child;
+function killChildProcess(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === 'win32') {
+    runSync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
+  } else {
+    try { child.kill('SIGKILL'); } catch { /* déjà terminé */ }
+  }
 }
 
-function markStepCancelled(index, step) {
+function setActiveChild(child, stepId = null) {
+  state.activeChild = child;
+  if (!stepId) return;
+  if (child) state.activeChildren.set(stepId, child);
+  else state.activeChildren.delete(stepId);
+}
+
+function markStepCancelled(step) {
   step.status = 'skipped';
   step.outcome = 'annulé';
   step.detail = "Arrêt demandé par l'utilisateur";
-  broadcast('step_end', { index, step });
+  broadcast('step_end', { index: state.queue.indexOf(step), step });
 }
 
 function runnerSupports(projectPath, marker) {
@@ -309,6 +323,152 @@ function runnerSupports(projectPath, marker) {
     return fs.readFileSync(path.join(projectPath, 'scripts', 'auto-improve', 'run.mjs'), 'utf8').includes(marker);
   } catch {
     return false;
+  }
+}
+
+async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
+  const issueKey = `${step.round}:${step.projectId}`;
+  if (state.stopRequested) {
+    markStepCancelled(step);
+    return;
+  }
+
+  if (step.kind === 'issues' && skipRemainingIssuesFor.has(issueKey)) {
+    step.status = 'skipped';
+    step.outcome = 'rien à faire';
+    step.detail = 'Plus aucune issue ouverte à traiter';
+    broadcast('step_end', { index: state.queue.indexOf(step), step });
+    return;
+  }
+
+  // En boucle, c'est le quota du moteur choisi qui décide : le pilote ne le remplace pas.
+  const hasQuota = run || await pilotStep(step).catch((err) => { console.error('Pilote :', err); return true; });
+  if (state.stopRequested) {
+    markStepCancelled(step);
+    return;
+  }
+  if (!hasQuota) {
+    step.status = 'skipped';
+    step.outcome = 'quota épuisé';
+    step.detail = 'Plus de tokens sur aucun moteur';
+    broadcast('step_end', { index: state.queue.indexOf(step), step });
+    return;
+  }
+
+  state.activeStepIndex = state.queue.indexOf(step);
+  step.status = 'running';
+  state.logsByStep[step.id] = '';
+  const t0 = Date.now();
+  broadcast('step_start', { index: state.queue.indexOf(step), step });
+  persistRun();
+
+  const project = projects.find((p) => p.id === step.projectId);
+  if (!project) {
+    appendLog(step.id, `Erreur : projet "${step.projectId}" introuvable dans projects.json.\n`);
+    step.durationMs = Date.now() - t0;
+    step.status = 'failed';
+    step.outcome = 'échec';
+    step.detail = 'Projet introuvable';
+    broadcast('step_end', { index: state.queue.indexOf(step), step });
+    return;
+  }
+
+  const onStepChild = (child) => setActiveChild(child, step.id);
+
+  try {
+    if (step.kind === 'prs') {
+      const res = await runPrAudit(project, step.id, step.dryRun, {
+        appendLog,
+        setActiveChild: onStepChild,
+        provider: step.provider,
+        model: step.model,
+        onUsage: (entries) => recordStepTokenUsage(step, entries),
+      });
+      step.durationMs = Date.now() - t0;
+      step.status = res.outcome === 'échec' ? 'failed' : 'done';
+      step.outcome = res.outcome;
+      step.detail = res.detail;
+    } else {
+      const branchCheck = await ensureWorkBranch(project.path, { autoCheckout: true, branch: workBranch(project) });
+      if (state.stopRequested) {
+        markStepCancelled(step);
+        return;
+      }
+      if (!branchCheck.ok) {
+        appendLog(step.id, `Erreur : ${branchCheck.error}\n`);
+        step.durationMs = Date.now() - t0;
+        step.status = 'failed';
+        step.outcome = 'échec';
+        step.detail = branchCheck.error;
+        broadcast('step_end', { index: state.queue.indexOf(step), step });
+        return;
+      }
+      if (branchCheck.switched) {
+        appendLog(step.id, `Bascule automatique de "${branchCheck.previousBranch}" vers "${branchCheck.branch}".\n\n`);
+      }
+
+      // Un ancien run.mjs ignore « --provider codex » et lancerait Claude avec un modèle GPT.
+      const outdated = (step.provider === 'codex' && !runnerSupports(step.projectPath, 'handleCodexEvent'))
+        || ((step.review || step.kind === 'retry') && !runnerSupports(step.projectPath, 'AIM_RUNNER_V2'))
+        || (workBranch(project) !== 'main' && !runnerSupports(step.projectPath, 'AIM_BRANCH'));
+      if (outdated) {
+        const detail = 'run.mjs du projet trop ancien : Configuration › projet › « Mettre à jour le runner », puis commite';
+        appendLog(step.id, `Erreur : ${detail}.\n`);
+        step.durationMs = Date.now() - t0;
+        step.status = 'failed';
+        step.outcome = 'échec';
+        step.detail = detail;
+        broadcast('step_end', { index: state.queue.indexOf(step), step });
+        return;
+      }
+
+      let lineBuf = '';
+      const handleChunk = (c) => {
+        lineBuf += c.toString('utf8');
+        let nl;
+        while ((nl = lineBuf.indexOf('\n')) !== -1) {
+          const line = lineBuf.slice(0, nl);
+          lineBuf = lineBuf.slice(nl + 1);
+          if (line.includes(USAGE_MARKER)) {
+            const entries = parseUsageMarkerLine(line);
+            if (entries) recordStepTokenUsage(step, entries);
+          } else {
+            appendLog(step.id, `${line}\n`);
+          }
+        }
+      };
+
+      const code = await spawnStreaming('node', step.args, step.projectPath, {
+        env: { AIM_BRANCH: workBranch(project) },
+        onData: handleChunk,
+        onChild: onStepChild,
+      });
+      if (lineBuf) {
+        if (lineBuf.includes(USAGE_MARKER)) {
+          const entries = parseUsageMarkerLine(lineBuf);
+          if (entries) recordStepTokenUsage(step, entries);
+        } else {
+          appendLog(step.id, lineBuf);
+        }
+      }
+      step.durationMs = Date.now() - t0;
+      const logText = state.logsByStep[step.id] || '';
+      const parsed = parseStepOutcome(logText, code, step.dryRun);
+      step.outcome = parsed.outcome;
+      step.detail = parsed.detail;
+      step.status = parsed.outcome === 'échec' || code !== 0 ? 'failed' : 'done';
+
+      if (step.kind === 'issues' && /Aucune issue auto-improve à corriger/i.test(logText)) {
+        skipRemainingIssuesFor.add(issueKey);
+      }
+    }
+
+    const idx = state.queue.indexOf(step);
+    if (run) run.afterStep(step, await allUsages(true), state.logsByStep[step.id] || '');
+    else await pilotRedo(step, idx).catch((err) => console.error('Pilote :', err));
+    broadcast('step_end', { index: state.queue.indexOf(step), step });
+  } finally {
+    state.activeChildren.delete(step.id);
   }
 }
 
@@ -321,152 +481,45 @@ async function executeQueue(run) {
 
     broadcast('queue', { queue: state.queue, running: true });
 
-    let round = 1;
-    for (let i = 0; ; i++) {
-      if (run && !state.stopRequested && !await prepareUntil(run, i)) break;
-      if (i >= state.queue.length) break;
-      const step = state.queue[i];
-      // Nouveau tour : les constats du précédent ont pu créer des issues.
-      if (step.round > round) {
-        round = step.round;
-        skipRemainingIssuesFor.clear();
+    if (run) {
+      for (let i = 0; ; i++) {
+        if (!state.stopRequested && !await prepareUntil(run, i)) break;
+        if (i >= state.queue.length) break;
+        await runSingleStep(state.queue[i], projects, skipRemainingIssuesFor, run);
       }
-      if (state.stopRequested) {
-        markStepCancelled(i, step);
-        continue;
-      }
+    } else {
+      // Parallélisme par moteur : 1 tâche active simultanée par moteur, jamais 2 sur le même projet.
+      const busyProviders = new Set();
+      const busyProjects = new Set();
+      const inFlight = new Set();
 
-      if (step.kind === 'issues' && skipRemainingIssuesFor.has(step.projectId)) {
-        step.status = 'skipped';
-        step.outcome = 'rien à faire';
-        step.detail = 'Plus aucune issue ouverte à traiter';
-        broadcast('step_end', { index: i, step });
-        continue;
-      }
-
-      // En boucle, c'est le quota du moteur choisi qui décide : le pilote ne le remplace pas.
-      const hasQuota = run || await pilotStep(step).catch((err) => { console.error('Pilote :', err); return true; });
-      if (state.stopRequested) {
-        markStepCancelled(i, step);
-        continue;
-      }
-      if (!hasQuota) {
-        step.status = 'skipped';
-        step.outcome = 'quota épuisé';
-        step.detail = 'Plus de tokens sur aucun moteur';
-        broadcast('step_end', { index: i, step });
-        continue;
-      }
-      state.activeStepIndex = i;
-      step.status = 'running';
-      state.logsByStep[step.id] = '';
-      const t0 = Date.now();
-      broadcast('step_start', { index: i, step });
-      persistRun();
-
-      const project = projects.find((p) => p.id === step.projectId);
-      if (!project) {
-        appendLog(step.id, `Erreur : projet "${step.projectId}" introuvable dans projects.json.\n`);
-        step.durationMs = Date.now() - t0;
-        step.status = 'failed';
-        step.outcome = 'échec';
-        step.detail = 'Projet introuvable';
-        broadcast('step_end', { index: i, step });
-        continue;
-      }
-
-      if (step.kind === 'prs') {
-        const res = await runPrAudit(project, step.id, step.dryRun, {
-          appendLog,
-          setActiveChild,
-          provider: step.provider,
-          model: step.model,
-          onUsage: (entries) => recordStepTokenUsage(step, entries),
-        });
-        step.durationMs = Date.now() - t0;
-        step.status = res.outcome === 'échec' ? 'failed' : 'done';
-        step.outcome = res.outcome;
-        step.detail = res.detail;
-      } else {
-        const branchCheck = await ensureWorkBranch(project.path, { autoCheckout: true, branch: workBranch(project) });
+      while (true) {
         if (state.stopRequested) {
-          markStepCancelled(i, step);
-          continue;
-        }
-        if (!branchCheck.ok) {
-          appendLog(step.id, `Erreur : ${branchCheck.error}\n`);
-          step.durationMs = Date.now() - t0;
-          step.status = 'failed';
-          step.outcome = 'échec';
-          step.detail = branchCheck.error;
-          broadcast('step_end', { index: i, step });
-          continue;
-        }
-        if (branchCheck.switched) {
-          appendLog(step.id, `Bascule automatique de "${branchCheck.previousBranch}" vers "${branchCheck.branch}".\n\n`);
-        }
-
-        // Un ancien run.mjs ignore « --provider codex » et lancerait Claude avec un modèle GPT.
-        const outdated = (step.provider === 'codex' && !runnerSupports(step.projectPath, 'handleCodexEvent'))
-          || ((step.review || step.kind === 'retry') && !runnerSupports(step.projectPath, 'AIM_RUNNER_V2'))
-          || (workBranch(project) !== 'main' && !runnerSupports(step.projectPath, 'AIM_BRANCH'));
-        if (outdated) {
-          const detail = 'run.mjs du projet trop ancien : Configuration › projet › « Mettre à jour le runner », puis commite';
-          appendLog(step.id, `Erreur : ${detail}.\n`);
-          step.durationMs = Date.now() - t0;
-          step.status = 'failed';
-          step.outcome = 'échec';
-          step.detail = detail;
-          broadcast('step_end', { index: i, step });
-          continue;
-        }
-
-        let lineBuf = '';
-        const handleChunk = (c) => {
-          lineBuf += c.toString('utf8');
-          let nl;
-          while ((nl = lineBuf.indexOf('\n')) !== -1) {
-            const line = lineBuf.slice(0, nl);
-            lineBuf = lineBuf.slice(nl + 1);
-            if (line.includes(USAGE_MARKER)) {
-              const entries = parseUsageMarkerLine(line);
-              if (entries) recordStepTokenUsage(step, entries);
-            } else {
-              appendLog(step.id, `${line}\n`);
-            }
+          for (const step of state.queue) {
+            if (step.status === 'pending') markStepCancelled(step);
           }
-        };
-
-        const code = await spawnStreaming('node', step.args, step.projectPath, {
-          env: { AIM_BRANCH: workBranch(project) },
-          onData: handleChunk,
-          onChild: setActiveChild,
-        });
-        if (lineBuf) {
-          if (lineBuf.includes(USAGE_MARKER)) {
-            const entries = parseUsageMarkerLine(lineBuf);
-            if (entries) recordStepTokenUsage(step, entries);
-          } else {
-            appendLog(step.id, lineBuf);
+          if (inFlight.size === 0) break;
+        } else {
+          for (const step of state.queue) {
+            if (step.status !== 'pending') continue;
+            const providerKey = step.provider || 'default';
+            if (busyProviders.has(providerKey) || busyProjects.has(step.projectId)) continue;
+            busyProviders.add(providerKey);
+            busyProjects.add(step.projectId);
+            const p = runSingleStep(step, projects, skipRemainingIssuesFor, null).finally(() => {
+              busyProviders.delete(providerKey);
+              busyProjects.delete(step.projectId);
+              inFlight.delete(p);
+            });
+            inFlight.add(p);
           }
+          if (inFlight.size === 0) break;
         }
-        step.durationMs = Date.now() - t0;
-        const logText = state.logsByStep[step.id] || '';
-        const parsed = parseStepOutcome(logText, code, step.dryRun);
-        step.outcome = parsed.outcome;
-        step.detail = parsed.detail;
-        step.status = parsed.outcome === 'échec' || code !== 0 ? 'failed' : 'done';
-
-        if (step.kind === 'issues' && /Aucune issue auto-improve à corriger/i.test(logText)) {
-          skipRemainingIssuesFor.add(step.projectId);
-        }
+        await Promise.race(inFlight);
       }
-
-      if (run) run.afterStep(step, await allUsages(true), state.logsByStep[step.id] || '');
-      else await pilotRedo(step, i).catch((err) => console.error('Pilote :', err));
-      broadcast('step_end', { index: i, step });
     }
   } finally {
+    state.activeChildren.clear();
     state.activeStepIndex = -1;
     await finishRun();
   }
@@ -977,17 +1030,19 @@ async function handleRequest(req, res) {
   if (req.method === 'POST' && url.pathname === '/api/stop') {
     const body = await readBody(req).catch(() => ({}));
     state.stopRequested = true;
-    if (body.force && state.activeChild) {
-      if (process.platform === 'win32') {
-        runSync('taskkill', ['/pid', String(state.activeChild.pid), '/t', '/f']);
-      } else {
-        state.activeChild.kill('SIGKILL');
+    if (body.force) {
+      const children = new Set([...state.activeChildren.values(), ...(state.activeChild ? [state.activeChild] : [])]);
+      for (const child of children) killChildProcess(child);
+      const runningSteps = state.queue.filter((s) => s.status === 'running');
+      if (runningSteps.length === 0 && state.activeStepIndex >= 0 && state.queue[state.activeStepIndex]) {
+        runningSteps.push(state.queue[state.activeStepIndex]);
       }
-      const activeStep = state.queue[state.activeStepIndex];
-      if (activeStep && activeStep.projectPath && activeStep.kind !== 'prs' && activeStep.kind !== 'deploy') {
-        await removeRunLock(activeStep.projectPath).catch((err) => {
-          console.error(`Impossible de supprimer le verrou d'exécution de ${activeStep.projectId} :`, err);
-        });
+      for (const activeStep of runningSteps) {
+        if (activeStep?.projectPath && activeStep.kind !== 'prs' && activeStep.kind !== 'deploy') {
+          await removeRunLock(activeStep.projectPath).catch((err) => {
+            console.error(`Impossible de supprimer le verrou d'exécution de ${activeStep.projectId} :`, err);
+          });
+        }
       }
     }
     return sendJson(res, 200, { ok: true });

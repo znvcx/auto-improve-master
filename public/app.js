@@ -23,6 +23,7 @@ const pipelineProgress = $('pipeline-progress');
 const logZone = $('log-zone');
 const logOutput = $('log-output');
 const selectedStepLabel = $('selected-step-label');
+const logStreams = $('log-streams');
 const sseStatus = $('sse-status');
 const btnStart = $('btn-start');
 const btnCancelShutdown = $('btn-cancel-shutdown');
@@ -284,16 +285,21 @@ function updateBanner() {
   }
 
   if (isRunning) {
-    const active = queue.find((s) => s.status === 'running');
+    const actives = queue.filter((s) => s.status === 'running');
     const done = queue.filter((s) => s.status === 'done' || s.status === 'failed' || s.status === 'skipped').length;
     statusBanner.className = 'status status-running';
-    statusHeadline.textContent = active
-      ? `En cours (${done + 1}/${queue.length}) — [${active.projectName}] ${active.label}`
-      : `Exécution en cours (${done}/${queue.length})…`;
+    if (actives.length > 1) {
+      const summary = actives.map((a) => `${a.projectName} (${a.provider || 'moteur'})`).join(', ');
+      statusHeadline.textContent = `${actives.length} tâches en parallèle (${done}/${queue.length} terminées) — ${summary}`;
+    } else if (actives.length === 1) {
+      statusHeadline.textContent = `En cours (${done + 1}/${queue.length}) — [${actives[0].projectName}] ${actives[0].label}`;
+    } else {
+      statusHeadline.textContent = `Exécution en cours (${done}/${queue.length})…`;
+    }
     statusSubline.textContent = "Ne ferme pas la fenêtre pendant l'exécution.";
     statusTimer.hidden = false;
     if (runStartedAt) statusTimer.textContent = fmtElapsed(Date.now() - runStartedAt);
-    document.title = `⏳ (${done + 1}/${queue.length}) Auto-Improve Master`;
+    document.title = `⏳ (${done + actives.length}/${queue.length}) Auto-Improve Master`;
     return;
   }
 
@@ -1174,30 +1180,90 @@ function getCurrentLogText() {
   return parts.join('\n\n');
 }
 
-function formatLogHtml(rawText) {
+function extractLogSummary(rawText) {
   const lines = rawText.split('\n');
-  if (lines.length > 2000) {
-    return esc(rawText);
+  const title = lines.find((l) => /^=== .+ ===$/.test(l.trim()) && !l.includes('Résultat :'))?.replace(/^===|===$/g, '').trim() || '';
+  const areaLine = lines.find((l) => /^\[[^\]]+\]\s+.+/.test(l.trim()))?.trim() || '';
+  const objective = lines.find((l) => /^Objectif\s*:\s*/.test(l.trim()))?.replace(/^Objectif\s*:\s*/, '').trim() || '';
+  const resIdx = lines.findIndex((l) => /^=== Résultat\s*:/.test(l.trim()));
+  let outcome = '';
+  let detail = '';
+  if (resIdx >= 0) {
+    outcome = lines[resIdx].match(/=== Résultat\s*:\s*([^=]+)===/i)?.[1]?.trim() || '';
+    detail = lines.slice(resIdx + 1).map((l) => l.trim()).find((l) => l && !/^Journal\s*:/.test(l)) || '';
   }
-  return lines
-    .map((line) => {
-      const safe = esc(line);
-      if (line.startsWith('===== ') || line.startsWith('=== Résultat :')) {
-        return `<span class="log-line-head">${safe}</span>`;
-      }
-      if (/^(Erreur|Error|FAIL|✖|❌)/i.test(line.trim())) {
-        return `<span class="log-line-err">${safe}</span>`;
-      }
-      if (/^(✔|✅|Release |Bascule automatique)/i.test(line.trim())) {
-        return `<span class="log-line-ok">${safe}</span>`;
-      }
-      return safe;
-    })
-    .join('\n');
+  const errorLine = [...lines].reverse().find((l) => /^(Erreur\s*:|Refusé par|.*en échec\s*:|.*retour arrière\.|⏱ Délai dépassé)/i.test(l.trim()))?.trim() || '';
+  return { title, areaLine, objective, outcome, detail, errorLine };
 }
+
+function formatLogHtml(rawText) {
+  const summary = extractLogSummary(rawText);
+  const banners = [];
+  if (summary.title || summary.objective) {
+    const head = [summary.title, summary.areaLine].filter(Boolean).join(' — ');
+    banners.push(
+      `<div class="log-banner log-banner-info">`
+      + (head ? `<strong>${esc(head)}</strong>` : '')
+      + (summary.objective ? `<div class="log-banner-sub">Objectif : ${esc(summary.objective)}</div>` : '')
+      + `</div>`,
+    );
+  }
+  if (summary.outcome === 'échec' || (!summary.outcome && summary.errorLine)) {
+    const reason = summary.detail || summary.errorLine || 'La tâche s’est terminée en échec.';
+    banners.push(`<div class="log-banner log-banner-err"><strong>Échec</strong> : ${esc(reason)}</div>`);
+  } else if (['commit', 'constats', 'déployé'].includes(summary.outcome)) {
+    banners.push(`<div class="log-banner log-banner-ok"><strong>${esc(summary.outcome)}</strong>${summary.detail ? ` — ${esc(summary.detail)}` : ''}</div>`);
+  }
+
+  const lines = rawText.split('\n');
+  const rendered = lines.length > 4000
+    ? esc(rawText)
+    : lines.map((line) => {
+      const safe = esc(line);
+      const t = line.trim();
+      if (line.startsWith('===== ') || /^=== .+ ===$/.test(t)) return `<span class="log-line-head">${safe}</span>`;
+      if (/^(Objectif|Vérification|Contre-expertise par|Nouvelle tentative)\s*:?/i.test(t)) return `<span class="log-line-phase">${safe}</span>`;
+      if (/^\[outil\]/i.test(t)) return `<span class="log-line-tool">${safe}</span>`;
+      if (/^(\[avertissement\]|⏱|Constats non publiés)/i.test(t)) return `<span class="log-line-warn">${safe}</span>`;
+      if (/^(Erreur|Error|FAIL|✖|❌|VERDICT\s*:\s*REJET)/i.test(t) || /en échec\s*:|retour arrière\.$/i.test(t)) return `<span class="log-line-err">${safe}</span>`;
+      if (/^(✔|✅|VERDICT\s*:\s*OK|Issue créée|Commit créé|Release |Bascule automatique|Constats à publier)/i.test(t)) return `<span class="log-line-ok">${safe}</span>`;
+      if (/^\+[^+]/.test(line)) return `<span class="log-line-diff-add">${safe}</span>`;
+      if (/^-[^-]/.test(line)) return `<span class="log-line-diff-del">${safe}</span>`;
+      return safe;
+    }).join('\n');
+
+  return `${banners.join('')}${rendered}`;
+}
+
+function renderLogStreams() {
+  if (!logStreams) return;
+  const actives = queue.filter((s) => s.status === 'running');
+  if (actives.length < 2) {
+    logStreams.hidden = true;
+    logStreams.innerHTML = '';
+    return;
+  }
+  logStreams.hidden = false;
+  const allBtn = `<button type="button" class="btn btn-sm ${selectedStepId ? '' : 'is-active'}" data-stream-id="">Tous (${actives.length})</button>`;
+  const stepBtns = actives.map((s) => {
+    const provider = s.provider ? ` · ${s.provider}` : '';
+    return `<button type="button" class="btn btn-sm ${selectedStepId === s.id ? 'is-active' : ''}" data-stream-id="${esc(s.id)}">${esc(s.projectName)}${esc(provider)}</button>`;
+  }).join('');
+  logStreams.innerHTML = `${allBtn}${stepBtns}`;
+}
+
+logStreams?.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-stream-id]');
+  if (!btn) return;
+  selectedStepId = btn.dataset.streamId || null;
+  renderSteps();
+  renderLog();
+});
 
 function renderLog() {
   if (queue.length === 0) return;
+
+  renderLogStreams();
 
   if (selectedStepId) {
     btnAllLogs.hidden = false;
@@ -1863,7 +1929,8 @@ function connectEvents() {
 
   es.addEventListener('step_start', (e) => {
     const data = JSON.parse(e.data);
-    queue[data.index] = data.step;
+    const idx = data.step?.id ? queue.findIndex((s) => s.id === data.step.id) : -1;
+    queue[idx >= 0 ? idx : data.index] = data.step;
     updateBanner();
     renderSteps();
     renderLog();
@@ -1877,7 +1944,8 @@ function connectEvents() {
 
   es.addEventListener('step_end', (e) => {
     const data = JSON.parse(e.data);
-    queue[data.index] = data.step;
+    const idx = data.step?.id ? queue.findIndex((s) => s.id === data.step.id) : -1;
+    queue[idx >= 0 ? idx : data.index] = data.step;
     updateBanner();
     renderSteps();
     renderLog();
