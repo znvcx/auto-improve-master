@@ -777,8 +777,16 @@ async function handleRequest(req, res) {
   if (req.method === 'GET' && url.pathname === '/api/map') {
     const project = getProjects().find((p) => p.id === url.searchParams.get('projectId'));
     if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
-    const records = await Promise.all((await listRuns(RUNS_DIR)).map((r) => getRun(RUNS_DIR, r.id)));
-    const map = buildMap(records.filter(Boolean), project.id);
+    const [records, rawTasks] = await Promise.all([
+      Promise.all((await listRuns(RUNS_DIR)).map((r) => getRun(RUNS_DIR, r.id))),
+      fs.promises.readFile(path.join(project.path, 'scripts', 'auto-improve', 'tasks.json'), 'utf8').catch(() => '[]'),
+    ]);
+    let tasks = [];
+    try {
+      const parsed = JSON.parse(rawTasks);
+      if (Array.isArray(parsed)) tasks = parsed;
+    } catch {}
+    const map = buildMap(records.filter(Boolean), project.id, { tasks });
     await addCommitSummaries(project.path, map.stages.flatMap((s) => s.attempts).filter((a) => a.commit));
     return sendJson(res, 200, { project: { id: project.id, name: project.name }, ...map });
   }

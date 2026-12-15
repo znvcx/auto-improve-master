@@ -123,8 +123,9 @@ function mapNodeContent(place) {
       <span>${esc(stage.area)} · <b class="ok">${ok} ✓</b> <b class="bad">${bad} ✕</b> ${open ? '▾' : '▸'}</span></span>`;
   }
   const a = place.pass;
+  const text = a.tone === 'bad' ? (a.failureReason || a.detail || a.label) : (a.summary || a.detail || a.label);
   return `<span class="map-when"><i>${MAP_MARKS[a.tone]}</i> ${esc(a.outcome)} · ${esc(fmtDay(a.date))}${a.points.length ? ` · ★ ${a.points.length}` : ''}</span>
-    <span class="map-summary">${esc(a.summary || a.detail || a.label)}</span>`;
+    <span class="map-summary">${esc(text)}</span>`;
 }
 
 function mapTone(place) {
@@ -163,7 +164,8 @@ function renderMap() {
     node.el.className = `map-node map-${place.type} tone-${tone}`;
     node.el.innerHTML = mapNodeContent(place);
     if (place.type === 'stage') {
-      node.el.title = place.data.stage.title;
+      const st = place.data.stage;
+      node.el.title = st.focus ? `${st.title}\n${st.focus}` : st.title;
       node.el.setAttribute('aria-expanded', String(place.data.open));
     }
     if (place.type === 'pass') node.el.setAttribute('aria-pressed', String(place.id === mapSelected));
@@ -279,6 +281,30 @@ function markSelected() {
   for (const [id, node] of mapNodes) if (node.type === 'pass') node.el.setAttribute('aria-pressed', String(id === mapSelected));
 }
 
+function showStage(index) {
+  const stage = mapData.stages[index];
+  if (!stage) return;
+  mapSelected = null;
+  markSelected();
+  const ok = stage.attempts.filter((a) => a.tone === 'ok').length;
+  const bad = stage.attempts.filter((a) => a.tone === 'bad').length;
+  const none = stage.attempts.length - ok - bad;
+  const meta = [
+    stage.area,
+    stage.scope === 'report' ? 'Audit en lecture seule' : stage.scope === 'fix' ? 'Correction' : '',
+    stage.sensitive ? 'Zone sensible' : '',
+  ].filter(Boolean).join(' · ');
+  const latest = stage.attempts[0];
+  mapDetail.className = `map-detail tone-${latest?.tone || 'none'}`;
+  mapDetail.innerHTML = `<div class="map-detail-head"><h3>${esc(stage.title)}</h3><button type="button" class="btn btn-sm" data-detail-close>Masquer</button></div>
+    <p class="muted">${esc(meta)} · ${plural(stage.attempts.length, 'passe')} (<b class="ok">${ok} ✓</b>, <b class="bad">${bad} ✕</b>, ${none} –)</p>
+    <h4>Tâche prévue</h4>
+    <p class="map-planned">${esc(stage.focus || 'Aucun résumé de tâche prévue disponible.')}</p>
+    ${latest?.tone === 'bad' ? `<h4>Dernier échec (${esc(fmtDay(latest.date))})</h4>
+    <p class="map-failure">${esc(latest.failureReason || latest.detail || 'Aucune raison enregistrée.')}</p>` : ''}`;
+  mapDetail.hidden = false;
+}
+
 function showPass(id) {
   const [s, i] = id.slice(1).split(':').map(Number);
   const stage = mapData.stages[s];
@@ -286,12 +312,16 @@ function showPass(id) {
   mapSelected = id;
   markSelected();
   const facts = [fmtDay(a.date), a.model, fmtDuration(a.durationMs), a.tokens ? `${fmtTokens(a.tokens)} tokens` : ''].filter(Boolean).join(' · ');
+  const reason = a.failureReason || a.detail || 'Aucune raison enregistrée.';
+  const extraDetail = a.tone === 'bad' && a.detail && !reason.includes(a.detail) ? `<p class="muted">${esc(a.detail)}</p>` : '';
   mapDetail.className = `map-detail tone-${a.tone}`;
   mapDetail.innerHTML = `<div class="map-detail-head"><h3>${esc(stage.title)}</h3><button type="button" class="btn btn-sm" data-detail-close>Masquer</button></div>
     <p class="map-outcome">${MAP_MARKS[a.tone]} ${esc(a.outcome)}</p>
     <p class="muted">${esc(a.label)} · ${esc(facts)}</p>
-    <h4>${a.tone === 'ok' ? 'Ce qui a été fait' : 'Ce qui s’est passé'}</h4>
-    <p>${esc(a.detail || 'Aucun détail enregistré.')}</p>
+    ${stage.focus ? `<h4>Tâche prévue</h4><p class="map-planned">${esc(stage.focus)}</p>` : ''}
+    ${a.tone === 'bad'
+      ? `<h4>Raison de l’échec</h4><p class="map-failure">${esc(reason)}</p>${extraDetail}`
+      : `<h4>${a.tone === 'ok' ? 'Ce qui a été fait' : 'Ce qui s’est passé'}</h4><p>${esc(a.detail || 'Aucun détail enregistré.')}</p>`}
     ${a.body ? `<p class="map-body">${esc(a.body)}</p>` : ''}
     ${a.points.length ? `<h4>À relever</h4><ul>${a.points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
     ${a.logTail ? `<details><summary>Fin du journal</summary><pre class="log">${esc(a.logTail)}</pre></details>` : ''}`;
@@ -354,6 +384,7 @@ function tapMap(id) {
   const index = Number(id.slice(1));
   const set = id.startsWith('m') ? mapFull : mapOpen;
   if (!set.delete(index)) set.add(index);
+  if (id.startsWith('s')) showStage(index);
   renderMap();
   // La vue suit la branche touchée.
   const branch = [mapNodes.get(`s${index}`), ...[...mapNodes.values()].filter((n) => n.parent === `s${index}`)];

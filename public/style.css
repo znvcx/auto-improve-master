@@ -638,6 +638,8 @@ a { color: var(--accent); }
 .map-detail h4 { margin: .5rem 0 0; font-size: .9rem; }
 .map-detail ul { margin: 0; padding-left: 1.1rem; }
 .map-body { white-space: pre-wrap; }
+.map-planned { padding: .45rem .65rem; border-radius: 8px; background: var(--sunken); border-left: 3px solid var(--accent); font-size: .88rem; }
+.map-failure { padding: .45rem .65rem; border-radius: 8px; background: color-mix(in srgb, var(--bad) 10%, var(--surface)); border-left: 3px solid var(--bad); font-size: .88rem; }
 .map-detail .log { height: auto; max-height: 280px; flex: none; margin-top: .4rem; }
 @media (max-width: 1100px) {
   .map-tools { top: auto; bottom: .6rem; left: .75rem; justify-content: center; }
