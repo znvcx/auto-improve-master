@@ -16,6 +16,14 @@
     "focus": "Vérifie que chaque action protégée contrôle bien l'utilisateur et ses droits, que les données personnelles ne fuient pas (journaux, réponses d'API, messages d'erreur) et que les jetons ou mots de passe sont traités correctement."
   },
   {
+    "id": "secu-dependances",
+    "area": "sécurité",
+    "title": "Dépendances, secrets et configuration",
+    "scope": "fix",
+    "sensitive": true,
+    "focus": "Vérifie les fichiers de dépendances, configurations (.env.example, CORS, cookies, en-têtes HTTP) et l'absence de secrets, jetons ou clés codés en dur dans le dépôt."
+  },
+  {
     "id": "bugs-logique",
     "area": "bugs",
     "title": "Erreurs de logique et cas limites",
@@ -58,6 +66,20 @@
     "focus": "Cherche du code jamais appelé, des variables inutilisées ou un bloc copié-collé à plusieurs endroits. Vérifie par une recherche dans tout le projet avant de supprimer quoi que ce soit."
   },
   {
+    "id": "donnees-etats",
+    "area": "données",
+    "title": "Persistance et intégrité des données",
+    "scope": "fix",
+    "focus": "Vérifie les lectures/écritures de fichiers, requêtes en base de données, validations avant sauvegarde, écritures atomiques/verrous et cohérence des états en cas d'interruption."
+  },
+  {
+    "id": "observabilite",
+    "area": "qualité",
+    "title": "Journaux et diagnostic des pannes",
+    "scope": "fix",
+    "focus": "Vérifie que les erreurs critiques sont journalisées avec un contexte utile (sans fuite de secrets), que les appels réseau ou processus externes ont des délais d'attente et des messages d'erreur actionnables."
+  },
+  {
     "id": "docs",
     "area": "documentation",
     "title": "Documentation à jour",
@@ -70,5 +92,12 @@
     "title": "Audit d'architecture",
     "scope": "report",
     "focus": "Parcours l'architecture du projet et consigne les problèmes structurels (couplages, responsabilités mélangées, risques de régression) qui mériteraient un chantier dédié."
+  },
+  {
+    "id": "meta-auto-improve",
+    "area": "méta",
+    "title": "Couverture et auto-amélioration du catalogue",
+    "scope": "report",
+    "focus": "Compare scripts/auto-improve/tasks.json et scripts/auto-improve/config.json à l'arborescence réelle du projet (git ls-files) et aux commits récents (git log -n 20) : liste systématiquement les dossiers, modules, routes ou fichiers importants non couverts par aucun sous-agent, ainsi que les axes manquants. Consigne 1 à 3 propositions concrètes dans les constats."
   }
 ]
