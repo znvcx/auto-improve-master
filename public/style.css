@@ -135,6 +135,17 @@ a { color: var(--accent); }
 .top-sep { width: 1px; height: 1.25rem; background: var(--line); margin: 0 .15rem; }
 .conn { color: var(--warn); font-weight: 600; margin-right: .5rem; }
 
+/* Smartphone : le bandeau tient dans la largeur, les boutons passent à la ligne */
+@media (max-width: 720px) {
+  .topbar { padding: .5rem .6rem; gap: .5rem; }
+  .topbar h1 { font-size: 1.1rem; }
+  .status { min-width: 0; flex: 1 1 100%; flex-wrap: wrap; }
+  .top-actions { flex-wrap: wrap; margin-left: 0; width: 100%; gap: .2rem; }
+  .top-actions .btn { padding: .3rem .55rem; font-size: .82rem; }
+  .top-sep { display: none; }
+  .conn { flex: 1 1 100%; margin-right: 0; }
+}
+
 .status { display: flex; align-items: center; gap: .6rem; flex: 1; min-width: 260px; }
 .status-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--time); flex: none; }
 .status-running .status-dot { background: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
