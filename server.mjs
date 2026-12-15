@@ -593,7 +593,7 @@ async function executeWrapup(items) {
     for (let i = 0; i < items.length; i++) {
       const step = state.queue[i];
       if (state.stopRequested) {
-        markStepCancelled(i, step);
+        markStepCancelled(step);
         continue;
       }
       state.activeStepIndex = i;
