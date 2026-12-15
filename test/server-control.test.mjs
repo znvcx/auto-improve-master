@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { shutdownServer, spawnDetachedServer, stopActiveChild } from '../lib/server-control.mjs';
+
+test('stopActiveChild tue le processus actif et supprime le verrou du projet', async () => {
+  const calls = [];
+  let unlockedPath = null;
+  await stopActiveChild(
+    { pid: 4321, kill: (sig) => calls.push(['kill', sig]) },
+    { projectId: 'demo', projectPath: '/repo/demo', kind: 'catalog' },
+    {
+      platform: 'win32',
+      runSync: (cmd, args) => calls.push([cmd, args]),
+      removeRunLock: async (p) => { unlockedPath = p; },
+    },
+  );
+  assert.deepEqual(calls, [['taskkill', ['/pid', '4321', '/t', '/f']]]);
+  assert.equal(unlockedPath, '/repo/demo');
+
+  const unixCalls = [];
+  await stopActiveChild(
+    { pid: 99, kill: (sig) => unixCalls.push(sig) },
+    { projectId: 'demo', projectPath: '/repo/demo', kind: 'deploy' },
+    {
+      platform: 'linux',
+      removeRunLock: async () => { throw new Error('ne doit pas supprimer le verrou sur deploy'); },
+    },
+  );
+  assert.deepEqual(unixCalls, ['SIGKILL']);
+});
+
+test('shutdownServer nettoie timers, keep-awake, clients SSE et ferme le serveur HTTP', async () => {
+  const events = [];
+  const saveTimer = setInterval(() => {}, 10_000);
+  const pilotTimer = setInterval(() => {}, 10_000);
+  const clients = new Set([
+    { end: () => events.push('client1:end') },
+    { end: () => { throw new Error('déjà fermé'); } },
+  ]);
+  const fakeServer = {
+    closeAllConnections: () => events.push('server:closeAllConnections'),
+    close: (cb) => {
+      events.push('server:close');
+      cb();
+    },
+  };
+
+  await shutdownServer({
+    server: fakeServer,
+    clients,
+    saveTimer,
+    pilotTimer,
+    persistRun: () => events.push('persistRun'),
+    allowSleep: () => events.push('allowSleep'),
+    activeChild: { pid: 123, kill: (sig) => events.push(`child:${sig}`) },
+    activeStep: null,
+    platform: 'linux',
+  });
+
+  assert.equal(clients.size, 0);
+  assert.deepEqual(events, [
+    'persistRun',
+    'child:SIGKILL',
+    'allowSleep',
+    'client1:end',
+    'server:closeAllConnections',
+    'server:close',
+  ]);
+});
+
+test('spawnDetachedServer lance node en arrière-plan sans rouvrir le navigateur', () => {
+  const spawnCalls = [];
+  let unrefCalled = false;
+  const child = spawnDetachedServer({
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    entryFile: 'C:\\app\\server.mjs',
+    cwd: 'C:\\app',
+    env: { PATH: 'C:\\Windows', PORT: '4100' },
+    spawn: (cmd, args, opts) => {
+      spawnCalls.push({ cmd, args, opts });
+      return {
+        on: () => {},
+        unref: () => { unrefCalled = true; },
+      };
+    },
+  });
+
+  assert.ok(child);
+  assert.equal(unrefCalled, true);
+  assert.equal(spawnCalls.length, 1);
+  assert.equal(spawnCalls[0].cmd, 'C:\\Program Files\\nodejs\\node.exe');
+  assert.deepEqual(spawnCalls[0].args, ['C:\\app\\server.mjs', '--no-open']);
+  assert.equal(spawnCalls[0].opts.cwd, 'C:\\app');
+  assert.equal(spawnCalls[0].opts.detached, true);
+  assert.equal(spawnCalls[0].opts.stdio, 'ignore');
+  assert.equal(spawnCalls[0].opts.windowsHide, true);
+  assert.equal(spawnCalls[0].opts.env.AIM_NO_OPEN, '1');
+  assert.equal(spawnCalls[0].opts.env.PORT, '4100');
+});
