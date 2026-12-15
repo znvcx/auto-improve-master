@@ -368,10 +368,15 @@ function runCheck(check, files) {
 }
 
 function changedFiles() {
-  return git('status', '--porcelain', '-z', '--untracked-files=all')
-    .split('\0')
-    .filter(Boolean)
-    .map((line) => line.slice(3).replaceAll('\\', '/'));
+  const tokens = git('status', '--porcelain', '-z', '--untracked-files=all').split('\0').filter(Boolean);
+  const files = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    files.push(entry.slice(3).replaceAll('\\', '/'));
+    // Renommage/copie : l'ancien chemin suit dans un token sans préfixe de statut.
+    if (/[RC]/.test(entry.slice(0, 2)) && i + 1 < tokens.length) files.push(tokens[++i].replaceAll('\\', '/'));
+  }
+  return files;
 }
 
 function rollback(startHead) {
