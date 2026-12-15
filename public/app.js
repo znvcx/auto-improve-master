@@ -68,6 +68,7 @@ const btnSubagentSave = $('btn-subagent-save');
 const historyModal = $('history-modal');
 const historyModalBody = $('history-modal-body');
 const historyModalClose = $('history-modal-close');
+const historyModalError = $('history-modal-error');
 const statusBanner = $('status-banner');
 const statusHeadline = $('status-headline');
 const statusSubline = $('status-subline');
@@ -1109,12 +1110,17 @@ function renderSteps() {
 }
 
 async function loadRun(id, btn) {
+  const showLoadError = (message) => {
+    if (historyModal.open) historyModalError.textContent = message;
+    else showError(message);
+  };
+  historyModalError.textContent = '';
   await withButtonLoading(btn, null, async () => {
     try {
       const res = await fetch(`/api/history/${encodeURIComponent(id)}`);
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.run) {
-        showError(data.error || 'Impossible de charger ce cycle.');
+        showLoadError(data.error || 'Impossible de charger ce cycle.');
         return;
       }
       if (isRunning) return;
@@ -1130,7 +1136,7 @@ async function loadRun(id, btn) {
       renderTokenUsage();
       historyModal.close();
     } catch {
-      showError('Serveur injoignable lors du chargement du cycle.');
+      showLoadError('Serveur injoignable lors du chargement du cycle.');
     }
   });
 }
@@ -1753,6 +1759,7 @@ tasksModal.addEventListener('click', (e) => {
 });
 
 async function openHistoryModal() {
+  historyModalError.textContent = '';
   historyModalBody.innerHTML = '<p class="muted">Chargement de l’historique…</p>';
   historyModal.showModal();
   const ok = await refreshRecent();
