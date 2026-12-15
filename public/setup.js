@@ -534,9 +534,9 @@ function viewProjectResult() {
     <h4>Et maintenant ?</h4>
     <ol class="su-next">
       <li>Ferme cette fenêtre : ${esc(p.name)} apparaît dans « Sur quels projets ? ».</li>
-      <li>Choisis une IA en haut à gauche, garde <strong>1 passe</strong> et active <strong>Simulation</strong> pour voir quelle tâche serait faite.</li>
+      <li>Choisis une IA en haut à gauche, garde <strong>1 passe</strong> et active <strong>Simulation</strong> pour voir quel sous-agent serait exécuté.</li>
       <li>Relance sans simulation. Le résultat s’affiche dans « Suivi » ; chaque réussite est un commit sur <code>${esc(p.branch)}</code>, à relire puis pousser avec « Pousser ».</li>
-      <li>Le catalogue des tâches (« Détails › Choisir une tâche ») est générique : adapte <code>scripts/auto-improve/tasks.json</code> à ton projet quand tu veux.</li>
+      <li>Le catalogue des sous-agents (« Détails › Sous-agents ») est générique : adapte-le à ton projet quand tu veux.</li>
     </ol>
     <div class="su-actions">
       <button type="button" class="btn btn-primary" data-act="close">Fermer et lancer</button>
@@ -612,8 +612,8 @@ function viewHelp() {
   return `
     <h3>Comment ça marche</h3>
     <h4>Le principe</h4>
-    <p>Chaque projet a un <strong>catalogue de tâches</strong> (sécurité, bugs, performance, tests, documentation…).
-      Une <strong>passe</strong> = l’IA choisie traite la tâche suivante du catalogue, avec une consigne simple : corriger <em>un</em> problème réel et vérifié, avec le minimum de changements.</p>
+    <p>Chaque projet a un <strong>catalogue de sous-agents</strong> (sécurité, bugs, performance, tests, documentation…).
+      Une <strong>passe</strong> = l’IA choisie appelle le sous-agent suivant du catalogue, avec une consigne simple : corriger <em>un</em> problème réel et vérifié, avec le minimum de changements.</p>
     <ol class="su-next">
       <li>L’outil vérifie que le projet est propre (rien de non commité) et sur sa branche de travail.</li>
       <li>L’IA lit le projet et propose une correction.</li>
@@ -624,8 +624,8 @@ function viewHelp() {
       <strong>Rien n’est poussé sur GitHub sans ton clic sur « Pousser ».</strong></p>
 
     <h4>Les réglages du cycle</h4>
-    ${qa('Simulation', 'Affiche la tâche qui serait faite, sans lancer l’IA ni modifier quoi que ce soit. Idéal pour un premier essai.')}
-    ${qa('Passes d’amélioration', 'Nombre de tâches du catalogue traitées par projet. Commence par 1 pour voir le résultat.')}
+    ${qa('Simulation', 'Affiche le sous-agent qui serait exécuté, sans lancer l’IA ni modifier quoi que ce soit. Idéal pour un premier essai.')}
+    ${qa('Passes d’amélioration', 'Nombre de sous-agents du catalogue exécutés par projet. Commence par 1 pour voir le résultat.')}
     ${qa('Corriger les issues / Analyser les PR', 'Corrige les issues GitHub marquées <code>source:auto-improve</code> (dont tes « Idées »), et relit les pull requests ouvertes. Nécessite gh connecté.')}
     ${qa('Contre-expertise', 'Une deuxième IA relit le changement avant le commit ; s’il est refusé, rien n’est commité. Plus sûr, mais consomme deux fois plus.')}
     ${qa('Pilote par quota', 'Surveille les quotas de tes abonnements : remplace une IA épuisée, et propose d’utiliser un quota qui va être remis à zéro.')}
@@ -639,11 +639,11 @@ function viewHelp() {
     ${qa('« run.mjs du projet trop ancien »', 'Le script de l’outil dans le projet date d’une version précédente. <a href="#" data-view="projects">Projets</a> › « Mettre à jour ».')}
     ${qa('« Verrouillé (run.lock) »', 'Un passage précédent a été interrompu brutalement. Vérifie qu’aucun cycle ne tourne, puis « Déverrouiller ».')}
     ${qa('« GitHub injoignable »', 'gh n’est pas installé ou pas connecté, ou le projet n’a pas de dépôt GitHub (remote origin). Les passes du catalogue fonctionnent quand même.')}
-    ${qa('Rien n’est commité, « rien à faire »', 'Normal de temps en temps : l’IA n’a rien trouvé de sûr à corriger sur cet axe. La passe suivante prendra une autre tâche.')}
+    ${qa('Rien n’est commité, « rien à faire »', 'Normal de temps en temps : le sous-agent n’a rien trouvé de sûr à corriger sur cet axe. La passe suivante appellera un autre sous-agent.')}
     ${qa('Je veux annuler ce que l’IA a fait', 'Chaque réussite est un commit séparé : <code>git revert &lt;commit&gt;</code>, ou <code>git reset --hard origin/&lt;branche&gt;</code> tant que rien n’est poussé.')}
 
     <h4>Pour aller plus loin</h4>
-    <p class="muted">Le catalogue de tâches est dans <code>scripts/auto-improve/tasks.json</code> de chaque projet : ajoute tes propres axes (id, area, title, focus). Le guide complet est dans le README du dépôt de l’outil.</p>`;
+    <p class="muted">Le catalogue des sous-agents est dans <code>scripts/auto-improve/tasks.json</code> de chaque projet : gère-les directement depuis « Détails › Sous-agents ». Le guide complet est dans le README du dépôt de l’outil.</p>`;
 }
 
 /* ---------- Événements ---------- */

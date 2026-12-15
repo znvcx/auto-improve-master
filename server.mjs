@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -22,9 +23,12 @@ import {
 import { getProjectStatus, loadProjects, removeRunLock } from './lib/projects.mjs';
 import { buildQueue, parseStepOutcome, redoStep, switchEngine } from './lib/queue.mjs';
 import { handleSetupRoute } from './lib/setup-routes.mjs';
+import { shutdownServer, spawnDetachedServer } from './lib/server-control.mjs';
 import { cancelPcShutdown, schedulePcShutdown } from './lib/shutdown.mjs';
+import { addSubagent, deleteSubagent, generateSubagentWithAI, moveSubagent, updateSubagent } from './lib/subagents.mjs';
 import { mergeTokenUsage, parseUsageMarkerLine, USAGE_MARKER } from './lib/token-usage.mjs';
 import { checkReadable, parseUntil, UntilRun } from './lib/until.mjs';
+import { applyToolUpdate, checkToolUpdate } from './lib/updater.mjs';
 import { planWrapup, runWrapupProject } from './lib/wrapup.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -93,6 +97,9 @@ const pilot = await loadPilot(PILOT_FILE);
 let pilotOffer = null; // suggestion en attente d'une réponse
 let saveChain = Promise.resolve();
 let saveTimer = null;
+let pilotTimer = null;
+let shuttingDown = false;
+const SERVER_BOOT_ID = randomUUID();
 
 // L'historique est écrit au fil du cycle, pour survivre à une coupure.
 function persistRun(complete = false) {
@@ -158,7 +165,7 @@ async function pilotStep(step) {
   return true;
 }
 
-/** Après un échec faute de quota : la tâche non terminée est refaite avec un autre moteur. */
+/** Après un échec faute de quota : le sous-agent non terminé est refait avec un autre moteur. */
 async function pilotRedo(step, index) {
   if (pilot.mode === 'off' || !step.provider || step.status !== 'failed' || state.stopRequested) return;
   const usages = await allUsages(true);
@@ -178,7 +185,7 @@ async function pilotRedo(step, index) {
   } else {
     setOffer({
       ...change, kind: 'switch', redo, key: `redo:${state.runId}:${step.id}`,
-      message: `${PROVIDER_LABELS[change.from]} est épuisé, la tâche n'est pas terminée. La refaire avec ${PROVIDER_LABELS[change.to]} ?`,
+      message: `${PROVIDER_LABELS[change.from]} est épuisé, le sous-agent n'est pas terminé. Le refaire avec ${PROVIDER_LABELS[change.to]} ?`,
     });
   }
 }
@@ -671,7 +678,7 @@ async function addCommitSummaries(projectPath, attempts) {
     if (r.status !== 0) return;
     const [subject, ...rest] = r.stdout.trim().split('\n');
     attempt.summary = subject.trim();
-    attempt.body = rest.filter((l) => !/^(Co-Authored-By|Tâche automatique) ?:/i.test(l)).join('\n').trim();
+    attempt.body = rest.filter((l) => !/^(Co-Authored-By|Tâche automatique|Sous-agent automatique) ?:/i.test(l)).join('\n').trim();
   }));
 }
 
@@ -715,6 +722,10 @@ async function handleRequest(req, res) {
     res.on('close', () => clients.delete(res));
     res.on('error', () => clients.delete(res));
     return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/health') {
+    return sendJson(res, 200, { ok: true, bootId: SERVER_BOOT_ID, port: PORT });
   }
 
   if (req.method === 'GET' && url.pathname === '/api/status') {
@@ -865,6 +876,63 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, { ok: true });
   }
 
+  if (req.method === 'POST' && url.pathname === '/api/server/stop') {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    if (shuttingDown) return sendJson(res, 409, { error: 'Arrêt du serveur déjà en cours.' });
+    shuttingDown = true;
+    state.stopRequested = true;
+    sendJson(res, 200, { ok: true });
+    setTimeout(async () => {
+      await shutdownServer({
+        server,
+        clients,
+        saveTimer,
+        pilotTimer,
+        persistRun: () => { if (state.running && state.runId) persistRun(false); },
+        allowSleep,
+        activeChild: state.activeChild,
+        activeStep: state.queue[state.activeStepIndex],
+        runSync,
+        removeRunLock,
+      });
+      process.exit(0);
+    }, 50).unref();
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/server/restart') {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    if (shuttingDown) return sendJson(res, 409, { error: 'Redémarrage du serveur déjà en cours.' });
+    shuttingDown = true;
+    state.stopRequested = true;
+    const nextPort = Number(process.env.PORT || PORT);
+    sendJson(res, 200, { ok: true, bootId: SERVER_BOOT_ID, port: nextPort });
+    setTimeout(async () => {
+      await shutdownServer({
+        server,
+        clients,
+        saveTimer,
+        pilotTimer,
+        persistRun: () => { if (state.running && state.runId) persistRun(false); },
+        allowSleep,
+        activeChild: state.activeChild,
+        activeStep: state.queue[state.activeStepIndex],
+        runSync,
+        removeRunLock,
+      });
+      spawnDetachedServer({
+        execPath: process.execPath,
+        entryFile: fileURLToPath(import.meta.url),
+        cwd: HERE,
+        env: process.env,
+      });
+      process.exit(0);
+    }, 50).unref();
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/run') {
     if (state.running || state.starting || state.maintenance) {
       return sendJson(res, 409, { error: 'Une opération est déjà en cours.' });
@@ -915,6 +983,153 @@ async function handleRequest(req, res) {
       }
     }
     return sendJson(res, 200, { ok: true });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/subagents/add') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Impossible pendant une exécution ou une opération de maintenance.' });
+    }
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const project = getProjects().find((p) => p.id === body.projectId);
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    try {
+      const result = await addSubagent(project.path, body.subagent);
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 400, { error: err?.message || 'Impossible d’ajouter le sous-agent.' });
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/subagents/update') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Impossible pendant une exécution ou une opération de maintenance.' });
+    }
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const project = getProjects().find((p) => p.id === body.projectId);
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    try {
+      const result = await updateSubagent(project.path, body.id, body.subagent);
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 400, { error: err?.message || 'Impossible de modifier le sous-agent.' });
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/subagents/delete') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Impossible pendant une exécution ou une opération de maintenance.' });
+    }
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const project = getProjects().find((p) => p.id === body.projectId);
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    try {
+      const result = await deleteSubagent(project.path, body.id);
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 400, { error: err?.message || 'Impossible de supprimer le sous-agent.' });
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/subagents/move') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Impossible pendant une exécution ou une opération de maintenance.' });
+    }
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const project = getProjects().find((p) => p.id === body.projectId);
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    try {
+      const result = await moveSubagent(project.path, body.id, body.direction);
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 400, { error: err?.message || 'Impossible de déplacer le sous-agent.' });
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/subagents/generate') {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const project = getProjects().find((p) => p.id === body.projectId);
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    try {
+      const subagent = await generateSubagentWithAI({
+        project,
+        description: body.description,
+        provider: body.provider,
+        model: body.model,
+      });
+      return sendJson(res, 200, { subagent });
+    } catch (err) {
+      return sendJson(res, 400, { error: err?.message || 'Impossible de générer le sous-agent.' });
+    }
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/tool-update') {
+    const force = url.searchParams.get('force') === '1';
+    const result = await checkToolUpdate(HERE, { fetchRemote: force || !state.lastUpdateCheck || Date.now() - state.lastUpdateCheckAt > 15 * 60_000 });
+    if (!result.error) {
+      state.lastUpdateCheck = result;
+      state.lastUpdateCheckAt = Date.now();
+    }
+    return sendJson(res, 200, result);
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/tool-update/apply') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Impossible pendant une exécution ou une opération de maintenance.' });
+    }
+    state.maintenance = true;
+    try {
+      const result = await applyToolUpdate(HERE);
+      state.lastUpdateCheck = null;
+      state.lastUpdateCheckAt = 0;
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 400, { error: err?.message || 'Impossible d’appliquer la mise à jour.' });
+    } finally {
+      state.maintenance = false;
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/tool-update/sync-runners') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Impossible pendant une exécution ou une opération de maintenance.' });
+    }
+    state.maintenance = true;
+    try {
+      const r = await runAsync(process.execPath, ['scripts/sync-runners.mjs'], HERE);
+      return sendJson(res, r.status === 0 ? 200 : 500, {
+        ok: r.status === 0,
+        output: (r.stdout || r.stderr || '').trim(),
+      });
+    } finally {
+      state.maintenance = false;
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/tool-update/restart') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Impossible pendant une exécution ou une opération de maintenance.' });
+    }
+    sendJson(res, 200, { ok: true, restarting: true });
+    setTimeout(() => {
+      server.close(() => {
+        const child = spawn(process.execPath, ['server.mjs', '--no-open'], {
+          cwd: HERE,
+          detached: true,
+          stdio: 'ignore',
+          env: { ...process.env, AIM_NO_OPEN: '1' },
+          windowsHide: true,
+        });
+        child.unref();
+        process.exit(0);
+      });
+      setTimeout(() => process.exit(0), 2000).unref();
+    }, 250);
+    return;
   }
 
   if (req.method === 'POST' && url.pathname === '/api/reset') {
@@ -1130,7 +1345,7 @@ server.listen(PORT, '127.0.0.1', () => {
   recoverRuns(RUNS_DIR)
     .then((n) => { if (n) console.log(`${n} cycle(s) interrompu(s) récupéré(s) dans l'historique.`); })
     .catch((err) => console.error('Récupération de l’historique impossible :', err));
-  setInterval(() => pilotTick().catch((err) => console.error('Pilote :', err)), PILOT_INTERVAL_MS);
+  pilotTimer = setInterval(() => pilotTick().catch((err) => console.error('Pilote :', err)), PILOT_INTERVAL_MS);
   const url = `http://127.0.0.1:${PORT}`;
   console.log(`Auto-Improve Master prêt sur ${url}`);
   if (!process.argv.includes('--no-open') && process.env.AIM_NO_OPEN !== '1') {

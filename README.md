@@ -53,7 +53,7 @@ Au premier lancement, l'assistant **Configuration** s'ouvre de lui-même (il res
 Ferme l'assistant, puis :
 
 1. en haut à gauche, choisis une IA ;
-2. coche ton projet, garde **1 passe** et active **Simulation** : tu vois quelle tâche serait faite, sans rien modifier ;
+2. coche ton projet, garde **1 passe** et active **Simulation** : tu vois quel sous-agent serait appelé, sans rien modifier ;
 3. décoche Simulation et lance. Le résultat s'affiche dans « Suivi » ;
 4. relis le commit (`git log -p -1` dans ton projet), puis clique sur **Pousser** quand tu es d'accord.
 
@@ -78,7 +78,7 @@ Un problème sur un projet n'arrête que ce projet. Le bouton ne force jamais ri
 |---|---|---|
 | `scripts/auto-improve/run.mjs` | le script qui pilote l'IA et vérifie son travail | oui (l'assistant le fait) |
 | `scripts/auto-improve/config.json` | tes réglages : technologies, règles, vérifications, fichiers protégés, branche | oui |
-| `scripts/auto-improve/tasks.json` | le catalogue des tâches, générique au départ : adapte-le à ton projet | oui |
+| `scripts/auto-improve/tasks.json` | le catalogue des sous-agents, générique au départ : adapte-le à ton projet | oui |
 | `.auto-improve/` | état, journaux, correctifs refusés (ajouté au `.gitignore`) | non |
 
 ## Les garde-fous
@@ -142,7 +142,7 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
 
 - **IA conseillée** : dans « Avec quelle IA ? », l'IA qui a le plus de tokens restants sur la fenêtre de 7 jours, au regard du temps avant sa remise à zéro, avec un bouton pour la choisir.
 - **Répartition** : ajoute au moins deux modèles (« Répartir ») et les étapes du cycle leur sont confiées à tour de rôle. Une étape reste traitée par un seul modèle.
-- **Pilote par quota** (désactivé / suggère / automatique) : les moteurs sont utilisés jusqu'à 0 %. Une tâche coupée par le quota est refaite avec un autre moteur. Quand un quota va être remis à zéro (dans l'heure pour 5 h, dans la journée pour 7 jours) avec des tokens restants, propose ou relance le dernier cycle, tant qu'il en consomme. Il n'agit que tant que le serveur tourne.
+- **Pilote par quota** (désactivé / suggère / automatique) : les moteurs sont utilisés jusqu'à 0 %. Un sous-agent coupé par le quota est refait avec un autre moteur. Quand un quota va être remis à zéro (dans l'heure pour 5 h, dans la journée pour 7 jours) avec des tokens restants, propose ou relance le dernier cycle, tant qu'il en consomme. Il n'agit que tant que le serveur tourne.
 - **Durée du cycle** : nombre de passes fixe, ou tours successifs (une passe par projet, plus les issues ; les PR au premier tour) :
   - jusqu'à une date et heure : aucune étape n'est lancée après, et un quota vide est attendu s'il revient à temps ;
   - jusqu'à 0 % sur 5 heures ;
@@ -150,7 +150,7 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
 
   Un quota visé qui est remis à zéro avant d'être vide termine aussi le cycle, de même qu'un tour qui ne consomme aucun token. Le pilote par quota ne change pas de moteur pendant ces cycles.
 - **Carte** : un clic sur le nom d’un projet ouvre en plein écran la carte de ses étapes et de leurs passes (réussite, échec, résumé, points à relever) d’après les 30 derniers cycles. Glisser, molette et pincement pour s’y déplacer.
-- **Anti-doublons** : le moteur reçoit la liste des constats déjà signalés, et le catalogue passe à la tâche suivante après deux échecs d'affilée.
+- **Anti-doublons** : le moteur reçoit la liste des constats déjà signalés, et le catalogue passe au sous-agent suivant après deux échecs d'affilée.
 - **Contre-expertise** (désactivée par défaut) : un autre moteur relit le diff avant le commit. Refus ou absence de verdict : rien n'est commité.
 - **Correctifs refusés** : conservés dans `<projet>/.auto-improve/patches` (20 au plus), à relire, retenter ou supprimer depuis l'interface.
 - **Coupure** : l'historique est écrit au fil du cycle ; Windows ne se met pas en veille automatiquement pendant l'exécution.

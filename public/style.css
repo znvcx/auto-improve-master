@@ -94,6 +94,8 @@ a { color: var(--accent); }
 .btn-quiet { background: transparent; border-color: transparent; }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn-danger { color: var(--bad); border-color: var(--bad); }
+.btn-danger-quiet { color: var(--bad); }
+.btn-danger-quiet:hover:not(:disabled) { border-color: var(--bad); }
 .btn[aria-pressed="true"] { background: var(--accent-soft); border-color: transparent; }
 
 .seg {
@@ -130,6 +132,7 @@ a { color: var(--accent); }
 .topbar h1 { font-size: 1.25rem; white-space: nowrap; }
 .topbar h1 span { font-weight: 300; }
 .top-actions { display: flex; align-items: center; gap: .25rem; margin-left: auto; }
+.top-sep { width: 1px; height: 1.25rem; background: var(--line); margin: 0 .15rem; }
 .conn { color: var(--warn); font-weight: 600; margin-right: .5rem; }
 
 .status { display: flex; align-items: center; gap: .6rem; flex: 1; min-width: 260px; }
@@ -453,12 +456,25 @@ a { color: var(--accent); }
 .modal[open] { display: flex; flex-direction: column; }
 .modal::backdrop { background: rgb(10 15 28 / .65); }
 .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 1rem 1.25rem; border-bottom: 1px solid var(--line); }
+.modal-head-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
 .modal-toolbar { padding: .7rem 1.25rem; }
 .modal-toolbar input { width: 100%; background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; padding: .5rem .75rem; }
 .modal-body { padding: .5rem 1.25rem 1.25rem; overflow-y: auto; display: grid; gap: .6rem; }
 .card { border: 1px solid var(--line); border-radius: 10px; padding: .7rem .85rem; display: grid; gap: .35rem; }
 .card.is-next { border-color: var(--accent); background: var(--accent-soft); }
 .card-line { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; }
+.subagent-editor { padding: .75rem 1.25rem; border-bottom: 1px solid var(--line); background: var(--sunken); display: grid; gap: .75rem; }
+.subagent-ai-box { display: grid; gap: .4rem; padding: .65rem .8rem; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.subagent-ai-box label, .subagent-form label { display: grid; gap: .25rem; font-size: .85rem; font-weight: 500; }
+.subagent-ai-box textarea, .subagent-form input[type="text"], .subagent-form select, .subagent-form textarea {
+  width: 100%; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: .45rem .65rem; font: inherit;
+}
+.subagent-ai-actions { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.subagent-form { display: grid; gap: .6rem; }
+.subagent-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: .55rem; }
+.subagent-form-foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .6rem; }
+.subagent-form-actions { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
 
 /* ---------- Grands écrans : tout tient sans défiler ---------- */
 @media (min-width: 1100px) {
@@ -557,6 +573,11 @@ a { color: var(--accent); }
 /* ---------- Pilote, idées, correctifs refusés ---------- */
 .pilot { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .pilot-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin: 0 1rem .6rem; padding: .5rem .7rem; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-soft); }
+.update-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; margin: .5rem 1rem 0; padding: .55rem .9rem; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-soft); }
+.update-banner[hidden] { display: none; }
+.update-banner-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; }
+.update-banner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.btn-update-ready { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .pilot-actions { display: flex; gap: .35rem; }
 .engine-advice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .6rem; padding: .5rem .7rem; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-soft); }
 .engine-advice[hidden] { display: none; }

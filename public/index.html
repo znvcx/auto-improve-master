@@ -29,11 +29,23 @@
       <span id="sse-status" class="conn" hidden>Reconnexion au serveur…</span>
       <button id="btn-history" type="button" class="btn btn-quiet">Historique</button>
       <button id="btn-refresh" type="button" class="btn btn-quiet" title="Relire Git, GitHub et les quotas">Actualiser</button>
+      <button id="btn-tool-update" type="button" class="btn btn-quiet" title="Vérifier les mises à jour de Auto-Improve Master sur GitHub">Mises à jour</button>
       <button id="btn-theme" type="button" class="btn btn-quiet">Thème</button>
       <button id="btn-wrapup" type="button" class="btn btn-primary" title="Mettre à jour, commiter, pousser et déployer tous les projets, dans le bon ordre">Fin de journée</button>
       <button id="btn-setup" type="button" class="btn btn-quiet btn-setup">Configuration</button>
+      <span class="top-sep" aria-hidden="true"></span>
+      <button id="btn-restart-server" type="button" class="btn btn-quiet" title="Redémarrer le serveur (comme Auto-Improve Master.bat) et recharger la page">Redémarrer</button>
+      <button id="btn-stop-server" type="button" class="btn btn-quiet btn-danger-quiet" title="Arrêter le serveur, le service et fermer l’onglet">Quitter</button>
     </div>
   </header>
+
+  <div id="update-banner" class="update-banner" role="status" hidden>
+    <div class="update-banner-main">
+      <strong id="update-banner-title">Mise à jour disponible</strong>
+      <span id="update-banner-detail" class="muted"></span>
+    </div>
+    <div id="update-banner-actions" class="update-banner-actions"></div>
+  </div>
 
   <main class="deck">
     <section class="panel engine" aria-labelledby="engine-title">
@@ -91,7 +103,7 @@
 
         <div class="dock-passes">
           <div id="passes-field" class="stepper-field">
-            <label for="catalog-iterations">Passes d’amélioration<small>par projet, depuis les tâches</small></label>
+            <label for="catalog-iterations">Passes d’amélioration<small>par projet, depuis les sous-agents</small></label>
             <div class="stepper">
               <button type="button" data-step="-1" data-for="catalog-iterations" aria-label="Une passe de moins">−</button>
               <input id="catalog-iterations" type="number" min="0" max="20" value="1" required>
@@ -157,13 +169,67 @@
   <dialog id="tasks-modal" class="modal" aria-labelledby="tasks-modal-title">
     <div class="modal-head">
       <div>
-        <h2 id="tasks-modal-title">Tâches du projet</h2>
+        <h2 id="tasks-modal-title">Sous-agents du projet</h2>
         <p id="tasks-modal-subtitle" class="muted"></p>
       </div>
-      <button id="tasks-modal-close" type="button" class="btn btn-sm">Fermer</button>
+      <div class="modal-head-actions">
+        <button id="btn-subagent-new" type="button" class="btn btn-sm">+ Nouveau sous-agent</button>
+        <button id="btn-subagent-ai" type="button" class="btn btn-primary btn-sm">Créer avec l’IA</button>
+        <button id="tasks-modal-close" type="button" class="btn btn-sm">Fermer</button>
+      </div>
     </div>
     <div class="modal-toolbar">
-      <input id="tasks-filter" type="search" placeholder="Filtrer par mot-clé, domaine ou identifiant…" aria-label="Filtrer les tâches">
+      <input id="tasks-filter" type="search" placeholder="Filtrer par mot-clé, domaine ou identifiant…" aria-label="Filtrer les sous-agents">
+    </div>
+    <div id="subagent-editor" class="subagent-editor" hidden>
+      <div id="subagent-ai-box" class="subagent-ai-box" hidden>
+        <label for="subagent-ai-desc">Décris ce que tu veux améliorer ou vérifier</label>
+        <textarea id="subagent-ai-desc" rows="2" maxlength="2000" placeholder="Ex. : Vérifier que toutes les routes API valident les entrées et renvoient des codes HTTP cohérents"></textarea>
+        <div class="subagent-ai-actions">
+          <button id="btn-subagent-generate" type="button" class="btn btn-primary btn-sm">Générer le sous-agent</button>
+          <span id="subagent-ai-status" class="muted" aria-live="polite"></span>
+        </div>
+      </div>
+      <form id="subagent-form" class="subagent-form">
+        <div class="subagent-grid">
+          <label>Titre
+            <input id="sa-title" type="text" maxlength="120" required placeholder="Validation des entrées API">
+          </label>
+          <label>Domaine
+            <input id="sa-area" type="text" maxlength="40" required list="sa-areas" placeholder="sécurité">
+            <datalist id="sa-areas">
+              <option value="sécurité"></option>
+              <option value="bugs"></option>
+              <option value="performance"></option>
+              <option value="interface"></option>
+              <option value="tests"></option>
+              <option value="qualité"></option>
+              <option value="documentation"></option>
+              <option value="méta"></option>
+            </datalist>
+          </label>
+          <label>Identifiant <small class="muted">(auto si vide)</small>
+            <input id="sa-id" type="text" maxlength="48" placeholder="secu-entrees-api">
+          </label>
+          <label>Mode
+            <select id="sa-scope">
+              <option value="fix">Correction</option>
+              <option value="report">Audit en lecture seule</option>
+            </select>
+          </label>
+        </div>
+        <label>Consigne du sous-agent
+          <textarea id="sa-focus" rows="3" maxlength="2500" required placeholder="Décris précisément ce que ce sous-agent doit inspecter et corriger…"></textarea>
+        </label>
+        <div class="subagent-form-foot">
+          <label class="switch"><input id="sa-sensitive" type="checkbox"><span>Zone sensible (relire le commit)</span></label>
+          <div class="subagent-form-actions">
+            <span id="subagent-form-error" class="flag-bad" role="alert"></span>
+            <button id="btn-subagent-cancel" type="button" class="btn btn-sm">Annuler</button>
+            <button id="btn-subagent-save" type="submit" class="btn btn-primary btn-sm">Enregistrer</button>
+          </div>
+        </div>
+      </form>
     </div>
     <div id="tasks-modal-body" class="modal-body"></div>
   </dialog>

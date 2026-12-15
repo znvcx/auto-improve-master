@@ -29,8 +29,15 @@ const btnCancelShutdown = $('btn-cancel-shutdown');
 const btnStop = $('btn-stop');
 const btnKill = $('btn-kill');
 const btnRefresh = $('btn-refresh');
+const btnToolUpdate = $('btn-tool-update');
+const toolUpdateBanner = $('update-banner');
+const updateBannerTitle = $('update-banner-title');
+const updateBannerDetail = $('update-banner-detail');
+const updateBannerActions = $('update-banner-actions');
 const btnHistory = $('btn-history');
 const btnTheme = $('btn-theme');
+const btnRestartServer = $('btn-restart-server');
+const btnStopServer = $('btn-stop-server');
 const btnAutoscroll = $('btn-autoscroll');
 const btnAllLogs = $('btn-all-logs');
 const btnCopyLogs = $('btn-copy-logs');
@@ -41,6 +48,23 @@ const tasksModalSubtitle = $('tasks-modal-subtitle');
 const tasksModalBody = $('tasks-modal-body');
 const tasksModalClose = $('tasks-modal-close');
 const tasksFilter = $('tasks-filter');
+const btnSubagentNew = $('btn-subagent-new');
+const btnSubagentAi = $('btn-subagent-ai');
+const subagentEditor = $('subagent-editor');
+const subagentAiBox = $('subagent-ai-box');
+const subagentAiDesc = $('subagent-ai-desc');
+const btnSubagentGenerate = $('btn-subagent-generate');
+const subagentAiStatus = $('subagent-ai-status');
+const subagentForm = $('subagent-form');
+const saTitle = $('sa-title');
+const saArea = $('sa-area');
+const saId = $('sa-id');
+const saScope = $('sa-scope');
+const saFocus = $('sa-focus');
+const saSensitive = $('sa-sensitive');
+const subagentFormError = $('subagent-form-error');
+const btnSubagentCancel = $('btn-subagent-cancel');
+const btnSubagentSave = $('btn-subagent-save');
 const historyModal = $('history-modal');
 const historyModalBody = $('history-modal-body');
 const historyModalClose = $('history-modal-close');
@@ -62,6 +86,7 @@ const excluded = new Set(prefs.excluded || []);
 const expanded = new Set();
 const perProjectOverrides = { ...(prefs.overrides || {}) };
 let modalProjectId = null;
+let editingSubagentId = null;
 let queue = [];
 let waiting = null;
 let stopReason = null;
@@ -74,6 +99,7 @@ let shutdownNotice = null;
 let runStartedAt = null;
 let timerInterval = null;
 let logRenderRaf = null;
+let eventSource = null;
 let claudeUsageData = null;
 let agyUsageData = null;
 let codexUsageData = null;
@@ -651,7 +677,7 @@ function renderDetails(p, idx) {
   const canDeploy = p.deployType && p.deployType !== 'none' && p.deployType !== 'yunohost';
   const next = p.nextTask ? `${p.nextTask.title} (${p.nextTask.area})` : 'aucune';
   return `<div class="details">
-    <p><span class="muted">Prochaine tâche :</span> ${esc(next)}</p>
+    <p><span class="muted">Prochain sous-agent :</span> ${esc(next)}</p>
     <div class="override">
       <span class="muted">Réglage propre à ce projet</span>
       <label>Passes <input type="number" min="0" max="20" data-ov="catalogIterations" value="${ov.catalogIterations ?? ''}" placeholder="${esc(catalogInput.value)}"></label>
@@ -661,9 +687,9 @@ function renderDetails(p, idx) {
     </div>
     <ul>${p.recentCommits.slice(0, 3).map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
     <div class="row-actions row-actions-start">
-      <button type="button" class="btn btn-sm" data-act="tasks">Choisir une tâche (${p.tasksCount})</button>
+      <button type="button" class="btn btn-sm" data-act="tasks">Sous-agents (${p.tasksCount})</button>
       ${canDeploy ? renderDeployButton(p) : ''}
-      <button type="button" class="btn btn-sm" data-act="reset" ${isRunning ? 'disabled' : ''}>Repartir de la 1re tâche</button>
+      <button type="button" class="btn btn-sm" data-act="reset" ${isRunning ? 'disabled' : ''}>Repartir du 1er sous-agent</button>
       <button type="button" class="btn btn-sm" data-act="up" ${idx === 0 ? 'disabled' : ''}>Monter dans la file</button>
       <button type="button" class="btn btn-sm" data-act="down" ${idx === projectOrder.length - 1 ? 'disabled' : ''}>Descendre dans la file</button>
     </div>
@@ -703,7 +729,7 @@ function renderProject(p, idx) {
   return `<li class="project ${on ? '' : 'is-off'}" data-id="${esc(p.id)}" style="--accent-project:${esc(p.color)}">
     <div class="project-row">
       ${check}
-      <div class="project-name"><button type="button" class="project-map" data-act="map" title="Voir la carte du travail effectué">${esc(p.name)}</button><span class="flags">${flags}</span>${p.nextTask ? `<span class="next-task" title="${esc(p.nextTask.title)}">Prochaine tâche : ${esc(p.nextTask.title)}</span>` : ''}</div>
+      <div class="project-name"><button type="button" class="project-map" data-act="map" title="Voir la carte du travail effectué">${esc(p.name)}</button><span class="flags">${flags}</span>${p.nextTask ? `<span class="next-task" title="${esc(p.nextTask.title)}">Prochain sous-agent : ${esc(p.nextTask.title)}</span>` : ''}</div>
       <div class="counts">${count(p.openIssues.length, p.openIssues.length > 1 ? 'issues' : 'issue')}${count(p.openPrs.length, 'PR')}</div>
       <div class="row-actions">${actions}</div>
     </div>
@@ -784,7 +810,7 @@ async function deployProject(p, btn) {
 }
 
 async function resetProject(p, btn) {
-  if (!window.confirm(`Réinitialiser le compteur de tâches de ${p.name} à la première tâche ?`)) return;
+  if (!window.confirm(`Réinitialiser le compteur de sous-agents de ${p.name} au premier sous-agent ?`)) return;
   await withButtonLoading(btn, 'Réinitialisation…', async () => {
     const res = await postJson('/api/reset', { projectId: p.id });
     if (res.ok) await refreshStatus();
@@ -1343,6 +1369,95 @@ btnCancelShutdown.addEventListener('click', async () => {
   });
 });
 
+async function waitForNewServer(oldBootId) {
+  await new Promise((r) => setTimeout(r, 250));
+  for (let i = 0; i < 50; i++) {
+    try {
+      const r = await fetch('/api/health', { cache: 'no-store' });
+      if (r.ok) {
+        const data = await r.json().catch(() => null);
+        if (data?.ok && data.bootId && data.bootId !== oldBootId) {
+          return true;
+        }
+      }
+    } catch {
+      // Serveur en cours de redémarrage.
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return false;
+}
+
+btnStopServer.addEventListener('click', async () => {
+  const msg = isRunning
+    ? 'Un cycle ou une opération est en cours.\n\nArrêter le serveur, interrompre les tâches en cours et fermer cet onglet ?'
+    : 'Arrêter le serveur Auto-Improve Master et fermer cet onglet ?';
+  if (!window.confirm(msg)) return;
+  showError('');
+  btnStopServer.disabled = true;
+  btnRestartServer.disabled = true;
+  const origLabel = btnStopServer.textContent;
+  btnStopServer.textContent = 'Arrêt…';
+  eventSource?.close();
+  const res = await postJson('/api/server/stop', {});
+  if (!res.ok) {
+    btnStopServer.disabled = false;
+    btnRestartServer.disabled = false;
+    btnStopServer.textContent = origLabel;
+    connectEvents();
+    showError(res.data?.error || 'Impossible d’arrêter le serveur.');
+    return;
+  }
+  sseStatus.hidden = true;
+  statusBanner.className = 'status status-idle';
+  statusHeadline.textContent = 'Serveur arrêté';
+  statusSubline.textContent = 'Tu peux fermer cet onglet.';
+  btnStopServer.textContent = 'Serveur arrêté';
+  window.close();
+});
+
+btnRestartServer.addEventListener('click', async () => {
+  if (isRunning && !window.confirm('Un cycle ou une opération est en cours.\n\nRedémarrer le serveur et interrompre les tâches en cours ?')) {
+    return;
+  }
+  showError('');
+  btnRestartServer.disabled = true;
+  btnStopServer.disabled = true;
+  const origLabel = btnRestartServer.textContent;
+  btnRestartServer.textContent = 'Redémarrage…';
+  sseStatus.hidden = true;
+  statusBanner.className = 'status status-idle';
+  statusHeadline.textContent = 'Redémarrage du serveur…';
+  statusSubline.textContent = 'La page va se recharger automatiquement.';
+  eventSource?.close();
+  const res = await postJson('/api/server/restart', {});
+  if (!res.ok) {
+    btnRestartServer.disabled = false;
+    btnStopServer.disabled = false;
+    btnRestartServer.textContent = origLabel;
+    connectEvents();
+    showError(res.data?.error || 'Impossible de redémarrer le serveur.');
+    return;
+  }
+  const currentPort = String(window.location.port || (window.location.protocol === 'https:' ? 443 : 80));
+  const nextPort = String(res.data?.port || currentPort);
+  if (nextPort !== currentPort) {
+    await new Promise((r) => setTimeout(r, 1000));
+    window.location.href = `${window.location.protocol}//${window.location.hostname}:${nextPort}${window.location.pathname}${window.location.search}`;
+    return;
+  }
+  const ready = await waitForNewServer(res.data?.bootId);
+  if (ready) {
+    window.location.reload();
+    return;
+  }
+  btnRestartServer.disabled = false;
+  btnStopServer.disabled = false;
+  btnRestartServer.textContent = origLabel;
+  statusHeadline.textContent = 'Serveur injoignable';
+  statusSubline.textContent = 'Le redémarrage a pris trop de temps. Recharge la page ou relance Auto-Improve Master.bat.';
+});
+
 btnRefresh.addEventListener('click', () => {
   withButtonLoading(btnRefresh, 'Actualisation…', () => Promise.all([
     refreshStatus(),
@@ -1417,31 +1532,38 @@ function renderTasksModal() {
     );
   });
 
-  tasksModalTitle.textContent = `Tâches — ${project.name}`;
-  tasksModalSubtitle.textContent = `${filtered.length} / ${project.tasksCount} tâche(s) affichée(s)`;
+  tasksModalTitle.textContent = `Sous-agents — ${project.name}`;
+  tasksModalSubtitle.textContent = `${filtered.length} / ${project.tasksCount} sous-agent(s) affiché(s)`;
 
   if (filtered.length === 0) {
-    tasksModalBody.innerHTML = '<p class="empty">Aucune tâche ne correspond à ce filtre.</p>';
+    tasksModalBody.innerHTML = '<p class="empty">Aucun sous-agent ne correspond à ce filtre.</p>';
     return;
   }
 
   tasksModalBody.innerHTML = filtered
     .map((t) => {
       const kind = [
-        t.isNext ? 'Prochaine' : '',
+        t.isNext ? 'Prochain' : '',
         t.scope === 'report' ? 'Audit en lecture seule' : 'Correction',
         t.sensitive ? 'Sensible' : '',
       ].filter(Boolean).join(', ');
       const lastInfo = t.lastRun
         ? `Dernier passage : ${esc(t.lastRun.outcome)} (${esc(t.lastRun.date.slice(0, 10))})${t.lastRun.detail ? ` — ${esc(t.lastRun.detail)}` : ''}`
-        : 'Jamais exécutée';
+        : 'Jamais exécuté';
+      const total = (project.tasks || []).length;
 
       return `<article class="card ${t.isNext ? 'is-next' : ''}">
         <div class="card-line"><strong>${t.index}. ${esc(t.title)}</strong><span class="muted">${esc(t.area)} · ${kind}</span></div>
         <p>${esc(t.focus)}</p>
         <div class="card-line">
           <span class="muted">${lastInfo}<br>${fmtYield(t.yield)}</span>
-          <button type="button" class="btn btn-primary btn-sm" data-run-task="${esc(t.id)}" ${isRunning ? 'disabled' : ''}>Exécuter cette tâche</button>
+          <div class="card-actions">
+            <button type="button" class="btn btn-sm" data-move-subagent="${esc(t.id)}" data-dir="up" title="Monter" ${isRunning || t.index === 1 ? 'disabled' : ''}>↑</button>
+            <button type="button" class="btn btn-sm" data-move-subagent="${esc(t.id)}" data-dir="down" title="Descendre" ${isRunning || t.index === total ? 'disabled' : ''}>↓</button>
+            <button type="button" class="btn btn-sm" data-edit-subagent="${esc(t.id)}" ${isRunning ? 'disabled' : ''}>Modifier</button>
+            <button type="button" class="btn btn-sm btn-danger" data-del-subagent="${esc(t.id)}" ${isRunning || total <= 1 ? 'disabled' : ''}>Supprimer</button>
+            <button type="button" class="btn btn-primary btn-sm" data-run-task="${esc(t.id)}" ${isRunning ? 'disabled' : ''}>Exécuter ce sous-agent</button>
+          </div>
         </div>
       </article>`;
     })
@@ -1453,7 +1575,161 @@ function renderTasksModal() {
       startSingleRun({ projects: [project.id], specificTask: btn.dataset.runTask, dryRun }, tasksModal, btn);
     });
   });
+
+  tasksModalBody.querySelectorAll('[data-edit-subagent]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const subagent = (project.tasks || []).find((t) => t.id === btn.dataset.editSubagent);
+      if (subagent) openSubagentEditor({ mode: 'edit', subagent });
+    });
+  });
+
+  tasksModalBody.querySelectorAll('[data-move-subagent]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      await postSubagentAction('/api/subagents/move', {
+        projectId: project.id,
+        id: btn.dataset.moveSubagent,
+        direction: btn.dataset.dir,
+      });
+    });
+  });
+
+  tasksModalBody.querySelectorAll('[data-del-subagent]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const subagent = (project.tasks || []).find((t) => t.id === btn.dataset.delSubagent);
+      if (!subagent) return;
+      if (!window.confirm(`Supprimer le sous-agent « ${subagent.title} » ?`)) return;
+      btn.disabled = true;
+      await postSubagentAction('/api/subagents/delete', { projectId: project.id, id: subagent.id });
+    });
+  });
 }
+
+function closeSubagentEditor() {
+  editingSubagentId = null;
+  subagentEditor.hidden = true;
+  subagentAiBox.hidden = true;
+  subagentForm.reset();
+  subagentAiDesc.value = '';
+  subagentAiStatus.textContent = '';
+  subagentFormError.textContent = '';
+}
+
+function openSubagentEditor({ mode, subagent = null } = {}) {
+  editingSubagentId = mode === 'edit' && subagent ? subagent.id : null;
+  subagentFormError.textContent = '';
+  subagentAiStatus.textContent = '';
+  subagentAiBox.hidden = mode !== 'ai';
+  subagentEditor.hidden = false;
+  if (subagent) {
+    saTitle.value = subagent.title || '';
+    saArea.value = subagent.area || '';
+    saId.value = subagent.id || '';
+    saScope.value = subagent.scope === 'report' ? 'report' : 'fix';
+    saFocus.value = subagent.focus || '';
+    saSensitive.checked = Boolean(subagent.sensitive);
+  } else {
+    subagentForm.reset();
+    saScope.value = 'fix';
+  }
+  if (mode === 'ai') subagentAiDesc.focus();
+  else saTitle.focus();
+}
+
+async function postSubagentAction(endpoint, payload) {
+  subagentFormError.textContent = '';
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    subagentFormError.textContent = data.error || 'Erreur lors de l’opération.';
+    return false;
+  }
+  await refreshStatus();
+  renderTasksModal();
+  return true;
+}
+
+btnSubagentNew.addEventListener('click', () => {
+  if (isRunning) return;
+  openSubagentEditor({ mode: 'manual' });
+});
+
+btnSubagentAi.addEventListener('click', () => {
+  if (isRunning) return;
+  openSubagentEditor({ mode: 'ai' });
+});
+
+btnSubagentCancel.addEventListener('click', closeSubagentEditor);
+
+btnSubagentGenerate.addEventListener('click', async () => {
+  const description = subagentAiDesc.value.trim();
+  if (!description) {
+    subagentAiStatus.textContent = 'Décris d’abord ce que tu veux améliorer.';
+    subagentAiDesc.focus();
+    return;
+  }
+  const activePool = POOLS.find((p) => p.key === pool) || POOLS[0];
+  const model = modelByPool[activePool.key] || availableModels.defaults[activePool.provider];
+  btnSubagentGenerate.disabled = true;
+  subagentAiStatus.textContent = `Génération avec ${activePool.name} en cours…`;
+  subagentFormError.textContent = '';
+  try {
+    const res = await fetch('/api/subagents/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId: modalProjectId,
+        description,
+        provider: activePool.provider,
+        model,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      subagentAiStatus.textContent = data.error || 'Échec de la génération.';
+      return;
+    }
+    const s = data.subagent;
+    saTitle.value = s.title || '';
+    saArea.value = s.area || '';
+    saId.value = s.id || '';
+    saScope.value = s.scope === 'report' ? 'report' : 'fix';
+    saFocus.value = s.focus || '';
+    saSensitive.checked = Boolean(s.sensitive);
+    subagentAiStatus.textContent = 'Proposition prête : relis les champs puis clique sur Enregistrer.';
+    saTitle.focus();
+  } catch (err) {
+    subagentAiStatus.textContent = err.message || 'Erreur réseau.';
+  } finally {
+    btnSubagentGenerate.disabled = false;
+  }
+});
+
+subagentForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!modalProjectId) return;
+  btnSubagentSave.disabled = true;
+  try {
+    const subagent = {
+      id: saId.value.trim(),
+      area: saArea.value.trim(),
+      title: saTitle.value.trim(),
+      scope: saScope.value === 'report' ? 'report' : 'fix',
+      sensitive: saSensitive.checked,
+      focus: saFocus.value.trim(),
+    };
+    const ok = editingSubagentId
+      ? await postSubagentAction('/api/subagents/update', { projectId: modalProjectId, id: editingSubagentId, subagent })
+      : await postSubagentAction('/api/subagents/add', { projectId: modalProjectId, subagent });
+    if (ok) closeSubagentEditor();
+  } finally {
+    btnSubagentSave.disabled = false;
+  }
+});
 
 function fmtYield(y) {
   if (!y?.runs) return 'Rendement : pas encore mesuré';
@@ -1464,6 +1740,7 @@ function fmtYield(y) {
 function openTasksModal(projectId) {
   modalProjectId = projectId;
   tasksFilter.value = '';
+  closeSubagentEditor();
   renderTasksModal();
   tasksModal.showModal();
   tasksFilter.focus();
@@ -1508,7 +1785,9 @@ historyModal.addEventListener('click', (e) => {
 });
 
 function connectEvents() {
+  eventSource?.close();
   const es = new EventSource('/api/events');
+  eventSource = es;
 
   es.addEventListener('open', () => {
     sseStatus.hidden = true;
@@ -1627,6 +1906,146 @@ function connectEvents() {
   });
 }
 
+async function checkToolUpdates(force = false, showIfUpToDate = false) {
+  if (btnToolUpdate) btnToolUpdate.disabled = true;
+  try {
+    const res = await fetch(`/api/tool-update${force ? '?force=1' : ''}`);
+    const data = await res.json().catch(() => ({}));
+    renderUpdateBanner(data, { showIfUpToDate });
+  } catch {
+    if (showIfUpToDate) {
+      renderUpdateBanner({ error: 'Impossible de vérifier les mises à jour.' }, { showIfUpToDate: true });
+    }
+  } finally {
+    if (btnToolUpdate) btnToolUpdate.disabled = false;
+  }
+}
+
+function renderUpdateBanner(data, { showIfUpToDate = false } = {}) {
+  if (!toolUpdateBanner) return;
+  if (btnToolUpdate) {
+    const hasUpdate = Boolean(data?.supported && data.behind > 0);
+    btnToolUpdate.classList.toggle('btn-update-ready', hasUpdate);
+    btnToolUpdate.textContent = hasUpdate ? `Mise à jour (${data.behind})` : 'Mises à jour';
+  }
+
+  if (data?.supported && data.behind > 0) {
+    toolUpdateBanner.hidden = false;
+    updateBannerTitle.textContent = `Mise à jour disponible sur GitHub (${data.behind} commit${data.behind > 1 ? 's' : ''})`;
+    const preview = (data.commits || []).slice(0, 3).join(' · ');
+    updateBannerDetail.textContent = `${data.localSha} → ${data.remoteSha}${preview ? ` — ${preview}` : ''}`;
+    updateBannerActions.innerHTML = `
+      <button type="button" class="btn btn-primary btn-sm" id="btn-apply-tool-update" ${isRunning ? 'disabled' : ''}>Mettre à jour</button>
+      <button type="button" class="btn btn-sm" id="btn-dismiss-update">Plus tard</button>
+    `;
+    $('btn-apply-tool-update')?.addEventListener('click', applyToolUpdateNow);
+    $('btn-dismiss-update')?.addEventListener('click', () => { toolUpdateBanner.hidden = true; });
+    return;
+  }
+
+  if (!showIfUpToDate) {
+    toolUpdateBanner.hidden = true;
+    return;
+  }
+
+  toolUpdateBanner.hidden = false;
+  if (data?.error) {
+    updateBannerTitle.textContent = 'Vérification des mises à jour impossible';
+    updateBannerDetail.textContent = data.error;
+  } else if (data && !data.supported) {
+    updateBannerTitle.textContent = 'Mise à jour automatique indisponible';
+    updateBannerDetail.textContent = data.reason || '';
+  } else {
+    updateBannerTitle.textContent = 'Auto-Improve Master est à jour';
+    updateBannerDetail.textContent = data?.localSha ? `Version locale : ${data.localSha}` : '';
+  }
+  updateBannerActions.innerHTML = '<button type="button" class="btn btn-sm" id="btn-dismiss-update">Fermer</button>';
+  $('btn-dismiss-update')?.addEventListener('click', () => { toolUpdateBanner.hidden = true; });
+}
+
+async function applyToolUpdateNow() {
+  const btn = $('btn-apply-tool-update');
+  if (btn) btn.disabled = true;
+  updateBannerTitle.textContent = 'Téléchargement de la mise à jour…';
+  updateBannerDetail.textContent = '';
+  try {
+    const res = await fetch('/api/tool-update/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      updateBannerTitle.textContent = 'Échec de la mise à jour';
+      updateBannerDetail.textContent = data.error || 'Erreur inconnue.';
+      if (btn) btn.disabled = false;
+      return;
+    }
+
+    if (btnToolUpdate) {
+      btnToolUpdate.classList.remove('btn-update-ready');
+      btnToolUpdate.textContent = 'Mises à jour';
+    }
+
+    updateBannerTitle.textContent = `Outil mis à jour (${data.localSha || ''})`;
+    updateBannerDetail.textContent = data.outdatedRunners
+      ? 'Des projets ont un script run.mjs à synchroniser, et le serveur doit redémarrer.'
+      : 'Redémarre le serveur pour charger la nouvelle version.';
+    updateBannerActions.innerHTML = `
+      ${data.outdatedRunners ? '<button type="button" class="btn btn-sm" id="btn-sync-runners">Synchroniser les scripts des projets</button>' : ''}
+      <button type="button" class="btn btn-primary btn-sm" id="btn-restart-tool">Redémarrer maintenant</button>
+      <button type="button" class="btn btn-sm" id="btn-dismiss-update">Plus tard</button>
+    `;
+    $('btn-sync-runners')?.addEventListener('click', async (e) => {
+      const syncBtn = e.currentTarget;
+      syncBtn.disabled = true;
+      const sr = await fetch('/api/tool-update/sync-runners', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      if (sr.ok) {
+        syncBtn.textContent = 'Scripts synchronisés ✓';
+      } else {
+        syncBtn.disabled = false;
+        updateBannerDetail.textContent = 'Erreur lors de la synchronisation des scripts.';
+      }
+    });
+    $('btn-restart-tool')?.addEventListener('click', restartToolServer);
+    $('btn-dismiss-update')?.addEventListener('click', () => { toolUpdateBanner.hidden = true; });
+  } catch (err) {
+    updateBannerTitle.textContent = 'Échec de la mise à jour';
+    updateBannerDetail.textContent = err.message || 'Erreur réseau.';
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function restartToolServer() {
+  updateBannerTitle.textContent = 'Redémarrage du serveur en cours…';
+  updateBannerDetail.textContent = 'La page va se recharger automatiquement.';
+  updateBannerActions.innerHTML = '';
+  try {
+    await fetch('/api/tool-update/restart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  } catch {
+    // Le serveur peut couper la connexion en redémarrant.
+  }
+  const deadline = Date.now() + 12_000;
+  const poll = async () => {
+    try {
+      const r = await fetch('/api/status');
+      if (r.ok) {
+        window.location.reload();
+        return;
+      }
+    } catch {
+      // Pas encore prêt.
+    }
+    if (Date.now() < deadline) {
+      setTimeout(poll, 500);
+    } else {
+      updateBannerTitle.textContent = 'Redémarrage manuel requis';
+      updateBannerDetail.textContent = 'Relance Auto-Improve Master depuis ton terminal ou Auto-Improve Master.bat, puis recharge cette page.';
+    }
+  };
+  setTimeout(poll, 700);
+}
+
+if (btnToolUpdate) {
+  btnToolUpdate.addEventListener('click', () => checkToolUpdates(true, true));
+}
+
 renderPools();
 renderPicker();
 renderSteps();
@@ -1636,6 +2055,7 @@ refreshClaudeUsage();
 refreshAgyUsage();
 refreshCodexUsage();
 loadModels();
+checkToolUpdates(false, false);
 setInterval(renderUsage, 30_000);
 setInterval(() => {
   refreshClaudeUsage();
