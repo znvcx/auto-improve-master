@@ -863,6 +863,10 @@ sha256 = "old"
     initRepo(appDir, 'feature');
     initRepo(ynhDir, 'feature');
 
+    const wfNoWorkflow = await deployGithubWorkflow({ id: 'demo', name: 'Demo', path: appDir }, 'step-1', ctx);
+    assert.equal(wfNoWorkflow.outcome, 'échec');
+    assert.match(wfNoWorkflow.detail, /Workflow GitHub Actions non configuré/);
+
     const wfWrongBranch = await deployGithubWorkflow(
       { id: 'demo', name: 'Demo', path: appDir, workflow: 'deploy.yml' },
       'step-1',
