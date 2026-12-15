@@ -154,12 +154,17 @@ function buildPrompt(task, known = []) {
   const knownRule = known.length && !task.issue
     ? `\nProblèmes déjà signalés : n'en consigne aucun à nouveau, même reformulé, précisé ou regroupé avec un autre.\n${known.map((t) => `- ${t}`).join('\n')}`
     : '';
+  const metaRule = task.id === 'meta-auto-improve'
+    ? `\nMéthode d'audit du catalogue :
+- Liste les fichiers suivis (git ls-files) et les commits récents (git log -n 20 --stat) pour repérer les nouveaux modules, routes, scripts ou dossiers.
+- Vérifie chaque tâche de scripts/auto-improve/tasks.json et les champs checks/projectRule/contextFile de scripts/auto-improve/config.json : tout angle mort structurel (fichier non mentionné, test absent, règle obsolète) doit faire l'objet d'un constat précis.`
+    : '';
   return `Tu améliores de façon ciblée le projet ${CONFIG.name} (${CONFIG.stack}). Lis ${CONFIG.contextFile} en premier : il décrit l'architecture, les commandes et les règles de travail.
 
 Sous-agent du jour : [${task.area}] ${task.title}
 ${task.focus}
 
-L'axe indique où chercher, pas une obligation de trouver quelque chose. ${scope}
+L'axe indique où chercher, pas une obligation de trouver quelque chose. ${scope}${metaRule}
 
 Règles :
 1. Chaque constat doit être vérifié dans le code (fichier:ligne). N'invente rien, ne devine pas : si tu n'es pas sûr, ne modifie pas.
@@ -648,7 +653,10 @@ async function main() {
     task = TASKS[index];
     say(`\n=== ${CONFIG.name} : sous-agent ${index + 1}/${TASKS.length} ===`);
   }
-  say(`[${task.area}] ${task.title}${task.sensitive ? '  (zone sensible : relis le commit)' : ''}\n`);
+  say(`[${task.area}] ${task.title}${task.sensitive ? '  (zone sensible : relis le commit)' : ''}`);
+  const objective = String(task.focus || '').replace(/\s+/g, ' ').trim();
+  if (objective) say(`Objectif : ${objective.length > 220 ? `${objective.slice(0, 217)}…` : objective}`);
+  say('');
   if (flag('dry')) return say('(simulation : rien n\'est lancé)');
 
   // Contrôles préalables.
@@ -780,6 +788,7 @@ ${failOutput}`);
     }
   };
 
+  const pendingBefore = readPendingFindings().length;
   let rejected;
   try {
     rejected = await attempt(patch, true);
@@ -799,11 +808,26 @@ ${failOutput}`);
     fs.rmSync(LOCK_FILE, { force: true });
   }
 
+  const pendingAfter = readPendingFindings().length;
+  const addedFindings = Math.max(0, pendingAfter - pendingBefore);
+  let publishError = null;
   try {
     publishFindings(task);
   } catch (err) {
+    publishError = err;
     say(`Constats non publiés : ${err instanceof Error ? err.message : String(err)}`);
     say(`Ils restent dans ${PENDING_REL} et seront repris au prochain passage.`);
+  }
+
+  if (task.scope === 'report' && outcome === 'rien à faire' && (addedFindings > 0 || pendingAfter > 0)) {
+    outcome = 'constats';
+    const remaining = readPendingFindings().length;
+    const count = addedFindings || pendingAfter;
+    if (publishError || remaining > 0) {
+      detail = `${count} constat(s) consigné(s) dans ${PENDING_REL} (publication en attente).`;
+    } else {
+      detail = `${count} constat(s) consigné(s) et publié(s) en issues GitHub.`;
+    }
   }
 
   // En cas d'échec, on n'avance pas next pour ne pas sauter d'axe lors d'un incident passager.
