@@ -13,7 +13,7 @@ import { runAsync, runSync, spawnStreaming } from './lib/exec.mjs';
 import { ensureWorkBranch, workBranch } from './lib/git.mjs';
 import { runPrAudit } from './lib/github.mjs';
 import { getRun, listRuns, recoverRuns, saveRun } from './lib/history.mjs';
-import { validateRequestSecurity } from './lib/http-security.mjs';
+import { securityHeaders, validateRequestSecurity } from './lib/http-security.mjs';
 import { allowSleep, keepAwake } from './lib/keep-awake.mjs';
 import { buildMap } from './lib/mindmap.mjs';
 import { deletePatch, readPatch } from './lib/patches.mjs';
@@ -730,6 +730,7 @@ async function readJsonBody(req, res) {
     const status = err?.status || 400;
     if (status === 413) {
       res.writeHead(413, {
+        ...securityHeaders(),
         'Content-Type': 'application/json; charset=utf-8',
         Connection: 'close',
       });
@@ -742,7 +743,7 @@ async function readJsonBody(req, res) {
 }
 
 function sendJson(res, status, data) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.writeHead(status, { ...securityHeaders(), 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(data));
 }
 
@@ -777,6 +778,7 @@ async function handleRequest(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/api/events') {
     res.writeHead(200, {
+      ...securityHeaders(),
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
       Connection: 'keep-alive',
@@ -1428,7 +1430,10 @@ async function handleRequest(req, res) {
     filePath = path.join(PUBLIC_DIR, 'index.html');
   }
   const ext = path.extname(filePath);
-  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+  res.writeHead(200, {
+    ...securityHeaders({ html: ext === '.html' }),
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+  });
   fs.createReadStream(filePath).pipe(res);
 }
 
