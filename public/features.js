@@ -109,18 +109,25 @@ function renderPatches() {
   const model = modelsOfPool(pool).find((m) => m.id === currentModel());
   $('patch-modal-title').textContent = `Correctifs refusés : ${project.name}`;
   $('patch-modal-subtitle').textContent = `Réessayer utilise le moteur choisi : ${model?.label || pool}`;
-  patchBody.innerHTML = (project.patches || []).map((p) => `<article class="card" data-patch="${esc(p.id)}">
+  patchBody.innerHTML = (project.patches || []).map((p) => {
+    const issueUrl = p.issue ? issueGithubUrl(patchProjectId, p.issue) : null;
+    const issueLink = issueUrl
+      ? `<a class="btn btn-sm" href="${esc(issueUrl)}" target="_blank" rel="noreferrer" title="Ouvrir l’issue #${esc(p.issue)} sur GitHub">Issue #${esc(p.issue)} ↗</a>`
+      : '';
+    return `<article class="card" data-patch="${esc(p.id)}">
       <div class="card-line"><strong>${esc(p.title)}</strong><span class="muted">${esc(new Date(p.date).toLocaleString('fr-FR'))} · ${esc(p.model)}</span></div>
       <p>${esc(p.reason)}</p>
       <div class="card-line">
         <span class="row-actions">
           <button type="button" class="btn btn-sm" data-patch-act="view">Voir le diff</button>
+          ${issueLink}
           <button type="button" class="btn btn-sm btn-primary" data-patch-act="retry" ${isRunning ? 'disabled' : ''}>Réessayer</button>
         </span>
         <button type="button" class="btn btn-sm btn-danger" data-patch-act="delete">Supprimer</button>
       </div>
       <pre class="log patch-diff" hidden></pre>
-    </article>`).join('') || '<p class="empty">Aucun correctif conservé.</p>';
+    </article>`;
+  }).join('') || '<p class="empty">Aucun correctif conservé.</p>';
 }
 
 function openPatchModal(projectId) {

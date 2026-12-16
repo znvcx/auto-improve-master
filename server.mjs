@@ -437,6 +437,12 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
         return;
       }
 
+      const recordStepIssue = (line) => {
+        if (step.issueNumber) return;
+        const m = line.match(/^=== .*: issue #(\d+) ===/);
+        if (m) step.issueNumber = Number(m[1]);
+      };
+
       let lineBuf = '';
       const handleChunk = (c) => {
         lineBuf += c.toString('utf8');
@@ -451,6 +457,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
             const spent = parseQuotaMarkerLine(line);
             if (spent) exhaustedEngines.set(spent.provider, spent.message);
           } else {
+            recordStepIssue(line);
             appendLog(step.id, `${line}\n`);
           }
         }
@@ -469,6 +476,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           const spent = parseQuotaMarkerLine(lineBuf);
           if (spent) exhaustedEngines.set(spent.provider, spent.message);
         } else {
+          recordStepIssue(lineBuf);
           appendLog(step.id, lineBuf);
         }
       }

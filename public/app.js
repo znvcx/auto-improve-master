@@ -1094,6 +1094,27 @@ function renderRecent() {
   return `<li class="muted">Derniers cycles (clique pour revoir le journal)</li>${rows}`;
 }
 
+function stepIssueNumber(step) {
+  if (Number.isInteger(step?.issueNumber) && step.issueNumber > 0) return step.issueNumber;
+  if (step?.kind === 'issue') {
+    const m = step.label?.match(/#(\d+)/);
+    if (m) return Number(m[1]);
+  }
+  const log = logsByStep[step?.id] || '';
+  const m = log.match(/^=== .*: issue #(\d+) ===/m);
+  return m ? Number(m[1]) : null;
+}
+
+function issueGithubUrl(projectId, number) {
+  const n = Number(number);
+  if (!Number.isInteger(n) || n <= 0) return null;
+  const project = projectsData.find((p) => p.id === projectId);
+  const open = project?.openIssues?.find((i) => i.number === n);
+  const candidate = open?.url || (project?.githubUrl ? `${project.githubUrl}/issues/${n}` : '');
+  const safe = candidate ? safeUrl(candidate) : '#';
+  return safe === '#' ? null : safe;
+}
+
 function renderSteps() {
   logZone.hidden = queue.length === 0;
   stepsList.classList.toggle('is-history', queue.length === 0);
@@ -1118,12 +1139,17 @@ function renderSteps() {
           ? '<span class="ok">Déverrouillé</span>'
           : `<button type="button" class="btn btn-danger btn-sm" data-remove-lock="${esc(step.projectId)}">Déverrouiller</button>`;
       }
+      const issueNum = stepIssueNumber(step);
+      const issueUrl = issueNum ? issueGithubUrl(step.projectId, issueNum) : null;
+      const issueLink = issueUrl
+        ? `<a class="btn btn-sm" href="${esc(issueUrl)}" target="_blank" rel="noreferrer" title="Ouvrir l’issue #${esc(issueNum)} sur GitHub">Issue #${esc(issueNum)} ↗</a>`
+        : '';
       const detail = [step.detail || (step.status === 'running' ? 'Exécution…' : ''), step.model].filter(Boolean).join(' · ');
       return `<li class="step ${step.id === selectedStepId ? 'is-selected' : ''} ${step.status === 'running' ? 'is-running' : ''}">
         <button type="button" class="step-open" data-step-id="${esc(step.id)}" title="${esc(step.detail || '')}">
           <span><strong>${esc(step.projectName)}</strong> ${esc(step.label)}</span><span>${esc(detail)}</span>
         </button>
-        <span class="step-end">${lock}<span>${fmtDuration(step.durationMs)}</span><span class="${tone}">${esc(label)}</span></span>
+        <span class="step-end">${issueLink}${lock}<span>${fmtDuration(step.durationMs)}</span><span class="${tone}">${esc(label)}</span></span>
       </li>`;
     })
     .join('');
@@ -1957,7 +1983,10 @@ function connectEvents() {
 
   es.addEventListener('log', (e) => {
     const data = JSON.parse(e.data);
+    const step = queue.find((s) => s.id === data.stepId);
+    const hadIssue = step ? stepIssueNumber(step) : null;
     logsByStep[data.stepId] = (logsByStep[data.stepId] || '') + data.text;
+    if (step && !hadIssue && stepIssueNumber(step)) renderSteps();
     if (!selectedStepId || data.stepId === selectedStepId) scheduleRenderLog();
   });
 

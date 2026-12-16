@@ -8,7 +8,7 @@ import childProcess, { execFileSync, spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { bumpVersion, deployGithubWorkflow, deployYnh, fetchWithRetry, selectWorkflowRun, updateYnhManifest } from '../lib/deploy.mjs';
 import { ensureMainBranch, getGitStatus, getHeadSha } from '../lib/git.mjs';
-import { parseGithubStatusResults } from '../lib/github.mjs';
+import { githubRepoUrl, parseGithubStatusResults } from '../lib/github.mjs';
 import { getRun, listRuns, recoverRuns, saveRun, truncateLog } from '../lib/history.mjs';
 import { validateRequestSecurity } from '../lib/http-security.mjs';
 import { getProjectStatus, loadProjects, removeRunLock, taskYield } from '../lib/projects.mjs';
@@ -464,6 +464,7 @@ test('ensureMainBranch, getGitStatus, and getHeadSha handle non-git dirs and bra
       dirty: false,
       ahead: 0,
       recentCommits: [],
+      remoteUrl: '',
     });
 
     // Initialisation d'un dépôt git sur main avec un commit
@@ -1486,4 +1487,22 @@ test('claudeTrustStatus : dossier approuvé, non approuvé, ou fichier illisible
   assert.equal(claudeTrustStatus('C:\\Projets\\Site', home), true, 'casse et séparateurs sans effet');
   assert.equal(claudeTrustStatus('C:\\Projets\\Autre', home), false);
   assert.equal(claudeTrustStatus('C:\\Projets\\Jamais', home), false);
+});
+
+test('githubRepoUrl : SSH, HTTPS, suppression des identifiants et repli sur githubRepo', () => {
+  assert.equal(githubRepoUrl('git@github.com:znvcx/auto-improve-master.git'), 'https://github.com/znvcx/auto-improve-master');
+  assert.equal(githubRepoUrl('ssh://git@github.com/znvcx/repo.git/'), 'https://github.com/znvcx/repo');
+  assert.equal(githubRepoUrl('https://user:secret@github.com/znvcx/repo.git'), 'https://github.com/znvcx/repo');
+  assert.equal(githubRepoUrl('', 'znvcx/repo'), 'https://github.com/znvcx/repo');
+  assert.equal(githubRepoUrl('not-a-url', 'pas valide'), null);
+});
+
+test('buildQueue et redoStep renseignent issueNumber pour les issues ciblées ou reprises', () => {
+  const [targeted] = buildQueue({ projects: ['solocial'], specificIssue: 18 }, SAMPLE_PROJECTS);
+  assert.equal(targeted.issueNumber, 18);
+  const [generic] = buildQueue({ projects: ['solocial'], runIssues: true }, SAMPLE_PROJECTS);
+  assert.equal(generic.issueNumber, undefined);
+  const redo = redoStep(generic, 'codex', '=== Solocial : issue #42 ===\n');
+  assert.equal(redo.issueNumber, 42);
+  assert.equal(redoStep(targeted, 'codex', '').issueNumber, 18);
 });

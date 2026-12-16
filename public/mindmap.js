@@ -13,6 +13,7 @@ const MAP_STILL = window.matchMedia('(prefers-reduced-motion: reduce)');
 const mapClamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
 let mapData = null;
+let mapProjectId = null;
 let mapSelected = null; // id de la passe ouverte
 const mapOpen = new Set(); // étapes dépliées
 const mapFull = new Set(); // étapes qui montrent toutes leurs passes
@@ -281,6 +282,12 @@ function markSelected() {
   for (const [id, node] of mapNodes) if (node.type === 'pass') node.el.setAttribute('aria-pressed', String(id === mapSelected));
 }
 
+function stageIssueLink(stage) {
+  const m = stage?.key?.match(/^issue-(\d+)$/);
+  const url = m ? issueGithubUrl(mapProjectId, Number(m[1])) : null;
+  return url ? `<a class="btn btn-sm" href="${esc(url)}" target="_blank" rel="noreferrer" title="Ouvrir l’issue #${esc(m[1])} sur GitHub">Issue #${esc(m[1])} ↗</a>` : '';
+}
+
 function showStage(index) {
   const stage = mapData.stages[index];
   if (!stage) return;
@@ -296,7 +303,7 @@ function showStage(index) {
   ].filter(Boolean).join(' · ');
   const latest = stage.attempts[0];
   mapDetail.className = `map-detail tone-${latest?.tone || 'none'}`;
-  mapDetail.innerHTML = `<div class="map-detail-head"><h3>${esc(stage.title)}</h3><button type="button" class="btn btn-sm" data-detail-close>Masquer</button></div>
+  mapDetail.innerHTML = `<div class="map-detail-head"><h3>${esc(stage.title)}</h3><span class="row-actions">${stageIssueLink(stage)}<button type="button" class="btn btn-sm" data-detail-close>Masquer</button></span></div>
     <p class="muted">${esc(meta)} · ${plural(stage.attempts.length, 'passe')} (<b class="ok">${ok} ✓</b>, <b class="bad">${bad} ✕</b>, ${none} –)</p>
     <h4>Tâche prévue</h4>
     <p class="map-planned">${esc(stage.focus || 'Aucun résumé de tâche prévue disponible.')}</p>
@@ -315,7 +322,7 @@ function showPass(id) {
   const reason = a.failureReason || a.detail || 'Aucune raison enregistrée.';
   const extraDetail = a.tone === 'bad' && a.detail && !reason.includes(a.detail) ? `<p class="muted">${esc(a.detail)}</p>` : '';
   mapDetail.className = `map-detail tone-${a.tone}`;
-  mapDetail.innerHTML = `<div class="map-detail-head"><h3>${esc(stage.title)}</h3><button type="button" class="btn btn-sm" data-detail-close>Masquer</button></div>
+  mapDetail.innerHTML = `<div class="map-detail-head"><h3>${esc(stage.title)}</h3><span class="row-actions">${stageIssueLink(stage)}<button type="button" class="btn btn-sm" data-detail-close>Masquer</button></span></div>
     <p class="map-outcome">${MAP_MARKS[a.tone]} ${esc(a.outcome)}</p>
     <p class="muted">${esc(a.label)} · ${esc(facts)}</p>
     ${stage.focus ? `<h4>Tâche prévue</h4><p class="map-planned">${esc(stage.focus)}</p>` : ''}
@@ -343,6 +350,7 @@ function mapMessage(text) {
 
 async function openMap(projectId) {
   mapData = null;
+  mapProjectId = projectId;
   mapNodes = new Map();
   mapOpen.clear();
   mapFull.clear();
