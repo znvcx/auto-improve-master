@@ -5,11 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildConfig, cleanEntry, detectStack, onboardProject, protectedToRegex, slugify, upsertProjectEntry } from '../lib/onboard.mjs';
+import { buildConfig, cleanEntry, detectStack, onboardProject, protectedToRegex, slugify, updateRunner, upsertProjectEntry } from '../lib/onboard.mjs';
 import { ensureWorkBranch } from '../lib/git.mjs';
 import { readEnvSummary, writeEnvValues } from '../lib/setup.mjs';
 import { expandPath, loadProjects, normalizeProjects } from '../lib/projects.mjs';
 import { resolveCommand } from '../lib/exec.mjs';
+import { syncRunners } from '../scripts/sync-runners.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -167,4 +168,46 @@ test('runner : titres de constats normalisés et issues tentées gardées dans l
   const src = fs.readFileSync(path.join(ROOT, 'templates', 'run.mjs'), 'utf8');
   assert.match(src, /known\.has\(titleKey\(b\.title\)\)/);
   assert.match(src, /startsWith\('issue-'\)/);
+});
+
+test('updateRunner préserve les motifs $&, les espaces en bordure et garde l’en-tête sur une seule ligne', (t) => {
+  const dir = tmpDir(t);
+  updateRunner(ROOT, dir, 'Projet $& $1 $$ $\' $`');
+  const dest = path.join(dir, 'scripts', 'auto-improve', 'run.mjs');
+  const lines = fs.readFileSync(dest, 'utf8').split(/\r?\n/);
+  assert.equal(lines[1], '// Amélioration automatique de Projet $& $1 $$ $\' $` : un sous-agent par exécution, puis un commit sur la branche de travail.');
+
+  updateRunner(ROOT, dir, '  Projet  ');
+  const paddedLines = fs.readFileSync(dest, 'utf8').split(/\r?\n/);
+  assert.equal(paddedLines[1], '// Amélioration automatique de   Projet   : un sous-agent par exécution, puis un commit sur la branche de travail.');
+
+  updateRunner(ROOT, dir, 'Projet\r\nUn\u2028Deux\u2029Trois');
+  const safeLines = fs.readFileSync(dest, 'utf8').split(/\r?\n/);
+  assert.equal(safeLines[1], '// Amélioration automatique de Projet Un Deux Trois : un sous-agent par exécution, puis un commit sur la branche de travail.');
+  assert.equal(spawnSync(process.execPath, ['--check', dest], { encoding: 'utf8' }).status, 0);
+});
+
+test('syncRunners : --check et mise à jour avec un nom contenant $&', (t) => {
+  const base = tmpDir(t);
+  const projectDir = path.join(base, 'proj');
+  const projectsFile = path.join(base, 'projects.json');
+  fs.writeFileSync(projectsFile, JSON.stringify([{ id: 'p1', name: 'Projet $& $1 $$', path: projectDir }]));
+
+  updateRunner(ROOT, projectDir, 'Projet $& $1 $$');
+  const logs = [];
+  const okCheck = syncRunners({ root: ROOT, projectsFile, checkOnly: true, log: (m) => logs.push(m) });
+  assert.equal(okCheck.outdated, 0);
+  assert.match(logs[0], /^\[ok\]/);
+
+  // Simule un runner déjà installé avec l'ancien remplacement corrompu.
+  const dest = path.join(projectDir, 'scripts', 'auto-improve', 'run.mjs');
+  const tpl = fs.readFileSync(path.join(ROOT, 'templates', 'run.mjs'), 'utf8');
+  fs.writeFileSync(dest, tpl.replace('{{PROJECT_NAME}}', 'Projet $& $1 $$'), 'utf8');
+
+  const diffCheck = syncRunners({ root: ROOT, projectsFile, checkOnly: true, log: () => {} });
+  assert.equal(diffCheck.outdated, 1);
+
+  const repaired = syncRunners({ root: ROOT, projectsFile, checkOnly: false, log: () => {} });
+  assert.equal(repaired.outdated, 1);
+  assert.equal(syncRunners({ root: ROOT, projectsFile, checkOnly: true, log: () => {} }).outdated, 0);
 });
