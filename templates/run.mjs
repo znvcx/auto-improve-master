@@ -141,7 +141,10 @@ function git(...gitArgs) {
 function loadState() {
   try {
     return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-  } catch {
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      say(`[avertissement] État illisible (${STATE_FILE}) : ${err instanceof Error ? err.message : String(err)}. Rotation et historique repartent de zéro.`);
+    }
     return { next: 0, history: [] };
   }
 }
