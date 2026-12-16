@@ -1,0 +1,394 @@
+/* Styles spécifiques à la page « À propos » (complète style.css et respecte les thèmes clair/sombre). */
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: .5rem;
+  z-index: 100;
+  background: var(--accent);
+  color: var(--accent-ink);
+  padding: .45rem .85rem;
+  border-radius: 8px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.skip-link:focus { left: .75rem; }
+
+.about-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  color: inherit;
+  text-decoration: none;
+}
+.about-brand:hover { color: var(--accent); }
+
+.about-shell {
+  width: min(1160px, 100%);
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3rem;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+
+/* ---------- Sommaire latéral ---------- */
+.about-toc {
+  position: sticky;
+  top: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: .25rem;
+}
+.about-toc-title {
+  font-size: .78rem;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--muted);
+  font-weight: 700;
+  margin-bottom: .4rem;
+  padding: 0 .5rem;
+}
+.about-toc a {
+  display: block;
+  padding: .42rem .6rem;
+  border-radius: 8px;
+  color: var(--muted);
+  text-decoration: none;
+  font-weight: 600;
+  font-size: .88rem;
+  transition: background-color .15s ease, color .15s ease;
+}
+.about-toc a:hover {
+  color: var(--ink);
+  background: var(--sunken);
+}
+.about-toc a[aria-current="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.about-toc-foot {
+  margin-top: .75rem;
+  padding-top: .75rem;
+  border-top: 1px solid var(--line);
+}
+
+/* ---------- Contenu principal ---------- */
+.about-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  min-width: 0;
+}
+
+.about-hero {
+  background: linear-gradient(135deg, var(--surface) 0%, var(--accent-soft) 140%);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 1.75rem 1.75rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: .9rem;
+}
+.about-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  align-self: flex-start;
+  padding: .22rem .65rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: .8rem;
+  font-weight: 700;
+}
+.about-hero h2 {
+  font-size: clamp(1.45rem, 2.5vw, 2rem);
+  line-height: 1.15;
+}
+.about-lead {
+  font-size: 1rem;
+  line-height: 1.55;
+  color: var(--ink);
+  max-width: 68ch;
+}
+.about-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .6rem;
+  margin-top: .25rem;
+}
+
+.about-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 1.4rem 1.5rem;
+  scroll-margin-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.about-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .5rem 1rem;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: .75rem;
+}
+.about-card-head h2 {
+  font-size: 1.28rem;
+}
+.about-card p {
+  line-height: 1.6;
+}
+.about-card h3 {
+  font-size: 1.02rem;
+  margin-top: .25rem;
+}
+.about-card ul,
+.about-card ol {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+  line-height: 1.55;
+}
+.about-card code {
+  font-family: var(--mono);
+  font-size: .86em;
+  padding: .08rem .35rem;
+  border-radius: 5px;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+}
+.about-pre {
+  margin: 0;
+  padding: .85rem 1rem;
+  border-radius: 10px;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: .86rem;
+  line-height: 1.5;
+  overflow-x: auto;
+}
+
+/* ---------- Grilles & tuiles ---------- */
+.about-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: .75rem;
+}
+.about-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: .75rem;
+}
+.about-tile {
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: .9rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+}
+.about-tile strong {
+  font-family: var(--display);
+  font-size: .98rem;
+}
+.about-tile p {
+  font-size: .9rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+/* ---------- Pipeline en 4 étapes ---------- */
+.about-flow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: .75rem;
+  list-style: none;
+  padding: 0 !important;
+  counter-reset: step;
+}
+.about-flow li {
+  counter-increment: step;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: .9rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+}
+.about-flow li::before {
+  content: "Étape " counter(step);
+  font-size: .75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--accent);
+}
+.about-flow strong {
+  font-family: var(--display);
+  font-size: .98rem;
+}
+.about-flow span {
+  font-size: .88rem;
+  color: var(--muted);
+  line-height: 1.48;
+}
+
+/* ---------- Encarts ---------- */
+.about-callout {
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  padding: .75rem 1rem;
+  border-radius: 0 10px 10px 0;
+  font-size: .92rem;
+  line-height: 1.55;
+}
+.about-callout.is-ok {
+  border-left-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+}
+.about-callout.is-warn {
+  border-left-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+}
+
+/* ---------- Tableaux ---------- */
+.about-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.about-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .9rem;
+}
+.about-table th,
+.about-table td {
+  text-align: left;
+  padding: .65rem .85rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.about-table tr:last-child td { border-bottom: 0; }
+.about-table th {
+  background: var(--sunken);
+  font-family: var(--display);
+  font-size: .84rem;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+/* ---------- Badges ---------- */
+.badge {
+  display: inline-block;
+  padding: .1rem .45rem;
+  border-radius: 6px;
+  font-size: .76rem;
+  font-weight: 700;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+}
+.badge-ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
+.badge-accent { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+
+/* ---------- FAQ accordéon ---------- */
+.about-faq-list {
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+}
+.about-faq {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--sunken);
+  overflow: hidden;
+}
+.about-faq summary {
+  cursor: pointer;
+  padding: .75rem 1rem;
+  font-weight: 600;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+}
+.about-faq summary::-webkit-details-marker { display: none; }
+.about-faq summary::after {
+  content: "+";
+  font-family: var(--display);
+  font-size: 1.15rem;
+  color: var(--accent);
+  flex: none;
+}
+.about-faq[open] summary::after { content: "−"; }
+.about-faq[open] summary {
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.about-faq-body {
+  padding: .85rem 1rem;
+  font-size: .92rem;
+  line-height: 1.58;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+}
+
+.about-footer {
+  text-align: center;
+  padding: .75rem 0 0;
+  color: var(--muted);
+  font-size: .86rem;
+}
+
+/* ---------- Responsive ---------- */
+@media (max-width: 880px) {
+  .about-shell {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 1rem .75rem 2.5rem;
+    gap: 1rem;
+  }
+  .about-toc {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: .65rem;
+    gap: .3rem;
+  }
+  .about-toc-title,
+  .about-toc-foot { display: none; }
+  .about-toc a {
+    padding: .32rem .6rem;
+    font-size: .82rem;
+  }
+}
+
+@media (max-width: 600px) {
+  .about-hero,
+  .about-card {
+    padding: 1.1rem 1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .about-toc a { transition: none; }
+}

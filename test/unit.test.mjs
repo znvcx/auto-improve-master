@@ -1115,8 +1115,12 @@ require('node:module').syncBuiltinESMExports();`);
   const res = spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs'], { cwd: dir, encoding: 'utf8' });
   assert.equal(res.status, 1, res.stdout + res.stderr);
   const patches = fs.readdirSync(path.join(dir, '.auto-improve', 'patches'));
-  assert.equal(patches.length, 2, res.stdout);
-  assert.match(fs.readFileSync(path.join(dir, '.auto-improve', 'patches', patches.find((f) => f.endsWith('.patch'))), 'utf8'), /verrou/);
+  // Un fichier protégé est renvoyé une fois à l'auteur : deux tentatives, donc un ou deux correctifs (selon la seconde d'horodatage).
+  assert.ok(patches.length === 2 || patches.length === 4, res.stdout);
+  assert.match(res.stdout, /Nouvelle tentative/);
+  for (const f of patches.filter((p) => p.endsWith('.patch'))) {
+    assert.match(fs.readFileSync(path.join(dir, '.auto-improve', 'patches', f), 'utf8'), /verrou/);
+  }
   assert.ok(!fs.existsSync(path.join(dir, 'verrou')));
 
   // Un premier échec garde la tâche, le deuxième d'affilée passe à la suivante.
@@ -1338,4 +1342,148 @@ test('répartition : les étapes alternent entre les modèles choisis', () => {
   assert.deepEqual(queue[3].args, [], 'la revue des PR garde ses arguments vides');
   const [dry] = buildQueue({ projects: ['solocial'], specificTask: 'x', dryRun: true, engines }, SAMPLE_PROJECTS);
   assert.ok(dry.args.includes('--dry'));
+});
+
+/* ---------- Quota épuisé, relecteur Codex, confiance du dossier ---------- */
+
+import { parseQuotaMarkerLine, QUOTA_MARKER } from '../lib/queue.mjs';
+import { claudeTrustStatus } from '../lib/setup.mjs';
+
+/** Dépôt jetable avec le vrai run.mjs, une tâche, et un faux moteur (script préchargé) décrit par `fakeSource`. */
+function runnerRepo(t, fakeSource, { sensitive = false } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-moteur-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runnerDir = path.join(dir, 'scripts', 'auto-improve');
+  fs.mkdirSync(runnerDir, { recursive: true });
+  fs.copyFileSync(path.join(import.meta.dirname, '..', 'templates', 'run.mjs'), path.join(runnerDir, 'run.mjs'));
+  fs.writeFileSync(path.join(runnerDir, 'tasks.json'), JSON.stringify([{ id: 't1', area: 'bugs', title: 'Essai', focus: 'x', sensitive }, { id: 't2', area: 'bugs', title: 'Suite', focus: 'y' }]));
+  fs.writeFileSync(path.join(runnerDir, 'config.json'), JSON.stringify({ name: 'Essai', protected: [], allowedBash: [], checks: [] }));
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.auto-improve/\n');
+  fs.writeFileSync(path.join(dir, 'exemple.txt'), 'base\n');
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  git('init', '-b', 'main');
+  git('add', '-A');
+  git('-c', 'user.name=Essai', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'base');
+  const fake = path.join(dir, '.auto-improve', 'moteurs.cjs');
+  fs.mkdirSync(path.dirname(fake));
+  fs.writeFileSync(fake, fakeSource);
+  const run = (...extra) => spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', ...extra], { cwd: dir, encoding: 'utf8', timeout: 20_000 });
+  const state = () => JSON.parse(fs.readFileSync(path.join(dir, '.auto-improve', 'state.json'), 'utf8'));
+  return { dir, git, run, state };
+}
+
+/** Source d'un faux « claude » (auteur) et d'un faux « codex » (relecteur) : deux scripts Node lancés à la place. */
+function fakeEngines({ author, codex }) {
+  return `const cp = require('node:child_process');
+const { spawn, spawnSync } = cp;
+cp.spawnSync = (cmd, args, opts) => (cmd === 'claude' || /^codex(?:\\.exe)?$/.test(require('node:path').basename(cmd)) ? { status: 0 } : spawnSync(cmd, args, opts));
+cp.spawn = (cmd, args, opts) => {
+  if (cmd === 'claude') return spawn(process.execPath, ['-e', ${JSON.stringify(author)}], opts);
+  if (/^codex(?:\\.exe)?$/.test(require('node:path').basename(cmd))) return spawn(process.execPath, ['-e', ${JSON.stringify(codex || 'process.exit(0)')}, ...args], opts);
+  return spawn(cmd, args, opts);
+};
+require('node:module').syncBuiltinESMExports();`;
+}
+
+test('quota épuisé : la tâche n’est pas un échec, elle reste la prochaine et le serveur est prévenu', (t) => {
+  const { git, run, state, dir } = runnerRepo(t, fakeEngines({
+    author: "process.stderr.write(\"You've hit your 5-hour limit · resets 10pm (Europe/Zurich)\\n\"); process.exit(1);",
+  }));
+  const res = run();
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stdout, /=== Résultat : quota épuisé ===/);
+  const marker = res.stdout.split('\n').find((l) => l.includes(QUOTA_MARKER));
+  assert.deepEqual(parseQuotaMarkerLine(marker)?.provider, 'claude');
+  assert.match(parseQuotaMarkerLine(marker).message, /5-hour limit/);
+  const s = state();
+  assert.equal(s.next, 0, 'la tâche n’avance pas');
+  assert.equal(s.history[0].quota, true);
+  assert.equal(git('status', '--porcelain'), '');
+  assert.ok(!fs.existsSync(path.join(dir, '.auto-improve', 'patches')), 'aucun correctif conservé pour un quota');
+  // Même après trois coupures par le quota, la tâche n’est pas abandonnée.
+  run();
+  run();
+  assert.equal(state().next, 0);
+});
+
+test('un message de limite dans le texte de l’IA ne passe pas pour un quota épuisé', (t) => {
+  const { run, state } = runnerRepo(t, fakeEngines({
+    author: "console.log(JSON.stringify({type:'assistant',message:{content:[{type:'text',text:'Ajout d un rate limit sur la route'}]}})); process.exit(1);",
+  }));
+  const res = run();
+  assert.doesNotMatch(res.stdout, /quota épuisé/);
+  assert.equal(state().history[0].quota, undefined);
+});
+
+const CODEX_LINE = (text) => `console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: ${JSON.stringify(text)} } }));`;
+const WRITE_AUTHOR = "require('node:fs').writeFileSync('exemple.txt', 'amélioré\\n'); console.log('fait');";
+
+test('contre-expertise Codex : le dernier verdict compte, le commit est créé', (t) => {
+  const { git, run } = runnerRepo(t, fakeEngines({
+    author: WRITE_AUTHOR,
+    // Un relecteur bavard annonce d'abord une piste, puis rend son verdict final.
+    codex: `${CODEX_LINE('Je vérifie. VERDICT: REJET possible si le test manque.')}${CODEX_LINE('VERDICT: OK\nRien à signaler.')}`,
+  }));
+  const res = run('--review', 'codex');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /Contre-expertise par Codex/);
+  assert.equal(git('rev-list', '--count', 'HEAD').trim(), '2');
+  assert.match(git('log', '-1', '--format=%B'), /Co-Authored-By: Claude/);
+});
+
+test('contre-expertise Codex : un rejet est renvoyé une fois à l’auteur', (t) => {
+  const { git, run } = runnerRepo(t, fakeEngines({
+    author: "const fs=require('node:fs'); const p=fs.readFileSync(0,'utf8'); fs.writeFileSync('exemple.txt', p.includes('Corrige la cause') ? 'corrigé\\n' : 'brouillon\\n');",
+    codex: "const fs=require('node:fs'); const ok = fs.readFileSync('exemple.txt','utf8').includes('corrigé'); console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text: ok ? 'VERDICT: OK' : 'VERDICT: REJET\\nCorrige la cause.'}}));",
+  }));
+  const res = run('--review', 'codex');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /Nouvelle tentative/);
+  assert.equal(fs.readFileSync(path.join(git('rev-parse', '--show-toplevel').trim(), 'exemple.txt'), 'utf8').trim(), 'corrigé');
+});
+
+test('contre-expertise : relecteur muet deux fois, commit validé par les vérifications ; refusé en zone sensible', (t) => {
+  const muet = { author: WRITE_AUTHOR, codex: 'process.exit(1);' };
+  const normal = runnerRepo(t, fakeEngines(muet));
+  const res = normal.run('--review', 'codex');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal((res.stdout.match(/nouvel essai/g) || []).length, 1);
+  assert.match(normal.git('log', '-1', '--format=%B'), /Contre-expertise indisponible/);
+
+  const sensible = runnerRepo(t, fakeEngines(muet), { sensitive: true });
+  const res2 = sensible.run('--review', 'codex');
+  assert.equal(res2.status, 1, res2.stdout + res2.stderr);
+  assert.match(res2.stdout, /Contre-expertise sans verdict/);
+  assert.equal(sensible.git('rev-list', '--count', 'HEAD').trim(), '1');
+});
+
+test('quota du relecteur : la tâche est arrêtée comme un quota épuisé, au nom du relecteur', (t) => {
+  const { run, git } = runnerRepo(t, fakeEngines({
+    author: WRITE_AUTHOR,
+    codex: "console.log(JSON.stringify({type:'turn.failed',error:{message:\"You've hit your usage limit. Try again later.\"}})); process.exit(1);",
+  }));
+  const res = run('--review', 'codex');
+  assert.match(res.stdout, /=== Résultat : quota épuisé ===/);
+  assert.equal(parseQuotaMarkerLine(res.stdout.split('\n').find((l) => l.includes(QUOTA_MARKER)))?.provider, 'codex');
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('parseQuotaMarkerLine : moteur inconnu ou JSON abîmé ignorés', () => {
+  assert.equal(parseQuotaMarkerLine('rien'), null);
+  assert.equal(parseQuotaMarkerLine(`${QUOTA_MARKER}{pas du json`), null);
+  assert.equal(parseQuotaMarkerLine(`${QUOTA_MARKER}${JSON.stringify({ provider: 'inconnu', message: 'x' })}`), null);
+  assert.deepEqual(parseQuotaMarkerLine(`${QUOTA_MARKER}${JSON.stringify({ provider: 'codex', message: 'limite' })}`), { provider: 'codex', message: 'limite' });
+});
+
+test('claudeTrustStatus : dossier approuvé, non approuvé, ou fichier illisible', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  assert.equal(claudeTrustStatus('C:\\Projets\\Site', home), null, 'pas de ~/.claude.json');
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ projects: {
+    [path.resolve('C:\\Projets\\Site').replaceAll('\\', '/').toLowerCase()]: { hasTrustDialogAccepted: true },
+    [path.resolve('C:\\Projets\\Autre').replaceAll('\\', '/')]: { hasTrustDialogAccepted: false },
+  } }));
+  assert.equal(claudeTrustStatus('C:\\Projets\\Site', home), true, 'casse et séparateurs sans effet');
+  assert.equal(claudeTrustStatus('C:\\Projets\\Autre', home), false);
+  assert.equal(claudeTrustStatus('C:\\Projets\\Jamais', home), false);
 });

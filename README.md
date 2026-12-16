@@ -46,7 +46,8 @@ Au premier lancement, l'assistant **Configuration** s'ouvre de lui-même (il res
 1. **Prérequis** : ce qui est prêt (✓), ce qui manque (✕) et la commande pour l'installer.
 2. **Projets** : « Ajouter un projet ». Choisis le dossier avec « Parcourir… » ; l'outil devine les technologies et les tests, tu choisis **la branche sur laquelle il travaille**, tu relis, tu enregistres. Il commite lui-même ses fichiers dans ton projet.
 3. **Clés et réglages** (facultatif) : clés d'API, jeton GitHub, port.
-4. **Comment ça marche** : chaque option expliquée, et les messages d'erreur courants avec leur solution.
+4. **Approuver chaque projet dans Claude Code** (si tu utilises Claude) : pour chaque projet ajouté, ouvre un terminal dans son dossier, lance `claude` une fois, accepte « faire confiance à ce dossier » (*Yes, I trust this folder*), puis quitte avec `/exit`. **Sans cette étape, Claude Code ignore les réglages du projet (`.claude/settings.json`) en mode automatique et des passes échouent.** L'assistant affiche un avertissement orange sur les projets concernés, et `npm run doctor` le signale aussi. Inutile avec Codex et Antigravity.
+5. **Comment ça marche** : chaque option expliquée, et les messages d'erreur courants avec leur solution.
 
 ### 4. Premier cycle
 
@@ -85,7 +86,8 @@ Un problème sur un projet n'arrête que ce projet. Le bouton ne force jamais ri
 
 - L'IA ne travaille que sur la **branche de travail** choisie, sur un projet sans modification en cours.
 - Un changement trop gros, qui touche un **fichier protégé** ou qui fait échouer **tes vérifications** est entièrement annulé. Il reste consultable dans « Correctifs refusés ».
-- Option **Contre-expertise** : une seconde IA relit le changement avant le commit.
+- Option **Contre-expertise** : une seconde IA relit le changement avant le commit. Si elle le refuse (ou si tes vérifications échouent), l'auteur reprend **une fois** son travail en connaissant la raison du refus.
+- Quota d'un moteur épuisé : la tâche est arrêtée **sans compter comme un échec**, et les étapes suivantes de ce moteur sont sautées au lieu d'échouer une à une.
 - Rien n'est poussé sur GitHub sans ton clic sur **Pousser** (ou **Déployer**).
 
 ## Tes données restent chez toi
@@ -112,6 +114,8 @@ Les clés ne sont jamais réaffichées dans l'interface (seulement leurs 4 derni
 **Mon projet est en Python, Go, Rust, PHP…** Ça marche : l'assistant reconnaît `package.json`, `composer.json`, `pyproject.toml`, `Cargo.toml` et `go.mod`. Pour le reste, indique tes commandes de test à l'étape « Comment vérifier un changement ».
 
 **macOS ou Linux ?** Oui : `npm start`. Sous macOS, le quota d'abonnement Claude peut ne pas s'afficher (identifiants dans le trousseau), les cycles fonctionnent quand même.
+
+**Mes passes échouent avec Claude (« code 1 », « Ignoring … permissions.allow entries »).** Deux causes fréquentes. 1) Le dossier du projet n'a jamais été approuvé : lance `claude` une fois dedans et accepte la confiance. 2) Le quota (« You've hit your 5-hour limit ») est épuisé : l'outil le détecte, marque la passe « quota épuisé » et reprend la tâche au prochain cycle.
 
 **Vérifier son poste en ligne de commande ?** `npm run doctor` affiche les mêmes contrôles que l'assistant.
 
@@ -151,7 +155,7 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
   Un quota visé qui est remis à zéro avant d'être vide termine aussi le cycle, de même qu'un tour qui ne consomme aucun token. Le pilote par quota ne change pas de moteur pendant ces cycles.
 - **Carte** : un clic sur le nom d’un projet ouvre en plein écran la carte de ses étapes et de leurs passes (réussite, échec, résumé, points à relever) d’après les 30 derniers cycles. Glisser, molette et pincement pour s’y déplacer.
 - **Anti-doublons** : le moteur reçoit la liste des constats déjà signalés, et le catalogue passe au sous-agent suivant après deux échecs d'affilée.
-- **Contre-expertise** (désactivée par défaut) : un autre moteur relit le diff avant le commit. Refus ou absence de verdict : rien n'est commité.
+- **Contre-expertise** (désactivée par défaut) : un autre moteur relit le diff avant le commit. Codex fonctionne très bien comme relecteur. Refus : l'auteur reprend une fois avec les remarques, puis rien n'est commité s'il est refusé de nouveau. Relecteur muet après deux essais : le changement est validé par tes vérifications seules, sauf en zone sensible (refusé).
 - **Correctifs refusés** : conservés dans `<projet>/.auto-improve/patches` (20 au plus), à relire, retenter ou supprimer depuis l'interface.
 - **Coupure** : l'historique est écrit au fil du cycle ; Windows ne se met pas en veille automatiquement pendant l'exécution.
 

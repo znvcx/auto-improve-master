@@ -133,6 +133,7 @@ function viewWelcome() {
     <ol class="su-steps">
       ${step(lvl === 'ok' || lvl === 'warn', 'Vérifier ton poste', lvl === 'bad' ? 'Il manque quelque chose : on t’explique quoi installer.' : 'Les outils nécessaires sont là.', 'prereq', lvl === 'bad' ? 'Voir ce qui manque' : 'Revoir')}
       ${step(n > 0, 'Ajouter un projet', n ? `${n} projet${n > 1 ? 's' : ''} configuré${n > 1 ? 's' : ''}.` : 'Choisis un dossier : l’outil devine le reste, tu n’as qu’à relire.', 'projects', n ? 'Gérer' : 'Ajouter')}
+      ${step(n > 0 && d.projects.every((p) => p.claudeTrusted !== false), 'Approuver chaque projet dans Claude Code', 'Pour chaque projet : ouvre un terminal dans son dossier, lance <code>claude</code> une fois et accepte la confiance du dossier (« Yes, I trust this folder »), puis quitte avec <code>/exit</code>. Sans cela, Claude Code ignore les réglages du projet et des passes échouent.', 'projects', 'Voir les projets')}
       ${step(false, 'Lancer un premier cycle', 'Ferme cette fenêtre, choisis l’IA, coche ton projet, garde 1 passe et active « Simulation » pour voir sans rien modifier. Puis relance sans simulation.', '', '')}
     </ol>
     ${tip('Une question en route ? La rubrique <a href="#" data-view="help">Comment ça marche</a> explique chaque option et les messages d’erreur courants.')}`;
@@ -164,6 +165,7 @@ function viewPrereq() {
     ${summary}
     <ul class="su-list">${cards}</ul>
     ${tip('Un seul moteur d’IA suffit. Les commandes s’exécutent dans un terminal : <em>PowerShell</em> sous Windows, <em>Terminal</em> sous macOS ou Linux.')}
+    ${tip('<strong>Claude Code : approuve chaque projet une fois.</strong> Après la connexion, ouvre un terminal <em>dans le dossier de chaque projet</em>, lance <code>claude</code>, accepte « faire confiance à ce dossier », puis quitte avec <code>/exit</code>. Les passes automatiques ignorent sinon les réglages du projet (<code>.claude/settings.json</code>). Étape inutile avec Codex ou Antigravity.')}
     ${tip('<strong>Tu viens d’installer un outil et il reste introuvable ?</strong> Ferme l’outil (la fenêtre du serveur, ou Ctrl+C dans le terminal) et relance-le : il ne voit les nouveaux programmes qu’au démarrage.')}
     <div class="su-actions"><button type="button" class="btn btn-primary" data-view="projects">Continuer : les projets</button></div>`;
 }
@@ -177,7 +179,10 @@ function runnerLine(p) {
   const wrong = p.currentBranch && p.currentBranch !== p.branch
     ? ` · <span class="flag-warn" title="Au lancement, l’outil bascule sur la branche de travail si tu n’as pas de modifications en cours">actuellement sur ${esc(p.currentBranch)}</span>`
     : '';
-  return `<span class="su-ok-text">Prêt</span>${wrong}`;
+  const untrusted = p.claudeTrusted === false
+    ? `<div class="flag-warn">Claude Code n’a pas encore approuvé ce dossier : ses réglages sont ignorés et des passes peuvent échouer. Dans un terminal, ouvre ce dossier, lance <code>claude</code> une fois et accepte la confiance (voir « Comment ça marche »).</div>`
+    : '';
+  return `<span class="su-ok-text">Prêt</span>${wrong}${untrusted}`;
 }
 
 function viewProjects() {
@@ -202,7 +207,8 @@ function viewProjects() {
       <p><strong>Aucun projet pour l’instant.</strong></p>
       <p class="muted">Un projet, c’est un dossier de code suivi par git (un « dépôt »), celui que tu ouvres d’habitude dans ton éditeur.</p>
       <button type="button" class="btn btn-primary" data-act="add">Ajouter mon premier projet</button></div>`}
-    ${tip('« Retirer » enlève seulement le projet de cette liste : ses fichiers ne sont pas touchés.')}`;
+    ${tip('« Retirer » enlève seulement le projet de cette liste : ses fichiers ne sont pas touchés.')}
+    ${tip('<strong>Avec Claude Code :</strong> après avoir ajouté un projet, ouvre un terminal dans son dossier, lance <code>claude</code> une fois et accepte la confiance du dossier. Un avertissement orange apparaît ici tant que ce n’est pas fait.')}`;
 }
 
 /* ---------- Formulaire de projet ---------- */
@@ -627,7 +633,7 @@ function viewHelp() {
     ${qa('Simulation', 'Affiche le sous-agent qui serait exécuté, sans lancer l’IA ni modifier quoi que ce soit. Idéal pour un premier essai.')}
     ${qa('Passes d’amélioration', 'Nombre de sous-agents du catalogue exécutés par projet. Commence par 1 pour voir le résultat.')}
     ${qa('Corriger les issues / Analyser les PR', 'Corrige les issues GitHub marquées <code>source:auto-improve</code> (dont tes « Idées »), et relit les pull requests ouvertes. Nécessite gh connecté.')}
-    ${qa('Contre-expertise', 'Une deuxième IA relit le changement avant le commit ; s’il est refusé, rien n’est commité. Plus sûr, mais consomme deux fois plus.')}
+    ${qa('Contre-expertise', 'Une deuxième IA relit le changement avant le commit (Codex fonctionne très bien comme relecteur). Si elle le refuse, l’auteur reprend une fois son travail avec ses remarques ; sinon rien n’est commité. Si le relecteur ne répond pas, le changement est validé par tes seules vérifications, sauf en zone sensible. Plus sûr, mais consomme deux fois plus.')}
     ${qa('Pilote par quota', 'Surveille les quotas de tes abonnements : remplace une IA épuisée, et propose d’utiliser un quota qui va être remis à zéro.')}
     ${qa('Durée du cycle', 'Un nombre de passes fixe, ou des tours successifs jusqu’à une heure donnée ou jusqu’à épuisement d’un quota.')}
     ${qa('Idée', 'Le bouton « Idée » sur un projet crée une issue GitHub que l’IA traitera au prochain cycle « Corriger les issues ».')}
@@ -636,6 +642,8 @@ function viewHelp() {
     ${qa('« La commande claude (ou codex, agy) est introuvable »', 'L’outil n’est pas installé, ou l’a été après le démarrage de l’outil : relance l’outil. Vérifie dans <a href="#" data-view="prereq">Prérequis</a>.')}
     ${qa('« Des modifications non commitées existent »', 'Le projet doit être propre avant un passage, pour que chaque changement de l’IA soit isolé. Utilise « Commiter » sur la ligne du projet, ou range tes modifications (git stash).')}
     ${qa('« Branche active X au lieu de Y »', 'Le projet est sur une autre branche que sa branche de travail, avec des modifications en cours : l’outil ne bascule pas tout seul dans ce cas. Commite ou range tes modifications, ou change la branche de travail dans <a href="#" data-view="projects">Projets › Modifier</a>.')}
+    ${qa('« Claude Code n’a pas encore approuvé ce dossier » / « Ignoring … permissions.allow entries »', 'Claude Code ne charge les réglages d’un projet (<code>.claude/settings.json</code>) que dans un dossier approuvé. Dans un terminal : <code>cd</code> vers le dossier du projet, lance <code>claude</code>, accepte « faire confiance à ce dossier », puis <code>/exit</code>. À faire une fois par projet.')}
+    ${qa('« Quota épuisé » / « You’ve hit your 5-hour limit »', 'Le moteur n’a plus de quota. L’outil arrête alors ses passes au lieu de les faire échouer une à une : elles sont marquées « quota épuisé », la tâche n’est pas comptée comme un échec et sera reprise au prochain cycle, une fois le quota revenu (ou avec un autre moteur via le Pilote par quota).')}
     ${qa('« run.mjs du projet trop ancien »', 'Le script de l’outil dans le projet date d’une version précédente. <a href="#" data-view="projects">Projets</a> › « Mettre à jour ».')}
     ${qa('« Verrouillé (run.lock) »', 'Un passage précédent a été interrompu brutalement. Vérifie qu’aucun cycle ne tourne, puis « Déverrouiller ».')}
     ${qa('« GitHub injoignable »', 'gh n’est pas installé ou pas connecté, ou le projet n’a pas de dépôt GitHub (remote origin). Les passes du catalogue fonctionnent quand même.')}

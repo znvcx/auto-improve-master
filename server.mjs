@@ -21,7 +21,7 @@ import {
   expiringQuotas, loadPilot, nextExpiring, PILOT_MODES, PROVIDER_LABELS, quotaView, savePilot, stoppedByQuota, suggestSwitch,
 } from './lib/pilot.mjs';
 import { getProjectStatus, loadProjects, removeRunLock } from './lib/projects.mjs';
-import { buildQueue, parseStepOutcome, redoStep, switchEngine } from './lib/queue.mjs';
+import { buildQueue, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
 import { handleSetupRoute } from './lib/setup-routes.mjs';
 import { shutdownServer, spawnDetachedServer } from './lib/server-control.mjs';
 import { cancelPcShutdown, schedulePcShutdown } from './lib/shutdown.mjs';
@@ -326,6 +326,10 @@ function runnerSupports(projectPath, marker) {
   }
 }
 
+// Moteurs dont le quota s'est épuisé pendant ce cycle (signalé par run.mjs) : leurs étapes suivantes sont sautées
+// au lieu d'échouer une à une en quelques secondes. Vidé au début de chaque cycle.
+const exhaustedEngines = new Map();
+
 async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
   const issueKey = `${step.round}:${step.projectId}`;
   if (state.stopRequested) {
@@ -351,6 +355,16 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     step.status = 'skipped';
     step.outcome = 'quota épuisé';
     step.detail = 'Plus de tokens sur aucun moteur';
+    broadcast('step_end', { index: state.queue.indexOf(step), step });
+    return;
+  }
+
+  const spentEngine = [step.provider, step.review].find((engine) => engine && exhaustedEngines.has(engine));
+  // En boucle (« jusqu'à… »), UntilRun suit lui-même les quotas, attend leur retour et refait l'étape : on ne la saute pas.
+  if (spentEngine && !run && step.kind !== 'deploy') {
+    step.status = 'skipped';
+    step.outcome = 'quota épuisé';
+    step.detail = `${PROVIDER_LABELS[spentEngine] || spentEngine} : ${exhaustedEngines.get(spentEngine) || 'quota épuisé'}`;
     broadcast('step_end', { index: state.queue.indexOf(step), step });
     return;
   }
@@ -432,6 +446,9 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           if (line.includes(USAGE_MARKER)) {
             const entries = parseUsageMarkerLine(line);
             if (entries) recordStepTokenUsage(step, entries);
+          } else if (line.includes(QUOTA_MARKER)) {
+            const spent = parseQuotaMarkerLine(line);
+            if (spent) exhaustedEngines.set(spent.provider, spent.message);
           } else {
             appendLog(step.id, `${line}\n`);
           }
@@ -447,6 +464,9 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
         if (lineBuf.includes(USAGE_MARKER)) {
           const entries = parseUsageMarkerLine(lineBuf);
           if (entries) recordStepTokenUsage(step, entries);
+        } else if (lineBuf.includes(QUOTA_MARKER)) {
+          const spent = parseQuotaMarkerLine(lineBuf);
+          if (spent) exhaustedEngines.set(spent.provider, spent.message);
         } else {
           appendLog(step.id, lineBuf);
         }
@@ -474,6 +494,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
 
 async function executeQueue(run) {
   beginRun();
+  exhaustedEngines.clear();
   const skipRemainingIssuesFor = new Set();
 
   try {
@@ -1381,7 +1402,8 @@ async function handleRequest(req, res) {
   }
 
   // Static files
-  const reqPath = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/+/, '');
+  const staticAliases = { '/': 'index.html', '/about': 'about.html', '/a-propos': 'about.html' };
+  const reqPath = staticAliases[url.pathname] || url.pathname.replace(/^\/+/, '');
   let filePath = path.resolve(PUBLIC_DIR, reqPath);
   const rel = path.relative(PUBLIC_DIR, filePath);
   if (rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {

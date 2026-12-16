@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runnerStatus } from '../lib/onboard.mjs';
 import { loadProjects } from '../lib/projects.mjs';
-import { checkPrerequisites } from '../lib/setup.mjs';
+import { checkPrerequisites, claudeTrustStatus } from '../lib/setup.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENV_FILE = path.join(ROOT, '.env');
@@ -51,6 +51,7 @@ for (const p of projects) {
   const notes = [];
   if (b !== p.branch) notes.push(`sur « ${b} » au lieu de « ${p.branch} » (basculé automatiquement au lancement si l'arbre est propre)`);
   if (runner === 'ancien') notes.push('runner à mettre à jour (Configuration › Projets)');
+  if (claudeTrustStatus(p.path) === false) notes.push(`dossier non approuvé par Claude Code : ouvre un terminal dedans, lance « claude » une fois et accepte la confiance (sinon .claude/settings.json est ignoré)`);
   console.log(notes.length ? `  ⚠ ${label} : ${notes.join(' ; ')}` : `  ✓ ${label}, branche ${p.branch}`);
 }
 

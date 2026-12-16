@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>À propos — Auto-Improve Master</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/about.css">
+  <script>
+    try { const t = localStorage.getItem('aim.theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#about-content">Aller au contenu principal</a>
+
+  <header class="topbar">
+    <h1><a href="/" class="about-brand">Auto-Improve <span>Master</span></a></h1>
+    <div class="top-actions">
+      <a href="/" class="btn btn-primary">Tableau de bord</a>
+      <button id="btn-theme" type="button" class="btn btn-quiet">Thème</button>
+    </div>
+  </header>
+
+  <div class="about-shell">
+    <nav class="about-toc" aria-label="Sommaire de la page">
+      <span class="about-toc-title">Sommaire</span>
+      <a href="#utilite">À quoi ça sert ?</a>
+      <a href="#fonctionnement">Comment ça marche</a>
+      <a href="#mode-emploi">Mode d’emploi</a>
+      <a href="#fonctionnalites">Fonctionnalités clés</a>
+      <a href="#securite">Garde-fous &amp; données</a>
+      <a href="#faq">Questions fréquentes</a>
+      <div class="about-toc-foot">
+        <a href="/" class="btn btn-sm">← Retour à l’outil</a>
+      </div>
+    </nav>
+
+    <main id="about-content" class="about-main">
+      <section class="about-hero" aria-labelledby="hero-title">
+        <span class="about-kicker">Guide complet &amp; documentation locale</span>
+        <h2 id="hero-title">Améliorez vos projets par petites touches, en toute sécurité</h2>
+        <p class="about-lead">
+          <strong>Auto-Improve Master</strong> est une interface web locale qui orchestre une IA
+          (Claude, ChatGPT ou Gemini) pour corriger un bug, renforcer la sécurité, ajouter des tests ou
+          mettre la documentation à jour — <strong>un seul changement vérifié à la fois</strong>.
+          Chaque amélioration réussie devient un commit local sur votre machine.
+          Rien n’est jamais envoyé sur GitHub sans votre clic.
+        </p>
+        <div class="about-hero-actions">
+          <a href="#mode-emploi" class="btn btn-primary">Démarrer pas à pas</a>
+          <a href="#fonctionnement" class="btn">Comprendre un cycle</a>
+          <a href="#faq" class="btn">Consulter la FAQ</a>
+        </div>
+      </section>
+
+      <section id="utilite" class="about-card" aria-labelledby="utilite-title">
+        <div class="about-card-head">
+          <h2 id="utilite-title">1. À quoi sert Auto-Improve Master ?</h2>
+          <span class="badge badge-accent">100 % local · sans dépendance</span>
+        </div>
+        <p>
+          Maintenir plusieurs dépôts à jour demande du temps : corriger les petits défauts, vérifier la sécurité,
+          écrire les tests manquants, traiter les issues ou relire des pull requests. Au lieu de lancer une IA en
+          roue libre sur tout un dépôt, Auto-Improve Master découpe le travail en <strong>passes ciblées</strong>
+          guidées par un catalogue de sous-agents et encadrées par vos propres tests.
+        </p>
+        <div class="about-grid-3">
+          <article class="about-tile">
+            <strong>Progrès continus et maîtrisés</strong>
+            <p>Chaque passe ne règle qu’un seul problème concret et vérifiable, avec le minimum de lignes modifiées.</p>
+          </article>
+          <article class="about-tile">
+            <strong>Zéro surprise sur GitHub</strong>
+            <p>Tout reste en local sur la branche de travail choisie. Vous relisez les commits avant de cliquer sur « Pousser ».</p>
+          </article>
+          <article class="about-tile">
+            <strong>Multi-projets &amp; multi-IA</strong>
+            <p>Pilotez plusieurs dépôts d’un seul écran et choisissez l’IA la plus adaptée — ou répartissez les tâches entre elles.</p>
+          </article>
+        </div>
+
+        <h3>Les trois moteurs d’IA compatibles</h3>
+        <div class="about-table-wrap">
+          <table class="about-table">
+            <thead>
+              <tr>
+                <th>IA</th>
+                <th>Outil en ligne de commande</th>
+                <th>Connexion (une seule fois)</th>
+                <th>Compte requis</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Claude</strong></td>
+                <td><code>npm install -g @anthropic-ai/claude-code</code></td>
+                <td>Lancer <code>claude</code>, suivre les instructions, quitter avec <code>/exit</code></td>
+                <td>Abonnement Claude (Pro/Max) ou clé d’API</td>
+              </tr>
+              <tr>
+                <td><strong>ChatGPT</strong></td>
+                <td><code>npm install -g @openai/codex</code></td>
+                <td><code>codex login</code></td>
+                <td>Abonnement ChatGPT ou clé d’API</td>
+              </tr>
+              <tr>
+                <td><strong>Gemini</strong></td>
+                <td>Google Antigravity (fournit la commande <code>agy</code>)</td>
+                <td>Lancer <code>agy</code> une fois</td>
+                <td>Compte Google</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="muted">
+          Une seule IA suffit pour démarrer. L’assistant de configuration vérifie automatiquement ce qui est installé sur votre poste.
+        </p>
+      </section>
+
+      <section id="fonctionnement" class="about-card" aria-labelledby="fonctionnement-title">
+        <div class="about-card-head">
+          <h2 id="fonctionnement-title">2. Comment fonctionne un cycle ?</h2>
+          <span class="badge badge-ok">Validation systématique</span>
+        </div>
+        <p>
+          Chaque projet dispose d’un catalogue de <strong>sous-agents</strong> spécialisés (sécurité, bugs,
+          performance, tests, interface, documentation…). Lors d’une passe, l’outil suit toujours ces quatre étapes :
+        </p>
+        <ol class="about-flow">
+          <li>
+            <strong>Contrôle du dépôt</strong>
+            <span>Vérifie que le projet est sur sa branche de travail et qu’aucune modification non commitée ne traîne.</span>
+          </li>
+          <li>
+            <strong>Intervention de l’IA</strong>
+            <span>L’IA choisie lit le contexte du projet et exécute la consigne précise du sous-agent suivant.</span>
+          </li>
+          <li>
+            <strong>Vérifications locales</strong>
+            <span>Taille du diff contrôlée, fichiers protégés intacts, lancement de vos tests/lint, et contre-expertise éventuelle.</span>
+          </li>
+          <li>
+            <strong>Commit ou annulation</strong>
+            <span>Si tout est vert : commit local isolé. Sinon : retour arrière complet et sauvegarde dans « Correctifs refusés ».</span>
+          </li>
+        </ol>
+        <div class="about-callout">
+          <strong>Et les problèmes trop vastes ?</strong> S’il détecte un chantier trop grand pour une passe, le sous-agent
+          peut ouvrir une <strong>issue GitHub</strong> (étiquetée <code>source:auto-improve</code>) au lieu de forcer une
+          modification risquée. Activez « Corriger les issues » pour qu’elle soit traitée aux cycles suivants.
+        </div>
+      </section>
+
+      <section id="mode-emploi" class="about-card" aria-labelledby="mode-emploi-title">
+        <div class="about-card-head">
+          <h2 id="mode-emploi-title">3. Mode d’emploi pas à pas</h2>
+        </div>
+
+        <h3>Étape A — Vérifier les prérequis</h3>
+        <ul>
+          <li><strong>Node.js 22 ou plus récent</strong> (version LTS) pour faire tourner le serveur local.</li>
+          <li><strong>Git</strong> avec votre nom et votre e-mail configurés (chaque amélioration produit un commit).</li>
+          <li><strong>Au moins une IA</strong> installée et connectée (Claude Code, Codex CLI ou Antigravity CLI).</li>
+          <li><strong>GitHub CLI (<code>gh</code>)</strong> <em>(conseillé)</em> pour gérer les issues, pull requests, idées et déploiements.</li>
+        </ul>
+        <div class="about-callout is-warn">
+          <strong>Avec Claude Code : approuvez chaque projet une fois.</strong> Ouvrez un terminal <em>dans le dossier de chaque projet</em>,
+          lancez <code>claude</code>, acceptez « faire confiance à ce dossier » (<em>Yes, I trust this folder</em>), puis quittez avec <code>/exit</code>.
+          Tant que ce n’est pas fait, les passes automatiques ignorent les réglages du projet (<code>.claude/settings.json</code>)
+          et peuvent échouer. L’assistant affiche un avertissement orange sur les projets concernés, et <code>npm run doctor</code> le signale aussi.
+          Inutile avec Codex et Antigravity.
+        </div>
+
+        <h3>Étape B — Configurer vos projets via l’assistant</h3>
+        <p>
+          Au premier lancement, l’assistant <strong>Configuration</strong> s’ouvre automatiquement (il reste accessible à tout
+          moment en haut à droite) :
+        </p>
+        <ol>
+          <li><strong>Prérequis</strong> : vérifiez d’un coup d’œil ce qui est prêt (✓) et copiez les commandes pour ce qui manque (✕).</li>
+          <li><strong>Projets</strong> : cliquez sur « Ajouter un projet », sélectionnez le dossier. L’outil détecte les technologies et les commandes de test ; choisissez la <strong>branche de travail</strong> et enregistrez.</li>
+          <li><strong>Clés et réglages</strong> <em>(facultatif)</em> : renseignez vos clés d’API, jeton GitHub ou un autre port si <code>4100</code> est occupé.</li>
+          <li><strong>Approbation Claude Code</strong> <em>(si vous utilisez Claude)</em> : pour chaque projet ajouté, lancez <code>claude</code> une fois dans son dossier et acceptez la confiance du dossier (voir l’encadré de l’étape A).</li>
+        </ol>
+
+        <h3>Étape C — Lancer votre premier cycle</h3>
+        <ol>
+          <li>Dans le panneau <strong>Avec quelle IA ?</strong>, sélectionnez le moteur (et éventuellement le modèle).</li>
+          <li>Dans <strong>Sur quels projets ?</strong>, cochez un projet et laissez <strong>1 passe d’amélioration</strong>.</li>
+          <li>Cochez <strong>Simulation</strong> pour prévisualiser quel sous-agent serait appelé sans rien modifier.</li>
+          <li>Décochez Simulation puis cliquez sur <strong>Lancer le cycle</strong>. Suivez la progression en direct dans <strong>Suivi</strong>.</li>
+          <li>Relisez le commit généré, puis cliquez sur <strong>Pousser</strong> sur la ligne du projet lorsque vous êtes prêt.</li>
+        </ol>
+
+        <h3>Étape D — Terminer avec « Fin de journée »</h3>
+        <p>
+          Le bouton <strong>Fin de journée</strong> (en haut à droite) remet tous vos dépôts au propre en une seule séquence.
+          Il affiche d’abord un aperçu projet par projet où vous pouvez décocher ce que vous ne souhaitez pas exécuter, puis agit dans cet ordre strict :
+        </p>
+        <ol>
+          <li>Récupérer les commits distants depuis GitHub (avance rapide uniquement, sans fusion forcée).</li>
+          <li>Mettre à jour le script <code>run.mjs</code> dans un commit séparé si une nouvelle version existe.</li>
+          <li>Commiter vos propres modifications locales avec votre message.</li>
+          <li>Exécuter les vérifications du projet (lint, tests) — en cas d’échec, le push et le déploiement sont bloqués.</li>
+          <li>Pousser sur votre branche de travail.</li>
+          <li>Déployer en production si la case est cochée (GitHub Workflow ou YunoHost).</li>
+        </ol>
+        <div class="about-callout is-ok">
+          <strong>Option nocturne :</strong> cochez « Éteindre le PC à la fin » dans le formulaire de lancement ou dans Fin de journée
+          si vous laissez tourner un cycle avant de partir. Un bouton « Annuler l’extinction » reste disponible à l’écran.
+        </div>
+      </section>
+
+      <section id="fonctionnalites" class="about-card" aria-labelledby="fonctionnalites-title">
+        <div class="about-card-head">
+          <h2 id="fonctionnalites-title">4. Fonctionnalités clés &amp; options</h2>
+        </div>
+
+        <div class="about-grid-2">
+          <article class="about-tile">
+            <strong>Sous-agents personnalisables</strong>
+            <p>
+              Consultez, réordonnez, ajoutez ou générez avec l’IA de nouveaux sous-agents depuis « Détails › Sous-agents ».
+              Chaque sous-agent peut être en mode <em>Correction</em> ou <em>Audit en lecture seule</em>.
+            </p>
+          </article>
+          <article class="about-tile">
+            <strong>Durée du cycle flexible</strong>
+            <p>
+              Choisissez un nombre de passes fixe, une exécution jusqu’à une date et heure précises, ou jusqu’à
+              épuisement d’un quota (fenêtre de 5 heures ou hebdomadaire).
+            </p>
+          </article>
+          <article class="about-tile">
+            <strong>Pilote par quota &amp; IA conseillée</strong>
+            <p>
+              L’outil estime l’IA disposant de la meilleure réserve. Le pilote (Désactivé / Suggère / Automatique)
+              bascule si un quota tombe à 0 % et profite des fenêtres proches de la remise à zéro.
+            </p>
+          </article>
+          <article class="about-tile">
+            <strong>Répartition multi-modèles</strong>
+            <p>
+              Sélectionnez deux modèles ou plus via « Répartir » : les étapes du cycle leur sont confiées à tour de rôle,
+              tout en gardant un seul modèle par étape.
+            </p>
+          </article>
+          <article class="about-tile">
+            <strong>Contre-expertise</strong>
+            <p>
+              Une seconde IA relit le diff avant le commit. Si elle refuse ou ne rend pas de verdict clair,
+              la modification est annulée. Plus sûr, mais consomme davantage de tokens.
+            </p>
+          </article>
+          <article class="about-tile">
+            <strong>Idées, Issues &amp; Pull Requests</strong>
+            <p>
+              Le bouton « Idée » sur un projet crée une issue GitHub traitée au cycle suivant. L’option « Analyser les PR »
+              relit aussi les pull requests ouvertes.
+            </p>
+          </article>
+          <article class="about-tile">
+            <strong>Carte du projet</strong>
+            <p>
+              Cliquez sur le nom d’un projet pour ouvrir en plein écran la carte de ses étapes et de ses 30 derniers cycles
+              (réussites, échecs, résumés, points à relever).
+            </p>
+          </article>
+          <article class="about-tile">
+            <strong>Correctifs refusés &amp; Historique</strong>
+            <p>
+              Les tentatives rejetées (tests en échec, fichier protégé, refus en relecture) sont conservées jusqu’à 20
+              exemplaires pour être relues, retentées ou supprimées.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section id="securite" class="about-card" aria-labelledby="securite-title">
+        <div class="about-card-head">
+          <h2 id="securite-title">5. Garde-fous &amp; confidentialité</h2>
+          <span class="badge badge-ok">Données locales</span>
+        </div>
+        <ul>
+          <li><strong>Serveur strictement local</strong> : l’interface n’écoute que sur <code>127.0.0.1</code> (aucune exposition réseau externe).</li>
+          <li><strong>Secrets protégés</strong> : vos clés dans <code>.env</code> et votre liste dans <code>projects.json</code> ne sont jamais commitées. Les clés ne sont jamais réaffichées en clair dans l’interface (seuls les 4 derniers caractères apparaissent).</li>
+          <li><strong>Fichiers protégés &amp; branche dédiée</strong> : l’IA ne travaille que sur la branche configurée et ne peut pas modifier les fichiers sensibles que vous avez protégés.</li>
+          <li><strong>Anti-doublons</strong> : les constats déjà signalés sont transmis à l’IA et le catalogue passe au sous-agent suivant après deux échecs consécutifs.</li>
+        </ul>
+
+        <h3>Ce que l’outil ajoute dans chacun de vos projets</h3>
+        <div class="about-table-wrap">
+          <table class="about-table">
+            <thead>
+              <tr>
+                <th>Chemin dans votre projet</th>
+                <th>Rôle</th>
+                <th>Commité ?</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>scripts/auto-improve/run.mjs</code></td>
+                <td>Script qui pilote l’IA, applique les garde-fous et exécute les tests</td>
+                <td>Oui (géré par l’assistant)</td>
+              </tr>
+              <tr>
+                <td><code>scripts/auto-improve/config.json</code></td>
+                <td>Réglages du projet : stack, règles, vérifications, fichiers protégés, branche</td>
+                <td>Oui</td>
+              </tr>
+              <tr>
+                <td><code>scripts/auto-improve/tasks.json</code></td>
+                <td>Catalogue des sous-agents du projet</td>
+                <td>Oui</td>
+              </tr>
+              <tr>
+                <td><code>.auto-improve/</code></td>
+                <td>État local, journaux des passes et correctifs refusés</td>
+                <td>Non (ajouté à <code>.gitignore</code>)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="faq" class="about-card" aria-labelledby="faq-title">
+        <div class="about-card-head">
+          <h2 id="faq-title">6. Questions fréquentes (FAQ)</h2>
+          <button id="faq-toggle-all" type="button" class="btn btn-sm">Tout déplier</button>
+        </div>
+
+        <div class="about-faq-list">
+          <details class="about-faq">
+            <summary>Combien coûte Auto-Improve Master ?</summary>
+            <div class="about-faq-body">
+              <p>L’outil est gratuit et open source (licence MIT). L’IA utilise soit votre abonnement existant (Claude, ChatGPT, Google — dont le quota est suivi dans l’interface), soit votre propre clé d’API facturée à l’usage.</p>
+            </div>
+          </details>
+
+          <details class="about-faq">
+            <summary>Quels langages et frameworks sont pris en charge ?</summary>
+            <div class="about-faq-body">
+              <p>Tous ! L’assistant détecte automatiquement <code>package.json</code> (Node.js/JS/TS), <code>composer.json</code> (PHP), <code>pyproject.toml</code> (Python), <code>Cargo.toml</code> (Rust) et <code>go.mod</code> (Go). Pour toute autre stack, indiquez simplement vos commandes de test à l’étape « Comment vérifier un changement ».</p>
+            </div>
+          </details>
+
+          <details class="about-faq">
+            <summary>Mon projet n’utilise pas la branche « main »</summary>
+            <div class="about-faq-body">
+              <p>Modifiez la branche de travail dans <strong>Configuration › Projets › Modifier</strong>. Vous pouvez aussi créer une branche dédiée (par exemple <code>git switch -c auto-improve</code>) pour isoler les améliorations avant de les fusionner.</p>
+            </div>
+          </details>
+
+          <details class="about-faq">
+            <summary>Quelle est la différence entre Simulation, Audit en lecture seule et Contre-expertise ?</summary>
+            <div class="about-faq-body">
+              <ul>
+                <li><strong>Simulation</strong> : affiche le sous-agent qui serait appelé sans lancer d’IA ni modifier de fichier.</li>
+                <li><strong>Audit en lecture seule</strong> : un mode de sous-agent qui inspecte le code sans le modifier (idéal pour remonter des constats ou créer des issues).</li>
+                <li><strong>Contre-expertise</strong> : une seconde IA (Codex fonctionne très bien comme relecteur) relit le diff produit par la première avant d’autoriser le commit. Si elle le refuse, l’auteur reprend son travail une fois avec ses remarques. Si le relecteur ne répond pas, le changement est validé par vos seules vérifications (tests, lint), sauf en zone sensible.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="about-faq">
+            <summary>Les passes échouent avec Claude : « Ignoring … permissions.allow entries » ou « code 1 »</summary>
+            <div class="about-faq-body">
+              <p>Claude Code ne charge les réglages d’un projet (<code>.claude/settings.json</code>) que si le dossier a été approuvé. Dans un terminal : <code>cd</code> vers le dossier du projet, lancez <code>claude</code>, acceptez « faire confiance à ce dossier », puis <code>/exit</code>. À faire une seule fois par projet.</p>
+            </div>
+          </details>
+
+          <details class="about-faq">
+            <summary>Que se passe-t-il quand le quota d’une IA est épuisé (« You’ve hit your 5-hour limit ») ?</summary>
+            <div class="about-faq-body">
+              <p>Le script le détecte et arrête la tâche sans la compter comme un échec. Le cycle saute alors les étapes suivantes de ce moteur (« quota épuisé ») au lieu de les faire échouer une à une. La tâche est reprise au prochain cycle, une fois le quota revenu. Le <strong>Pilote par quota</strong> peut aussi confier la suite à un autre moteur.</p>
+            </div>
+          </details>
+
+          <details class="about-faq">
+            <summary>Pourquoi une passe est-elle refusée, puis refaite ?</summary>
+            <div class="about-faq-body">
+              <p>Si vos vérifications échouent, si un fichier protégé est touché ou si la contre-expertise refuse le changement, tout est annulé et le correctif est conservé dans « Correctifs refusés ». L’IA reprend alors une seule fois son travail en connaissant la cause du refus. Un second refus laisse le dépôt intact.</p>
+            </div>
+          </details>
+
+          <details class="about-faq">
+            <summary>Comment annuler un commit créé par l’IA ?</summary>
+            <div class="about-faq-body">
+              <p>Chaque amélioration validée forme un commit séparé. Tant que vous n’avez pas poussé sur GitHub, vous pouvez utiliser <code>git revert &lt;commit&gt;</code> ou <code>git reset --hard origin/&lt;branche&gt;</code> dans votre dépôt.</p>
+            </div>
+          </details>
+
+          <details class="about-faq">
+            <summary>J’ai installé Claude, Codex ou gh, mais l’outil l’affiche encore absent</summary>
+            <div class="about-faq-body">
+              <p>L’outil lit les programmes disponibles au démarrage du serveur. Cliquez sur <strong>Redémarrer</strong> en haut à droite (ou relancez <code>npm start</code>), puis vérifiez dans <strong>Configuration › Prérequis</strong>.</p>
+            </div>
+          </details>
+
+          <details class="about-faq">
+            <summary>Le port 4100 est déjà utilisé ou je veux changer de port</summary>
+            <div class="about-faq-body">
+              <p>Ouvrez <strong>Configuration › Clés et réglages › Port</strong>, saisissez un autre numéro de port libre, enregistrez puis redémarrez le serveur.</p>
+            </div>
+          </details>
+
+          <details class="about-faq">
+            <summary>Quelles sont les commandes utiles en ligne de commande ?</summary>
+            <div class="about-faq-body">
+              <pre class="about-pre">npm start                              # Lance l’interface web locale
+npm run doctor                         # Vérifie le poste et tous les projets
+npm run add-project -- &lt;chemin&gt;        # Ajoute un projet sans passer par l’UI
+npm run sync-runners                   # Met à jour run.mjs dans tous les projets
+npm test                               # Exécute la suite de tests de l’outil</pre>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <footer class="about-footer">
+        <p>Auto-Improve Master · Licence MIT · Interface locale sur <code>127.0.0.1</code></p>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const btnTheme = document.getElementById('btn-theme');
+      btnTheme.addEventListener('click', () => {
+        const dark = root.dataset.theme
+          ? root.dataset.theme === 'dark'
+          : window.matchMedia('(prefers-color-scheme: dark)').matches;
+        root.dataset.theme = dark ? 'light' : 'dark';
+        try { localStorage.setItem('aim.theme', root.dataset.theme); } catch {}
+      });
+
+      const faqBtn = document.getElementById('faq-toggle-all');
+      const faqs = [...document.querySelectorAll('.about-faq')];
+      const syncFaqLabel = () => {
+        const allOpen = faqs.length > 0 && faqs.every((d) => d.open);
+        faqBtn.textContent = allOpen ? 'Tout replier' : 'Tout déplier';
+      };
+      faqBtn.addEventListener('click', () => {
+        const shouldOpen = !faqs.every((d) => d.open);
+        for (const d of faqs) d.open = shouldOpen;
+        syncFaqLabel();
+      });
+      for (const d of faqs) d.addEventListener('toggle', syncFaqLabel);
+
+      const tocLinks = [...document.querySelectorAll('.about-toc a[href^="#"]')];
+      const sections = tocLinks
+        .map((a) => document.querySelector(a.getAttribute('href')))
+        .filter(Boolean);
+      if ('IntersectionObserver' in window && sections.length) {
+        const setActive = (id) => {
+          for (const a of tocLinks) {
+            if (a.getAttribute('href') === `#${id}`) a.setAttribute('aria-current', 'true');
+            else a.removeAttribute('aria-current');
+          }
+        };
+        const observer = new IntersectionObserver((entries) => {
+          const visible = entries.find((e) => e.isIntersecting);
+          if (visible) setActive(visible.target.id);
+        }, { rootMargin: '-15% 0px -70% 0px', threshold: 0 });
+        for (const s of sections) observer.observe(s);
+      }
+    })();
+  </script>
+</body>
+</html>
