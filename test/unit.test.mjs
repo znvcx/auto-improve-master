@@ -534,15 +534,15 @@ test('fetchWithRetry retries transient failures and throws when retries are exha
     globalThis.fetch = async () => {
       calls += 1;
       if (calls === 1) return { ok: false, status: 503 };
-      return { ok: true, status: 200 };
+      return { ok: true, status: 200, arrayBuffer: async () => new TextEncoder().encode('archive').buffer };
     };
 
-    const resp = await fetchWithRetry('https://example.test/archive.tar.gz', {
+    const body = await fetchWithRetry('https://example.test/archive.tar.gz', {
       retries: 3,
       delayMs: 1,
       onRetry: (attempt) => retryAttempts.push(attempt),
     });
-    assert.equal(resp.ok, true);
+    assert.equal(body.toString(), 'archive');
     assert.equal(calls, 2);
     assert.deepEqual(retryAttempts, [1]);
 
