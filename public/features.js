@@ -147,14 +147,33 @@ patchBody.addEventListener('click', async (e) => {
       pre.hidden = true;
       return;
     }
-    const res = await fetch(`/api/patch?${new URLSearchParams({ projectId: patchProjectId, id })}`).catch(() => null);
-    const data = res?.ok ? await res.json() : null;
-    pre.textContent = data ? `${data.output ? `${data.output}\n\n` : ''}${data.diff}` : 'Correctif illisible.';
-    pre.hidden = false;
-  } else if (window.confirm('Supprimer définitivement ce correctif refusé ?')) {
-    await postJson('/api/patch-delete', { projectId: patchProjectId, id });
-    await refreshStatus();
-    renderPatches();
+    if (btn.getAttribute('aria-disabled') === 'true') return;
+    // aria-disabled (et non disabled) : le bouton garde le focus clavier pendant le chargement
+    btn.setAttribute('aria-disabled', 'true');
+    const prevText = btn.textContent;
+    btn.textContent = 'Chargement…';
+    try {
+      const res = await fetch(`/api/patch?${new URLSearchParams({ projectId: patchProjectId, id })}`).catch(() => null);
+      const data = res?.ok ? await res.json().catch(() => null) : null;
+      pre.textContent = data ? `${data.output ? `${data.output}\n\n` : ''}${data.diff}` : 'Correctif illisible.';
+      pre.hidden = false;
+    } finally {
+      btn.removeAttribute('aria-disabled');
+      btn.textContent = prevText;
+    }
+  } else if (btn.getAttribute('aria-disabled') !== 'true' && window.confirm('Supprimer définitivement ce correctif refusé ?')) {
+    btn.setAttribute('aria-disabled', 'true');
+    const prevText = btn.textContent;
+    btn.textContent = 'Suppression…';
+    try {
+      const res = await postJson('/api/patch-delete', { projectId: patchProjectId, id });
+      if (!res.ok) window.alert(res.data.error || 'Correctif non supprimé.');
+      await refreshStatus();
+      renderPatches();
+    } finally {
+      btn.removeAttribute('aria-disabled');
+      btn.textContent = prevText;
+    }
   }
 });
 
