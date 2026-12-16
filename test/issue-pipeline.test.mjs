@@ -206,3 +206,79 @@ test('pipeline : --no-pipeline corrige directement, sans commentaire', (t) => {
   assert.deepEqual(s.comments(), []);
   assert.ok(!fs.readFileSync(path.join(s.dir, '.auto-improve', 'fix-prompt.txt'), 'utf8').includes('DOSSIER D\'ANALYSE'));
 });
+
+test('pipeline : la contre-expertise reçoit le contexte de l\'issue, du dossier et du refus précédent', (t) => {
+  const s = setup(t);
+  const fake = path.join(s.dir, '.auto-improve', 'moteurs-review.cjs');
+  const codexScript = String.raw`
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const prompt = fs.readFileSync(0, 'utf8');
+    const tick = String.fromCharCode(96).repeat(3);
+    const fence = (v) => tick + 'json\n' + JSON.stringify(v) + '\n' + tick;
+    const say = (text) => console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }));
+    if (prompt.includes('QUESTIONNEUR')) {
+      say(fence(JSON.parse(process.env.FAKE_FRAMING)));
+    } else {
+      const countFile = path.join(process.cwd(), '.auto-improve', 'review-count.txt');
+      const n = (fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, 'utf8')) : 0) + 1;
+      fs.writeFileSync(countFile, String(n));
+      fs.writeFileSync(path.join(process.cwd(), '.auto-improve', 'review-' + n + '.txt'), prompt);
+      if (n === 1) say('VERDICT: REJET\nIl manque une vérification sur exemple.txt.');
+      else say('VERDICT: OK\nProblème précédent corrigé.');
+    }
+  `;
+  const agyScript = String.raw`
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const prompt = process.argv[process.argv.indexOf('-p') + 1] || '';
+    const tick = String.fromCharCode(96).repeat(3);
+    const fence = (v) => tick + 'json\n' + JSON.stringify(v) + '\n' + tick;
+    const emit = (text) => console.log(JSON.stringify({ event: 'step_update', step_update: { text_delta: text } }));
+    if (prompt.includes('ENQUÊTEUR')) {
+      fs.writeFileSync(path.join(process.cwd(), '.auto-improve', 'enquete-prompt.txt'), prompt);
+      emit(fence(JSON.parse(process.env.FAKE_INVESTIGATION)));
+      console.log(JSON.stringify({ event: 'result', result: {} }));
+    } else {
+      fs.writeFileSync('exemple.txt', 'corrigé\n');
+      fs.writeFileSync('.auto-improve/summary.md', 'fix(exemple): corrige le texte\nProblème : texte faux. Correction : fichier.\n');
+      emit('fait');
+      console.log(JSON.stringify({ event: 'result', result: {} }));
+    }
+  `;
+  fs.writeFileSync(fake, `const cp = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn, spawnSync } = cp;
+cp.spawnSync = (cmd, args, opts) => {
+  if (cmd === 'codex' || String(cmd).endsWith('codex.exe') || cmd === 'agy' || String(cmd).endsWith('agy.exe')) return { status: 0 };
+  if (cmd === 'gh') {
+    if (args[0] === 'issue' && args[1] === 'list') return { status: 0, stdout: args.includes('--label') && args.includes('open') ? process.env.FAKE_ISSUES : '[]', stderr: '' };
+    return { status: 0, stdout: '', stderr: '' };
+  }
+  return spawnSync(cmd, args, opts);
+};
+cp.spawn = (cmd, args, opts) => {
+  if (cmd === 'codex' || String(cmd).endsWith('codex.exe')) return spawn(process.execPath, ['-e', ${JSON.stringify(codexScript)}], opts);
+  if (cmd === 'agy' || String(cmd).endsWith('agy.exe')) return spawn(process.execPath, ['-e', ${JSON.stringify(agyScript)}, '--', ...args], opts);
+  return spawn(cmd, args, opts);
+};
+require('node:module').syncBuiltinESMExports();`);
+
+  const res = spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', '--issues', '--provider', 'agy', '--review', 'codex'], {
+    cwd: s.dir,
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: { ...process.env, FAKE_FRAMING: JSON.stringify(FRAMING), FAKE_INVESTIGATION: JSON.stringify(INVESTIGATION.fix), FAKE_ISSUES: JSON.stringify([s.issue()]) },
+  });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /Résultat : commit/);
+  const enquetePrompt = fs.readFileSync(path.join(s.dir, '.auto-improve', 'enquete-prompt.txt'), 'utf8');
+  assert.match(enquetePrompt, /N'exécute AUCUNE commande/);
+  const r1 = fs.readFileSync(path.join(s.dir, '.auto-improve', 'review-1.txt'), 'utf8');
+  assert.match(r1, /Le texte affiché est faux\./);
+  assert.match(r1, /DOSSIER D'ANALYSE/);
+  const r2 = fs.readFileSync(path.join(s.dir, '.auto-improve', 'review-2.txt'), 'utf8');
+  assert.match(r2, /NOUVELLE TENTATIVE/);
+  assert.match(r2, /Il manque une vérification sur exemple\.txt/);
+});

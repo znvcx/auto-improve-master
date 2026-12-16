@@ -141,7 +141,10 @@ function git(...gitArgs) {
 function loadState() {
   try {
     return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-  } catch {
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      say(`[avertissement] État illisible (${STATE_FILE}) : ${err instanceof Error ? err.message : String(err)}. Rotation et historique repartent de zéro.`);
+    }
     return { next: 0, history: [] };
   }
 }
@@ -501,7 +504,7 @@ ${patch.diff.slice(0, 14000)}`;
 }
 
 // Contre-expertise : un autre modèle relit le diff, en lecture seule, avant le commit.
-async function reviewDiff(task, logPath) {
+async function reviewDiff(task, logPath, previous = null) {
   const before = workingDiff();
   const author = { provider: PROVIDER, model: MODEL };
   // agy sans interface refuse toute commande et s'arrête alors sans réponse : pas de verdict.
@@ -513,9 +516,13 @@ async function reviewDiff(task, logPath) {
     : REVIEWER === 'codex'
       ? "\nTu peux lire les fichiers et lancer des commandes de lecture ou de vérification ponctuelles (rg, git diff, node --check, un script d'essai) : le bac à sable est en lecture seule, rien ne peut être écrit."
       : '';
+  const details = clip(task.focus, 3500);
+  const retryNote = previous?.reason
+    ? `\nCeci est une NOUVELLE TENTATIVE après un refus précédent : ${previous.reason}${previous.output ? `\nMotif du refus précédent :\n${clip(previous.output, 1200)}` : ''}\nVérifie d'abord si le problème signalé est corrigé. N'ajoute pas de nouvelles exigences mineures ou hors périmètre si ce problème est résolu.`
+    : '';
   const prompt = `Tu relis un changement proposé par un autre modèle sur ${CONFIG.name}, avant son commit. Ne modifie aucun fichier.${noShell}${tools}
-Objectif annoncé : ${task.title}
-Refuse seulement pour un problème réel et vérifié : bug, régression, faille, perte de données, ou changement sans rapport avec l'objectif.
+Objectif annoncé : ${task.title}${details ? `\nContexte et consignes de la tâche :\n${details}` : ''}${retryNote}
+Refuse seulement pour un problème réel et vérifié introduit par le diff : bug, régression, faille de sécurité, perte de données, ou changement contraire à l'objectif. Ne refuse pas pour du style, des espaces, un cas préexistant hors périmètre (sauf si l'objectif demande de le corriger), ni une hypothèse purement théorique sans impact concret.
 Ta RÉPONSE FINALE (ton dernier message) commence par une ligne exactement « VERDICT: OK » ou « VERDICT: REJET », puis au plus cinq lignes d'explication. N'écris aucun autre message de verdict avant elle.
 En cas de rejet, propose une correction concrète du problème vérifié.
 
@@ -764,10 +771,14 @@ async function askJson(prompt, logPath, engine) {
   const saved = { provider: PROVIDER, model: MODEL };
   PROVIDER = engine.provider;
   MODEL = engine.model;
+  // agy sans interface refuse toute commande en mode lecture seule (--mode plan) et s'arrête sans réponse.
+  const noShell = PROVIDER === 'agy'
+    ? "\n\nIMPORTANT : N'exécute AUCUNE commande (ni git, ni rg, ni tests, ni shell) : elle serait refusée en mode lecture seule et ton analyse perdue. Utilise uniquement tes outils de lecture et de recherche."
+    : '';
   try {
     for (let attempt = 1; attempt <= 2; attempt++) {
       let answer = '';
-      const code = await runClaude(prompt, logPath, { readOnly: true, onText: (t) => { answer += t; } });
+      const code = await runClaude(prompt + noShell, logPath, { readOnly: true, onText: (t) => { answer += t; } });
       if (code !== 0 && lastQuota) {
         quotaHit = { provider: PROVIDER, message: lastQuota };
         return { quota: true };
@@ -1272,7 +1283,7 @@ ${failOutput}`);
           } else {
             // Le résumé est lu avant la relecture, qui ne doit pas pouvoir l'influencer.
             const summary = readSummary();
-            const review = REVIEWER ? await reviewDiff(task, logPath) : { ok: true };
+            const review = REVIEWER ? await reviewDiff(task, logPath, previous) : { ok: true };
             if (review.quota) {
               interrupted = true;
               rollback(startHead);
