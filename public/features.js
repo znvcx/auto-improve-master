@@ -158,7 +158,139 @@ patchBody.addEventListener('click', async (e) => {
   }
 });
 
-for (const modal of [ideaModal, patchModal]) {
+/* ---------- Dossier d'une issue : fil du pipeline et réponses ---------- */
+
+const issueModal = $('issue-modal');
+const issueBody = $('issue-modal-body');
+let issueView = { projectId: null, number: null, thread: null };
+
+/* Texte du pipeline : échappé d'abord, puis seulement gras, italique et code. */
+function threadText(text) {
+  return esc(text)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:]|$)/g, '$1<em>$2</em>');
+}
+
+function renderThreadEntry(e) {
+  const who = e.kind === 'bot' ? 'Auto-Improve' : (e.author || 'Quelqu’un');
+  const when = e.createdAt ? new Date(e.createdAt).toLocaleString('fr-FR') : '';
+  return `<article class="card thread-entry thread-${esc(e.kind)}">
+    <div class="card-line"><strong>${esc(e.stage)}</strong><span class="muted">${esc(who)}${when ? ` · ${esc(when)}` : ''}</span></div>
+    <div class="thread-text">${threadText(e.body)}</div>
+  </article>`;
+}
+
+function renderReplyForm(thread) {
+  const off = isRunning ? 'disabled' : '';
+  const questions = thread.waiting && thread.questions.length
+    ? `<p><strong>Ta réponse est attendue.</strong> Laisse vide ce qui t’est égal : l’hypothèse indiquée sera retenue.</p>` + thread.questions.map((q, i) => `<label class="reply-q">
+        <span>${i + 1}. ${esc(q.question)}</span>
+        <textarea rows="2" maxlength="1500" data-reply-q="${i}" placeholder="Hypothèse retenue sans réponse : ${esc(q.hypothese)}" aria-label="Réponse à la question ${i + 1}"></textarea>
+        <button type="button" class="btn btn-sm" data-reply-take="${i}">Prendre l’hypothèse</button>
+      </label>`).join('')
+    : `<label class="reply-q"><span>${thread.waiting ? 'Ta réponse (la question n’a pas pu être découpée)' : 'Ajouter un commentaire (lu par le pipeline au prochain passage)'}</span>
+        <textarea rows="3" maxlength="5000" data-reply-free placeholder="Écris ici" aria-label="Commentaire"></textarea></label>`;
+  return `<form class="card reply-form" data-reply-form>
+    ${questions}
+    <p id="issue-reply-feedback" class="flag-bad" role="alert"></p>
+    <div class="card-line">
+      <span class="row-actions">
+        <button type="submit" class="btn btn-primary" data-reply-go="later">Envoyer</button>
+        <button type="submit" class="btn" data-reply-go="now" ${off} title="Envoie la réponse puis relance la correction de cette issue">Envoyer et corriger maintenant</button>
+      </span>
+    </div>
+  </form>`;
+}
+
+function renderIssueModal() {
+  const { thread } = issueView;
+  const project = projectsData.find((p) => p.id === issueView.projectId);
+  $('issue-modal-title').textContent = thread ? `#${thread.number} ${thread.title}` : `Issue #${issueView.number}`;
+  if (!thread) return;
+  const flags = thread.labels.filter((l) => ISSUE_STATES[l]).map((l) => ISSUE_STATES[l][0]);
+  $('issue-modal-subtitle').innerHTML = `${esc(project?.name || '')} · ${esc(thread.state === 'OPEN' ? 'ouverte' : 'fermée')}${flags.length ? ` · ${esc(flags.join(' · '))}` : ''} · <a href="${esc(safeUrl(thread.url))}" target="_blank" rel="noreferrer">GitHub</a>`;
+  issueBody.innerHTML = thread.entries.map(renderThreadEntry).join('') + (thread.state === 'OPEN' ? renderReplyForm(thread) : '');
+}
+
+async function loadIssueThread() {
+  const { projectId, number } = issueView;
+  const res = await fetch(`/api/issue?${new URLSearchParams({ projectId, number })}`).catch(() => null);
+  const data = res ? await res.json().catch(() => ({})) : {};
+  if (!res?.ok) {
+    issueBody.innerHTML = `<p class="flag-bad" role="alert">${esc(data.error || 'Issue illisible (gh est-il connecté ?).')}</p>`;
+    return false;
+  }
+  issueView.thread = data;
+  renderIssueModal();
+  return true;
+}
+
+async function openIssueModal(projectId, number) {
+  issueView = { projectId, number, thread: null };
+  $('issue-modal-title').textContent = `Issue #${number}`;
+  $('issue-modal-subtitle').textContent = '';
+  issueBody.innerHTML = '<p class="muted">Chargement…</p>';
+  issueModal.showModal();
+  if (await loadIssueThread() && issueView.thread.waiting) {
+    issueBody.querySelector('[data-reply-form]')?.scrollIntoView({ block: 'center' });
+  }
+}
+
+issueBody.addEventListener('click', (e) => {
+  const take = e.target.closest('[data-reply-take]');
+  if (!take) return;
+  const i = Number(take.dataset.replyTake);
+  const field = issueBody.querySelector(`[data-reply-q="${i}"]`);
+  if (field) field.value = issueView.thread.questions[i]?.hypothese || '';
+});
+
+/* La réponse est publiée en commentaire (avec le compte gh) : le pipeline la lit comme n'importe quelle réponse sur GitHub. */
+function composeReply() {
+  const free = issueBody.querySelector('[data-reply-free]');
+  if (free) return free.value.trim();
+  const { questions } = issueView.thread;
+  return questions
+    .map((q, i) => {
+      const answer = issueBody.querySelector(`[data-reply-q="${i}"]`)?.value.trim();
+      return answer ? `${i + 1}. ${q.question}\n   → ${answer}` : '';
+    })
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+issueBody.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const form = e.target.closest('[data-reply-form]');
+  if (!form) return;
+  const feedback = $('issue-reply-feedback');
+  const now = e.submitter?.dataset.replyGo === 'now';
+  const text = composeReply();
+  if (!text) {
+    feedback.textContent = 'Écris au moins une réponse.';
+    return;
+  }
+  feedback.textContent = '';
+  await withButtonLoading(e.submitter, 'Envoi…', async () => {
+    const res = await postJson('/api/issue-reply', { projectId: issueView.projectId, number: issueView.number, text });
+    if (!res.ok) {
+      feedback.textContent = res.data.error || 'Réponse non publiée.';
+      return;
+    }
+    if (now) {
+      issueModal.close();
+      await startSingleRun({
+        projects: [issueView.projectId], catalogIterations: 0, runIssues: false, runPrs: false,
+        dryRun: dryRunInput.checked, specificIssue: issueView.number,
+      }, null, null);
+    } else {
+      await loadIssueThread();
+    }
+    await refreshStatus();
+  });
+});
+
+for (const modal of [ideaModal, patchModal, issueModal]) {
   modal.querySelector('[data-close]').addEventListener('click', () => modal.close());
   modal.addEventListener('click', (e) => { if (e.target === modal) modal.close(); });
 }

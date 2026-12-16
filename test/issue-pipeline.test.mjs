@@ -1,0 +1,208 @@
+// Pipeline des issues de templates/run.mjs : cadrage, enquête, plan, questions, puis correction.
+// Le vrai run.mjs tourne dans un dépôt jetable, avec de faux « claude » et « gh » préchargés.
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+const TEMPLATE = path.join(import.meta.dirname, '..', 'templates', 'run.mjs');
+
+const FRAMING = {
+  resume: 'Le texte affiché est faux.',
+  cadrage_conteste: 'L\'issue suppose que le texte vient du fichier exemple, pas de la configuration.',
+  taille: 'petite',
+  risque: 'moyen',
+  questions: [{ question: 'D\'où vient réellement le texte ?', pourquoi: 'Corriger le fichier ou la configuration' }],
+  ecartees: ['Faut-il renommer le fichier ? — sans effet sur la décision'],
+};
+const PLAN = { approche: 'Corriger exemple.txt.', fichiers: ['exemple.txt'], tests: 'Test qui échoue avant la correction.', criteres: ['Le texte est corrigé'] };
+const INVESTIGATION = {
+  fix: {
+    reponses: [{ question: 'D\'où vient réellement le texte ?', statut: 'repondu', reponse: 'Du fichier exemple.txt:1', hypothese: '' }],
+    decision: 'corriger', justification: 'Le fichier est faux.', sous_issues: [], plan: PLAN,
+  },
+  wait: {
+    reponses: [{ question: 'Faut-il garder l\'ancien format ?', statut: 'decision_humaine', reponse: '', hypothese: 'Garder l\'ancien format' }],
+    decision: 'corriger', justification: 'Dépend du format voulu.', sous_issues: [], plan: PLAN,
+  },
+  nofix: {
+    reponses: [], decision: 'ne_pas_faire', justification: 'Le comportement décrit est voulu (exemple.txt:1).', sous_issues: [], plan: {},
+  },
+  split: {
+    reponses: [], decision: 'decouper', justification: 'Deux sujets distincts.',
+    sous_issues: [{ titre: 'Premier sujet', description: 'A' }, { titre: 'Second sujet', description: 'B' }], plan: {},
+  },
+};
+
+function setup(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-pipeline-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runnerDir = path.join(dir, 'scripts', 'auto-improve');
+  fs.mkdirSync(runnerDir, { recursive: true });
+  fs.copyFileSync(TEMPLATE, path.join(runnerDir, 'run.mjs'));
+  fs.writeFileSync(path.join(runnerDir, 'tasks.json'), JSON.stringify([{ id: 't1', area: 'bugs', title: 'Essai', focus: 'x' }]));
+  fs.writeFileSync(path.join(runnerDir, 'config.json'), JSON.stringify({ name: 'Essai', protected: [], protectedText: 'rien', allowedBash: [], checks: [] }));
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.auto-improve/\n');
+  fs.writeFileSync(path.join(dir, 'exemple.txt'), 'base\n');
+  const git = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' });
+  git('init', '-b', 'main');
+  git('config', 'user.email', 't@example.invalid');
+  git('config', 'user.name', 't');
+  git('add', '-A');
+  git('commit', '-m', 'base');
+
+  const fake = path.join(dir, '.auto-improve', 'moteurs.cjs');
+  fs.mkdirSync(path.dirname(fake));
+  const engine = String.raw`
+    const fs = require('node:fs');
+    const prompt = fs.readFileSync(0, 'utf8');
+    const framing = JSON.parse(process.env.FAKE_FRAMING);
+    const investigation = JSON.parse(process.env.FAKE_INVESTIGATION);
+    const tick = String.fromCharCode(96).repeat(3);
+    const fence = (v) => tick + 'json\n' + JSON.stringify(v) + '\n' + tick;
+    const say = (text) => console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } }));
+    if (prompt.includes('QUESTIONNEUR')) say('Je réfléchis.\n' + fence(framing));
+    else if (prompt.includes('ENQUÊTEUR')) say(fence(investigation));
+    else {
+      fs.writeFileSync('exemple.txt', 'corrigé\n');
+      fs.writeFileSync('.auto-improve/summary.md', 'fix(exemple): corrige le texte\nProblème : texte faux. Correction : fichier.\n');
+      fs.writeFileSync('.auto-improve/fix-prompt.txt', prompt);
+      console.log('fait');
+    }
+  `;
+  fs.writeFileSync(fake, `const cp = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn, spawnSync } = cp;
+const LOG = path.join(process.cwd(), '.auto-improve', 'gh.log');
+cp.spawnSync = (cmd, args, opts) => {
+  if (cmd === 'claude') return { status: 0 };
+  if (cmd === 'gh') {
+    const at = args.indexOf('--body-file');
+    fs.appendFileSync(LOG, JSON.stringify({ args, body: at >= 0 ? fs.readFileSync(args[at + 1], 'utf8') : '' }) + '\\n');
+    if (args[0] === 'issue' && args[1] === 'list') return { status: 0, stdout: args.includes('--label') && args.includes('open') ? process.env.FAKE_ISSUES : '[]', stderr: '' };
+    return { status: 0, stdout: 'https://example.invalid/issues/99\\n', stderr: '' };
+  }
+  return spawnSync(cmd, args, opts);
+};
+cp.spawn = (cmd, args, opts) => cmd === 'claude' ? spawn(process.execPath, ['-e', ${JSON.stringify(engine)}], opts) : spawn(cmd, args, opts);
+require('node:module').syncBuiltinESMExports();`);
+
+  const issue = (extra = {}) => ({ number: 7, title: 'Texte faux', body: 'Le texte affiché est faux.', labels: [], comments: [], ...extra });
+  const run = (scenario, issues, extraArgs = []) => spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', '--issues', ...extraArgs], {
+    cwd: dir,
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: { ...process.env, FAKE_FRAMING: JSON.stringify(FRAMING), FAKE_INVESTIGATION: JSON.stringify(INVESTIGATION[scenario] ?? {}), FAKE_ISSUES: JSON.stringify(issues) },
+  });
+  const ghCalls = () => {
+    try {
+      return fs.readFileSync(path.join(dir, '.auto-improve', 'gh.log'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    } catch {
+      return [];
+    }
+  };
+  const comments = () => ghCalls().filter((c) => c.args[0] === 'issue' && c.args[1] === 'comment').map((c) => c.body);
+  const history = () => JSON.parse(fs.readFileSync(path.join(dir, '.auto-improve', 'state.json'), 'utf8')).history;
+  return { dir, git, run, issue, ghCalls, comments, history };
+}
+
+test('pipeline : cadrage, enquête et plan visibles sur l\'issue, puis correction avec le dossier', (t) => {
+  const s = setup(t);
+  const res = s.run('fix', [s.issue()]);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /Résultat : commit/);
+  const posted = s.comments();
+  assert.equal(posted.length, 3, posted.join('\n---\n'));
+  assert.match(posted[0], /^### 🤖 Auto-Improve · Cadrage/);
+  assert.match(posted[0], /D'où vient réellement le texte \?/);
+  assert.match(posted[0], /Ce que la réponse changerait : Corriger le fichier ou la configuration/);
+  assert.match(posted[0], /Questions envisagées puis écartées/);
+  assert.match(posted[1], /^### 🤖 Auto-Improve · Enquête et plan/);
+  assert.match(posted[1], /Décision : corriger/);
+  assert.match(posted[2], /^### 🤖 Auto-Improve · Correction/);
+  assert.match(posted[2], /Commit local/);
+  // Le correcteur reçoit le cadrage, les réponses et le plan.
+  const prompt = fs.readFileSync(path.join(s.dir, '.auto-improve', 'fix-prompt.txt'), 'utf8');
+  assert.match(prompt, /DOSSIER D'ANALYSE/);
+  assert.match(prompt, /Du fichier exemple\.txt:1/);
+  assert.match(prompt, /Corriger exemple\.txt\./);
+  assert.match(prompt, /Le texte est corrigé/);
+  assert.match(s.git('log', '-1', '--format=%B'), /Fixes #7/);
+  assert.equal(s.git('status', '--porcelain'), '');
+  assert.equal(s.history().at(-1).pipeline.decision, 'corriger');
+});
+
+test('pipeline : une décision importante met l\'issue de côté, sans bloquer, puis la reprend après la réponse', (t) => {
+  const s = setup(t);
+  const first = s.run('wait', [s.issue()]);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.match(first.stdout, /Résultat : en attente/);
+  assert.equal(s.git('rev-list', '--count', 'HEAD').trim(), '1', 'aucun commit tant que la question est posée');
+  const question = s.comments().find((c) => c.startsWith('### 🤖 Auto-Improve · Question pour toi'));
+  assert.ok(question, s.comments().join('\n---\n'));
+  assert.match(question, /Faut-il garder l'ancien format \?/);
+  assert.match(question, /je pars de : Garder l'ancien format/);
+  assert.ok(s.ghCalls().some((c) => c.args.includes('--add-label') && c.args.includes('ai:needs-info')));
+  assert.equal(s.history().at(-1).waiting, true);
+
+  // Pas de réponse : l'issue n'est pas reprise.
+  const parked = s.issue({ labels: [{ name: 'ai:needs-info' }], comments: [{ author: { login: 'bot' }, body: question }] });
+  const idle = s.run('fix', [parked]);
+  assert.match(idle.stdout, /Aucune issue auto-improve à corriger/);
+
+  // Une réponse arrive : l'issue est reprise, la réponse fait foi, le label est retiré.
+  const answered = s.issue({
+    labels: [{ name: 'ai:needs-info' }],
+    comments: [{ author: { login: 'bot' }, body: question }, { author: { login: 'moi' }, body: 'Non, abandonne l\'ancien format.' }],
+  });
+  const second = s.run('fix', [answered]);
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  assert.match(second.stdout, /Résultat : commit/);
+  assert.match(fs.readFileSync(path.join(s.dir, '.auto-improve', 'fix-prompt.txt'), 'utf8'), /abandonne l'ancien format/);
+  assert.ok(s.ghCalls().some((c) => c.args.includes('--remove-label') && c.args.includes('ai:needs-info')));
+});
+
+test('pipeline : « interaction: none » ne pose jamais de question hors risque élevé', (t) => {
+  const s = setup(t);
+  const cfgFile = path.join(s.dir, 'scripts', 'auto-improve', 'config.json');
+  const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, issuePipeline: { interaction: 'none' } }));
+  s.git('add', '-A');
+  s.git('commit', '-m', 'config');
+  const res = s.run('wait', [s.issue()]);
+  assert.match(res.stdout, /Résultat : commit/, res.stdout + res.stderr);
+  assert.ok(!s.comments().some((c) => c.includes('Question pour toi')));
+});
+
+test('pipeline : une issue sans objet est laissée ouverte, étiquetée et expliquée', (t) => {
+  const s = setup(t);
+  const res = s.run('nofix', [s.issue()]);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /Résultat : sans suite/);
+  assert.equal(s.git('rev-list', '--count', 'HEAD').trim(), '1');
+  assert.ok(s.comments().some((c) => c.startsWith('### 🤖 Auto-Improve · Sans suite') && c.includes('voulu')));
+  assert.ok(s.ghCalls().some((c) => c.args.includes('--add-label') && c.args.includes('ai:no-fix')));
+  assert.ok(!s.ghCalls().some((c) => c.args[1] === 'close'));
+});
+
+test('pipeline : une issue trop vaste est découpée en sous-issues', (t) => {
+  const s = setup(t);
+  const res = s.run('split', [s.issue()]);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /Résultat : découpée/);
+  const created = s.ghCalls().filter((c) => c.args[0] === 'issue' && c.args[1] === 'create');
+  assert.deepEqual(created.map((c) => c.args[c.args.indexOf('--title') + 1]), ['Premier sujet', 'Second sujet']);
+  assert.ok(s.ghCalls().some((c) => c.args.includes('ai:split')));
+});
+
+test('pipeline : --no-pipeline corrige directement, sans commentaire', (t) => {
+  const s = setup(t);
+  const res = s.run('fix', [s.issue()], ['--no-pipeline']);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /Résultat : commit/);
+  assert.deepEqual(s.comments(), []);
+  assert.ok(!fs.readFileSync(path.join(s.dir, '.auto-improve', 'fix-prompt.txt'), 'utf8').includes('DOSSIER D\'ANALYSE'));
+});

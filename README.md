@@ -156,6 +156,23 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
 - **Carte** : un clic sur le nom d’un projet ouvre en plein écran la carte de ses étapes et de leurs passes (réussite, échec, résumé, points à relever) d’après les 30 derniers cycles. Glisser, molette et pincement pour s’y déplacer.
 - **Anti-doublons** : le moteur reçoit la liste des constats déjà signalés, et le catalogue passe au sous-agent suivant après deux échecs d'affilée.
 - **Contre-expertise** (désactivée par défaut) : un autre moteur relit le diff avant le commit. Codex fonctionne très bien comme relecteur. Refus : l'auteur reprend une fois avec les remarques, puis rien n'est commité s'il est refusé de nouveau. Relecteur muet après deux essais : le changement est validé par tes vérifications seules, sauf en zone sensible (refusé).
+- **Pipeline des issues** : une issue n'est plus jetée telle quelle au modèle qui corrige. Chaque étape publie un **commentaire lisible** sur l'issue, pour que tu voies le raisonnement :
+  1. **Cadrage** : un « questionneur » (en lecture seule, de préférence le moteur de la contre-expertise, pour ne pas partager les mêmes angles morts) cherche *les bonnes questions à se poser*, sans y répondre. Aucune liste prédéfinie : il remet en cause le cadrage de l'issue (symptôme, cause supposée, solution imposée) et ne garde que les questions dont la réponse changerait l'action. Il estime aussi la taille et le risque.
+  2. **Modèle** : la difficulté estimée choisit un palier (Claude : haiku, sonnet, opus ; Codex : effort bas, moyen, haut). Un modèle que tu as choisi à la main n'est jamais remplacé, il est seulement recommandé.
+  3. **Enquête et plan** : un « enquêteur » répond aux questions dans le code (*répondu*, *hypothèse*, ou *décision humaine*), puis décide : corriger, déjà corrigé, doublon, ne pas faire, ou découper. Pour corriger, il écrit un plan, un test qui échoue d'abord pour un bug reproductible, et des critères d'acceptation.
+  4. **Correction** avec ce dossier, puis les garde-fous habituels (vérifications, contre-expertise) et un commentaire de résultat.
+
+  L'outil vise l'automatisation : par défaut, l'IA répond ou pose une hypothèse écrite dans le commentaire. Seule une décision qui change fortement le résultat, impossible à déduire du code, est posée à l'humain, une seule fois. L'issue reçoit alors le label `ai:needs-info` et est **mise de côté sans bloquer le cycle** ; elle est reprise dès que tu réponds en commentaire. Une issue sans objet (`ai:no-fix`) ou découpée (`ai:split`, avec des sous-issues créées) reste ouverte : c'est toi qui la fermes. Une issue triviale et claire saute l'enquête.
+
+  **Tout se fait depuis l'interface** : dans la liste des issues d'un projet, **Dossier** ouvre le fil complet (description, cadrage, enquête, plan, questions, résultat, tes réponses). Une issue qui attend une décision porte la mention « Question en attente de ta réponse » et le bouton **Répondre** : une zone de réponse par question, avec « Prendre l'hypothèse » pour valider d'un clic ce que l'IA propose. **Envoyer** publie ta réponse en commentaire (avec ton compte `gh`) ; **Envoyer et corriger maintenant** relance aussitôt la correction. Aller sur GitHub reste possible, mais jamais nécessaire.
+
+  Réglages dans `scripts/auto-improve/config.json` (tous facultatifs) :
+
+  ```json
+  "issuePipeline": { "interaction": "critical", "modelRouting": "auto", "models": { "claude": { "simple": "haiku", "moyenne": "sonnet", "difficile": "opus" } } }
+  ```
+
+  `interaction` : `critical` (défaut) ou `none` (aucune question, sauf risque élevé). `modelRouting` : `auto` (défaut) ou `suggest` (recommandation seulement). `"issuePipeline": false` revient à l'ancien comportement, tout comme `--no-pipeline` en ligne de commande. L'analyse est gardée dans `.auto-improve/issues/<n>.json` ; le journal d'historique note la taille, le risque, le palier et la décision de chaque issue.
 - **Correctifs refusés** : conservés dans `<projet>/.auto-improve/patches` (20 au plus), à relire, retenter ou supprimer depuis l'interface.
 - **Coupure** : l'historique est écrit au fil du cycle ; Windows ne se met pas en veille automatiquement pendant l'exécution.
 

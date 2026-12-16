@@ -23,6 +23,7 @@ import {
 import { getProjectStatus, loadProjects, removeRunLock } from './lib/projects.mjs';
 import { buildQueue, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
 import { handleSetupRoute } from './lib/setup-routes.mjs';
+import { fetchIssueThread, postIssueReply } from './lib/issues.mjs';
 import { shutdownServer, spawnDetachedServer } from './lib/server-control.mjs';
 import { cancelPcShutdown, schedulePcShutdown } from './lib/shutdown.mjs';
 import { addSubagent, deleteSubagent, generateSubagentWithAI, moveSubagent, updateSubagent } from './lib/subagents.mjs';
@@ -917,6 +918,23 @@ async function handleRequest(req, res) {
     const project = getProjects().find((p) => p.id === body.projectId);
     if (!project || !await deletePatch(project.path, body.id)) return sendJson(res, 404, { error: 'Correctif introuvable.' });
     return sendJson(res, 200, { ok: true });
+  }
+
+  // Fil d'une issue (description, cadrage, enquête, plan, questions, réponses) et réponse de l'utilisateur.
+  if (req.method === 'GET' && url.pathname === '/api/issue') {
+    const project = getProjects().find((p) => p.id === url.searchParams.get('projectId'));
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    const result = await fetchIssueThread(project.path, url.searchParams.get('number'));
+    return result.error ? sendJson(res, 502, { error: result.error }) : sendJson(res, 200, result.thread);
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/issue-reply') {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const project = getProjects().find((p) => p.id === body.projectId);
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    const result = await postIssueReply(project.path, body.number, body.text);
+    return result.error ? sendJson(res, 400, { error: result.error }) : sendJson(res, 200, { ok: true, url: result.url });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/idea') {

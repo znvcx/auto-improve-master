@@ -651,6 +651,23 @@ function renderTried(issue, off) {
   return `<small class="tried ${t.outcome === 'commit' ? '' : 'flag-warn'}" title="${esc(text)}">${esc(text)}</small>${retry}`;
 }
 
+/* État laissé par le pipeline des issues (labels ai:*) : question en attente, sans suite, découpée. */
+const ISSUE_STATES = {
+  'ai:needs-info': ['Question en attente de ta réponse', 'flag-warn'],
+  'ai:no-fix': ['Analysée : sans suite', ''],
+  'ai:split': ['Découpée en sous-issues', ''],
+};
+
+function issueStateLabel(issue) {
+  const name = (issue.labels || []).map((l) => l.name).find((n) => ISSUE_STATES[n]);
+  return name ? ISSUE_STATES[name] : null;
+}
+
+function issueStateBadge(issue) {
+  const state = issueStateLabel(issue);
+  return state ? ` <small class="tried ${state[1]}">${esc(state[0])}</small>` : '';
+}
+
 function renderOpenItems(p) {
   if (p.openIssues.length + p.openPrs.length === 0) return '';
   const off = isRunning ? 'disabled' : '';
@@ -659,7 +676,8 @@ function renderOpenItems(p) {
     const action = isAutoIssue(i)
       ? `<button type="button" class="btn btn-sm btn-primary" data-act="fix" data-issue="${number}" ${off}>Corriger</button>`
       : '<span class="muted" title="Seules les issues avec le label source:auto-improve peuvent être corrigées automatiquement">Sans label auto</span>';
-    return `<li class="open-item"><b>#${number}</b><span><a href="${esc(safeUrl(i.url))}" target="_blank" rel="noreferrer" title="${esc(i.title)}">${esc(i.title)}</a>${renderTried(i, off)}</span>${action}</li>`;
+    const dossier = isAutoIssue(i) ? `<button type="button" class="btn btn-sm" data-act="issue" data-issue="${number}">${issueStateLabel(i) ? 'Répondre' : 'Dossier'}</button> ` : '';
+    return `<li class="open-item"><b>#${number}</b><span><a href="${esc(safeUrl(i.url))}" target="_blank" rel="noreferrer" title="${esc(i.title)}">${esc(i.title)}</a>${issueStateBadge(i)}${renderTried(i, off)}</span><span class="open-actions">${dossier}${action}</span></li>`;
   }).join('');
   const prs = p.openPrs.map((pr) => `<li class="open-item"><b>PR ${pr.number}</b><span><a href="${esc(safeUrl(pr.url))}" target="_blank" rel="noreferrer" title="${esc(pr.headRefName)} → ${esc(pr.baseRefName)}">${esc(pr.title)}</a></span><span class="muted">${pr.isDraft ? 'Brouillon' : 'Ouverte'}</span></li>`).join('');
   const fixAll = p.autoIssuesCount > 1
@@ -857,6 +875,7 @@ projectsEl.addEventListener('click', (e) => {
   else if (act === 'idea') openIdeaModal(p.id);
   else if (act === 'map') openMap(p.id);
   else if (act === 'patches') openPatchModal(p.id);
+  else if (act === 'issue') openIssueModal(p.id, Number(btn.dataset.issue));
   else if (act === 'retry') retryPatch(p.id, btn.dataset.patch, null, btn);
   else if (act === 'up') moveProject(p.id, -1);
   else if (act === 'down') moveProject(p.id, 1);

@@ -9,6 +9,7 @@
 //   node scripts/auto-improve/run.mjs --reset     repart du premier sous-agent
 //   node scripts/auto-improve/run.mjs --issues    corrige la plus ancienne issue auto-improve ouverte (commit local avec Fixes #N)
 //   node scripts/auto-improve/run.mjs --issue <n> corrige l'issue n, même si elle a déjà été tentée
+//   … --no-pipeline                                  corrige l'issue directement, sans cadrage ni plan (voir issuePipeline dans config.json)
 //   node scripts/auto-improve/run.mjs --import-constats  publie constats.md en issues GitHub
 //   node scripts/auto-improve/run.mjs --retry <id> retente un correctif refusé (.auto-improve/patches)
 //   … --review <moteur> [--review-model <m>]       contre-expertise du diff avant le commit
@@ -662,23 +663,30 @@ function triedIssues(history) {
   const cuts = new Map();
   const tried = new Set();
   for (const h of history) {
-    if (h.quota) continue; // coupée par le quota : l'issue n'a pas été jugée et ne compte pas parmi les coupures
+    if (h.quota || h.waiting) continue; // coupée par le quota, ou en attente d'une réponse : l'issue n'a pas été jugée
     if (h.interrupted) cuts.set(h.id, (cuts.get(h.id) ?? 0) + 1);
     if (!h.interrupted || cuts.get(h.id) >= 3) tried.add(h.id);
   }
   return tried;
 }
 
+// Une issue que le pipeline a mise de côté n'est pas reprise : analysée sans suite, découpée, ou en attente d'une réponse.
+function parkedIssue(issue) {
+  const names = (issue.labels ?? []).map((l) => l.name);
+  if (names.includes('ai:no-fix') || names.includes('ai:split')) return true;
+  return names.includes('ai:needs-info') && splitComments(issue.comments).answers.length === 0;
+}
+
 async function pickIssue(number, state) {
   const issues = JSON.parse(
-    ghOrThrow(['issue', 'list', '--state', 'open', '--label', ISSUE_SOURCE, '--limit', '200', '--json', 'number,title,body']),
+    ghOrThrow(['issue', 'list', '--state', 'open', '--label', ISSUE_SOURCE, '--limit', '200', '--json', 'number,title,body,labels,comments']),
   );
   let issue;
   if (number) {
     issue = issues.find((i) => i.number === Number(number));
   } else {
     const tried = triedIssues(state.history);
-    issue = issues.sort((a, b) => a.number - b.number).find((i) => !tried.has(`issue-${i.number}`));
+    issue = issues.sort((a, b) => a.number - b.number).find((i) => !tried.has(`issue-${i.number}`) && !parkedIssue(i));
   }
   if (!issue) return null;
   return {
@@ -689,7 +697,429 @@ async function pickIssue(number, state) {
     focus: `Issue GitHub #${issue.number} : corrige le problème qu'elle décrit. Si le problème n'existe pas ou ne peut pas être corrigé sans risque, ne modifie rien et explique-le.\n\n${issue.body || ''}`,
     scope: 'fix',
     sensitive: true,
+    ctx: { body: issue.body || '', comments: issue.comments ?? [] },
   };
+}
+
+// ─── Pipeline d'une issue : cadrage, enquête et plan, puis correction ────────────────────────────
+// Plutôt que de jeter l'issue telle quelle au modèle qui corrige :
+//   1. un QUESTIONNEUR cherche les bonnes questions à se poser (aucune liste prédéfinie, il ne répond pas) ;
+//   2. un ENQUÊTEUR y répond dans le code, tranche (corriger, déjà corrigé, doublon, ne pas faire, découper) et écrit un plan ;
+//   3. seule une décision importante, impossible à déduire du code, est posée à l'humain : l'issue est alors mise de côté
+//      (label ai:needs-info) sans bloquer le cycle, et reprise quand quelqu'un répond en commentaire ;
+//   4. le modèle corrige avec ce dossier en main.
+// Chaque étape publie un commentaire lisible sur l'issue : le raisonnement est visible. Réglages : « issuePipeline » (config.json).
+const PIPELINE_CFG = CONFIG.issuePipeline && typeof CONFIG.issuePipeline === 'object' ? CONFIG.issuePipeline : {};
+const PIPELINE = !flag('no-pipeline') && CONFIG.issuePipeline !== false;
+// « critical » : une question n'est posée que si la réponse change fortement le résultat. « none » : jamais, sauf risque élevé.
+const INTERACTION = PIPELINE_CFG.interaction === 'none' ? 'none' : 'critical';
+// « auto » : le modèle suit la difficulté estimée (sauf si tu as choisi un modèle précis). « suggest » : recommandation seulement.
+const ROUTING = PIPELINE_CFG.modelRouting === 'suggest' ? 'suggest' : 'auto';
+const BOT_HEADER = '### 🤖 Auto-Improve';
+const QUESTION_HEADER = `${BOT_HEADER} · Question pour toi`;
+const AI_LABELS = {
+  'ai:needs-info': ['FBCA04', 'Une décision de l\'humain est attendue avant la correction'],
+  'ai:no-fix': ['CFD3D7', 'Analysée : rien à corriger (déjà corrigé, doublon ou à ne pas faire)'],
+  'ai:split': ['C5DEF5', 'Découpée en plusieurs issues plus petites'],
+};
+const TIER_MODELS = {
+  claude: { simple: 'haiku', moyenne: 'sonnet', difficile: 'opus' },
+  codex: { simple: 'low', moyenne: 'medium', difficile: 'high' }, // effort de raisonnement
+};
+
+const clip = (v, max = 600) => String(v ?? '').replace(/\r/g, '').trim().slice(0, max);
+const strList = (v, max, each = 400) => (Array.isArray(v) ? v : []).slice(0, max).map((x) => clip(typeof x === 'string' ? x : JSON.stringify(x), each)).filter(Boolean);
+const oneOf = (v, allowed, fallback) => (allowed.includes(String(v).toLowerCase()) ? String(v).toLowerCase() : fallback);
+
+// Commentaires de l'issue : ceux du pipeline commencent par BOT_HEADER, tous les autres viennent d'une personne.
+// Les réponses sont les commentaires humains postés après la dernière « Question pour toi ».
+function splitComments(comments = []) {
+  const isBot = (c) => String(c?.body ?? '').startsWith(BOT_HEADER);
+  let asked = -1;
+  comments.forEach((c, i) => {
+    if (String(c?.body ?? '').startsWith(QUESTION_HEADER)) asked = i;
+  });
+  return { humans: comments.filter((c) => !isBot(c)), answers: asked >= 0 ? comments.slice(asked + 1).filter((c) => !isBot(c)) : [], asked: asked >= 0 };
+}
+
+const discussion = (comments) => comments.slice(-6).map((c) => `- ${c.author?.login ?? 'quelqu\'un'} : ${clip(c.body, 1500)}`).join('\n');
+
+// Dernier bloc JSON de la réponse : bloc ```json, sinon premier « { » jusqu'au dernier « } ».
+function extractJson(text) {
+  const candidates = [...String(text).matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map((m) => m[1]).reverse();
+  const first = text.indexOf('{');
+  const last = text.lastIndexOf('}');
+  if (first >= 0 && last > first) candidates.push(text.slice(first, last + 1));
+  for (const raw of candidates) {
+    try {
+      const value = JSON.parse(raw.trim());
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+    } catch { /* bloc suivant */ }
+  }
+  return null;
+}
+
+// Interroge un moteur en lecture seule et attend un JSON. Deux essais ; rien ne doit être modifié dans le dépôt.
+async function askJson(prompt, logPath, engine) {
+  const saved = { provider: PROVIDER, model: MODEL };
+  PROVIDER = engine.provider;
+  MODEL = engine.model;
+  try {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      let answer = '';
+      const code = await runClaude(prompt, logPath, { readOnly: true, onText: (t) => { answer += t; } });
+      if (code !== 0 && lastQuota) {
+        quotaHit = { provider: PROVIDER, message: lastQuota };
+        return { quota: true };
+      }
+      if (changedFiles().some((f) => !f.startsWith('.auto-improve/'))) {
+        say('[avertissement] Le moteur a modifié des fichiers pendant l\'analyse : annulé.');
+        rollback(git('rev-parse', 'HEAD').trim());
+        continue;
+      }
+      const data = code === 0 ? extractJson(answer) : null;
+      if (data) return { data };
+    }
+    return { data: null };
+  } finally {
+    PROVIDER = saved.provider;
+    MODEL = saved.model;
+  }
+}
+
+function ghQuiet(ghArgs) {
+  try {
+    return gh(ghArgs).status === 0;
+  } catch {
+    return false;
+  }
+}
+
+function postComment(n, body) {
+  try {
+    fs.mkdirSync(DIR, { recursive: true });
+    const file = path.join(DIR, 'issue-comment.md');
+    fs.writeFileSync(file, `${body.slice(0, 60000)}\n`);
+    const r = gh(['issue', 'comment', String(n), '--body-file', file]);
+    fs.rmSync(file, { force: true });
+    if (r.status === 0) say(`Commentaire publié sur #${n}.`);
+    else say(`[avertissement] Commentaire non publié sur #${n} : ${(r.stderr || r.stdout || '').trim()}`);
+  } catch (err) {
+    say(`[avertissement] Commentaire non publié sur #${n} : ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function setAiLabel(n, name, on) {
+  if (on) {
+    const [color, description] = AI_LABELS[name];
+    ghQuiet(['label', 'create', name, '--color', color, '--description', description, '--force']);
+  }
+  ghQuiet(['issue', 'edit', String(n), on ? '--add-label' : '--remove-label', name]);
+}
+
+// Analyse conservée en local : une reprise (réponse reçue, correctif à retenter) ne refait pas le cadrage.
+const issueCacheFile = (n) => path.join(DIR, 'issues', `${Number(n)}.json`);
+
+function loadIssueCache(n) {
+  try {
+    return JSON.parse(fs.readFileSync(issueCacheFile(n), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function saveIssueCache(n, cache) {
+  fs.mkdirSync(path.dirname(issueCacheFile(n)), { recursive: true });
+  fs.writeFileSync(issueCacheFile(n), `${JSON.stringify(cache, null, 2)}\n`);
+}
+
+function framingPrompt(task, humans) {
+  const talk = humans.length ? `\nDiscussion sur l'issue :\n${discussion(humans)}\n` : '';
+  return `Tu es le QUESTIONNEUR du projet ${CONFIG.name} (${CONFIG.stack}). Lis ${CONFIG.contextFile} en premier. Tu ne corriges rien, tu ne modifies aucun fichier et tu ne réponds à aucune question : un autre agent le fera ensuite.
+
+Issue GitHub ${task.title}
+
+${clip(task.ctx.body, 6000) || '(corps vide)'}
+${talk}
+Ta mission : trouver les BONNES QUESTIONS à se poser avant de toucher au code. Ne cherche pas directement ce qu'il faut savoir pour appliquer l'issue : prends du recul et demande-toi d'abord quelles questions valent la peine d'être posées. Poser la bonne question compte plus que de répondre vite.
+- L'issue propose un cadrage (un symptôme, une cause supposée, une solution). Ce n'est pas forcément le bon : cherche ce qu'elle tient pour acquis sans l'avoir établi.
+- Imagine largement, puis ne garde que les questions dont la réponse changerait ce qu'on fait : corriger autrement, ne rien corriger, découper, ou demander à l'humain. Écarte celles dont toutes les réponses mèneraient à la même action.
+- Chaque question est précise à CETTE issue et à CE code (appuie-toi sur le code, fichier:ligne). Aucune grille ni liste type : invente celles que cette issue appelle.
+- Une issue triviale et claire peut n'appeler aucune question. Au plus 6 questions.
+- Lis le code autant qu'il faut pour que tes questions soient précises, sans y répondre.
+- Ne modifie rien et n'écris aucun fichier.
+
+Réponse finale : un seul bloc \`\`\`json, sans rien après, de cette forme :
+{
+  "resume": "le problème tel que tu le comprends, en une ou deux phrases",
+  "cadrage_conteste": "ce que l'issue tient pour acquis et que tu remets en cause (chaîne vide si rien)",
+  "taille": "triviale | petite | moyenne | grande",
+  "risque": "faible | moyen | eleve",
+  "questions": [ { "question": "…", "pourquoi": "ce que la réponse changerait à l'action" } ],
+  "ecartees": [ "question envisagée puis écartée — pourquoi" ]
+}`;
+}
+
+function normalizeFraming(d) {
+  return {
+    resume: clip(d.resume, 600),
+    cadrage: clip(d.cadrage_conteste, 700),
+    taille: oneOf(d.taille, ['triviale', 'petite', 'moyenne', 'grande'], 'moyenne'),
+    risque: oneOf(d.risque, ['faible', 'moyen', 'eleve'], 'moyen'),
+    questions: (Array.isArray(d.questions) ? d.questions : []).slice(0, 6)
+      .map((q) => ({ question: clip(q?.question ?? q, 400), pourquoi: clip(q?.pourquoi, 400) }))
+      .filter((q) => q.question),
+    ecartees: strList(d.ecartees, 4, 300),
+  };
+}
+
+function investigationPrompt(task, framing, answers) {
+  const human = answers.length ? `\nRéponses de l'humain (elles font foi) :\n${discussion(answers)}\n` : '';
+  const ask = INTERACTION === 'none' && framing.risque !== 'eleve'
+    ? '\nL\'humain ne sera pas sollicité sur cette issue : n\'utilise jamais le statut "decision_humaine" ; écris l\'hypothèse de travail la plus sûre.\n'
+    : '';
+  return `Tu es l'ENQUÊTEUR du projet ${CONFIG.name} (${CONFIG.stack}). Lis ${CONFIG.contextFile} en premier. Tu ne corriges rien et tu ne modifies aucun fichier : tu prépares le travail de celui qui corrigera.
+
+Issue GitHub ${task.title}
+
+${clip(task.ctx.body, 6000) || '(corps vide)'}
+
+Cadrage préparé par le questionneur :
+- Problème compris : ${framing.resume}
+- Cadrage contesté : ${framing.cadrage || 'rien de notable'}
+- Taille ${framing.taille}, risque ${framing.risque}
+- Questions :
+${framing.questions.map((q, i) => `  ${i + 1}. ${q.question} (changerait : ${q.pourquoi || 'non précisé'})`).join('\n') || '  (aucune)'}
+${human}${ask}
+Ta mission :
+1. Réponds à chaque question en lisant le code (fichier:ligne). Pour chacune, choisis un statut :
+   - "repondu" : le code ou les réponses de l'humain tranchent.
+   - "hypothese" : le code ne tranche pas, mais on peut avancer. Écris l'hypothèse de travail la plus sûre.
+   - "decision_humaine" : la réponse change fortement le résultat, ne se déduit pas du code, ET se tromper serait coûteux ou difficile à défaire. Les corrections sont commitées en local, vérifiées par les tests et relues : se tromper coûte donc peu. Utilise ce statut très rarement, jamais par prudence ; écris malgré tout l'hypothèse la plus sûre.
+2. Décide : "corriger" ; "deja_corrige" (le code actuel ne présente plus le problème) ; "doublon" (cite le numéro) ; "ne_pas_faire" (ce n'est pas un problème, ou la correction demandée serait nuisible) ; "decouper" (trop vaste pour un seul changement : donne 2 à 4 sous-issues autonomes). Toute décision autre que « corriger » exige une justification vérifiée dans le code.
+3. Si tu décides de corriger, écris le plan : approche, fichiers touchés, et pour un bug reproductible un test qui échoue avant la correction, puis des critères d'acceptation vérifiables.
+
+Ne modifie rien. Réponse finale : un seul bloc \`\`\`json, sans rien après, de cette forme :
+{
+  "reponses": [ { "question": "…", "statut": "repondu | hypothese | decision_humaine", "reponse": "…", "hypothese": "…" } ],
+  "decision": "corriger | deja_corrige | doublon | ne_pas_faire | decouper",
+  "justification": "pourquoi cette décision, avec les preuves (fichier:ligne)",
+  "sous_issues": [ { "titre": "…", "description": "…" } ],
+  "plan": { "approche": "…", "fichiers": [ "chemin" ], "tests": "…", "criteres": [ "…" ] }
+}`;
+}
+
+function normalizeInvestigation(d) {
+  const plan = d.plan && typeof d.plan === 'object' ? d.plan : {};
+  const subs = (Array.isArray(d.sous_issues) ? d.sous_issues : []).slice(0, 4)
+    .map((s) => ({ title: clip(s?.titre ?? s?.title, 120), body: clip(s?.description ?? s?.body, 1500) }))
+    .filter((s) => s.title);
+  let decision = oneOf(d.decision, ['corriger', 'deja_corrige', 'doublon', 'ne_pas_faire', 'decouper'], 'corriger');
+  const justification = clip(d.justification, 900);
+  // Pas de mise de côté sans raison ni sans sous-issues : en cas de doute, on corrige.
+  if (decision !== 'corriger' && !justification) decision = 'corriger';
+  if (decision === 'decouper' && subs.length < 2) decision = 'corriger';
+  return {
+    reponses: (Array.isArray(d.reponses) ? d.reponses : []).slice(0, 8).map((r) => ({
+      question: clip(r?.question, 400),
+      statut: oneOf(r?.statut, ['repondu', 'hypothese', 'decision_humaine'], 'hypothese'),
+      reponse: clip(r?.reponse, 800),
+      hypothese: clip(r?.hypothese, 500),
+    })).filter((r) => r.question),
+    decision,
+    justification,
+    sousIssues: subs,
+    plan: { approche: clip(plan.approche, 1500), fichiers: strList(plan.fichiers, 12, 200), tests: clip(plan.tests, 700), criteres: strList(plan.criteres, 8, 300) },
+  };
+}
+
+// Difficulté estimée par le cadrage (règle fixe, sans IA) → palier de modèle.
+function tierFor(framing) {
+  if (framing.risque === 'eleve' || framing.taille === 'grande') return 'difficile';
+  if (framing.taille === 'triviale' || (framing.taille === 'petite' && framing.risque === 'faible')) return 'simple';
+  return 'moyenne';
+}
+
+function recommendedModel(provider, tier) {
+  const fromConfig = PIPELINE_CFG.models?.[provider]?.[tier];
+  if (typeof fromConfig === 'string' && fromConfig.trim()) return fromConfig.trim();
+  const base = TIER_MODELS[provider]?.[tier];
+  if (!base) return null; // Antigravity : un seul modèle proposé, pas de palier
+  return provider === 'codex' ? `${MODEL.split(':')[0]}:${base}` : base;
+}
+
+// Applique (auto) ou propose (suggest) le modèle du palier. Un modèle choisi à la main n'est jamais remplacé.
+function routeModel(tier) {
+  const rec = recommendedModel(PROVIDER, tier);
+  if (!rec || rec === MODEL) return `Modèle : ${MODEL} (adapté à une difficulté « ${tier} »).`;
+  if (ROUTING === 'auto' && MODEL === DEFAULT_MODELS[PROVIDER]) {
+    const before = MODEL;
+    MODEL = rec;
+    return `Modèle : ${rec} au lieu de ${before} (difficulté estimée « ${tier} »).`;
+  }
+  return `Modèle recommandé : ${rec} (difficulté « ${tier} »), conservé : ${MODEL}${ROUTING === 'auto' ? ' car choisi à la main' : ''}.`;
+}
+
+const bullet = (items) => items.map((x) => `- ${x}`).join('\n');
+
+function framingComment(f, engine) {
+  return `${BOT_HEADER} · Cadrage
+*Quelles sont les bonnes questions à se poser avant de corriger ? (${PROVIDER_NAMES[engine.provider]}, lecture seule)*
+
+**Problème compris.** ${f.resume || 'non précisé'}
+
+**Cadrage remis en cause.** ${f.cadrage || 'rien de notable : l\'issue pose le problème correctement.'}
+
+**Évaluation.** taille ${f.taille}, risque ${f.risque}.
+
+${f.questions.length ? `**Questions retenues**\n${f.questions.map((q, i) => `${i + 1}. ${q.question}${q.pourquoi ? `\n   *Ce que la réponse changerait : ${q.pourquoi}*` : ''}`).join('\n')}` : '**Aucune question retenue** : l\'issue est claire.'}
+${f.ecartees.length ? `\n<details><summary>Questions envisagées puis écartées</summary>\n\n${bullet(f.ecartees)}\n</details>` : ''}`;
+}
+
+const DECISION_TEXT = {
+  corriger: 'corriger',
+  deja_corrige: 'déjà corrigé',
+  doublon: 'doublon',
+  ne_pas_faire: 'ne pas corriger',
+  decouper: 'découper en plusieurs issues',
+};
+
+function investigationComment(inv, modelNote) {
+  const status = { repondu: 'répondu', hypothese: 'hypothèse', decision_humaine: 'décision attendue' };
+  const answers = inv.reponses.map((r) => `- **${r.question}**\n  ${status[r.statut]} : ${r.reponse || r.hypothese || 'non précisé'}${r.statut !== 'repondu' && r.hypothese && r.reponse ? `\n  *Hypothèse de travail : ${r.hypothese}*` : ''}`).join('\n');
+  const plan = inv.plan;
+  const planText = plan.approche || plan.fichiers.length || plan.criteres.length
+    ? `\n**Plan.** ${plan.approche || ''}${plan.fichiers.length ? `\n- Fichiers : ${plan.fichiers.join(', ')}` : ''}${plan.tests ? `\n- Tests : ${plan.tests}` : ''}${plan.criteres.length ? `\n- Critères d'acceptation :\n${plan.criteres.map((c) => `  - ${c}`).join('\n')}` : ''}`
+    : '';
+  return `${BOT_HEADER} · Enquête et plan
+${answers ? `**Réponses**\n${answers}\n\n` : ''}**Décision : ${DECISION_TEXT[inv.decision]}.** ${inv.justification}
+${planText}
+
+${modelNote}`;
+}
+
+function buildDossier(framing, inv, answers) {
+  const lines = [
+    `DOSSIER D'ANALYSE (préparé avant ta correction, à suivre sauf si le code le contredit : dans ce cas écarte-toi et explique-le dans le résumé) :`,
+    `Problème compris : ${framing.resume}`,
+  ];
+  if (framing.cadrage) lines.push(`Cadrage remis en cause : ${framing.cadrage}`);
+  if (answers.length) lines.push(`Réponses de l'humain (elles font foi) :\n${discussion(answers)}`);
+  if (inv) {
+    const facts = inv.reponses.filter((r) => r.statut === 'repondu').map((r) => `- ${r.question} → ${r.reponse}`);
+    const hyps = inv.reponses.filter((r) => r.statut !== 'repondu').map((r) => `- ${r.question} → hypothèse : ${r.hypothese || r.reponse}`);
+    if (facts.length) lines.push(`Établi dans le code :\n${facts.join('\n')}`);
+    if (hyps.length) lines.push(`Hypothèses de travail :\n${hyps.join('\n')}`);
+    const p = inv.plan;
+    if (p.approche) lines.push(`Plan : ${p.approche}`);
+    if (p.fichiers.length) lines.push(`Fichiers prévus : ${p.fichiers.join(', ')}`);
+    if (p.tests) lines.push(`Tests : ${p.tests}`);
+    if (p.criteres.length) lines.push(`Critères d'acceptation :\n${p.criteres.map((c) => `- ${c}`).join('\n')}`);
+  }
+  lines.push('Pour un bug reproductible, écris d\'abord le test qui échoue, puis corrige. Vérifie chaque critère d\'acceptation avant de conclure.');
+  return lines.join('\n').slice(0, 7000);
+}
+
+// Crée les sous-issues d'une issue trop vaste (titres déjà connus ignorés) ; renvoie les liens créés.
+function createSubIssues(n, subs) {
+  for (const [name, [color, description]] of Object.entries(ISSUE_LABELS)) ghQuiet(['label', 'create', name, '--color', color, '--description', description, '--force']);
+  const known = new Set(JSON.parse(ghOrThrow(['issue', 'list', '--state', 'all', '--limit', '1000', '--json', 'title'])).map((i) => titleKey(i.title)));
+  const created = [];
+  for (const s of subs) {
+    if (known.has(titleKey(s.title))) continue;
+    fs.writeFileSync(ISSUE_BODY_FILE, `${s.body}\n\n---\nDécoupée depuis #${n} par scripts/auto-improve/run.mjs.\n`);
+    const r = gh(['issue', 'create', '--title', s.title, '--body-file', ISSUE_BODY_FILE, '--label', Object.keys(ISSUE_LABELS).join(',')]);
+    if (r.status === 0) created.push(`${s.title} : ${r.stdout.trim()}`);
+  }
+  fs.rmSync(ISSUE_BODY_FILE, { force: true });
+  return created;
+}
+
+// Renvoie { dossier, meta } pour corriger, { stop, outcome, detail, waiting?, meta } pour s'arrêter là,
+// { quota } si un moteur est à sec, ou null si le pipeline est inexploitable (correction directe).
+async function runIssuePipeline(task, logPath, { reuse = false } = {}) {
+  const n = task.issue;
+  const { humans, answers, asked } = splitComments(task.ctx.comments);
+  const cache = loadIssueCache(n);
+  const framer = REVIEWER ? { provider: REVIEWER, model: REVIEW_MODEL } : { provider: PROVIDER, model: MODEL };
+  say(`\n— Pipeline de l'issue #${n} —`);
+
+  // 1. Cadrage : quelles sont les bonnes questions ? (un autre moteur que celui qui corrigera, quand il y en a un)
+  let framing = cache.framing && (reuse || asked) ? cache.framing : null;
+  if (!framing) {
+    say(`Cadrage par ${PROVIDER_NAMES[framer.provider]} (${framer.model}) : quelles sont les bonnes questions ? …`);
+    const r = await askJson(framingPrompt(task, humans), logPath, framer);
+    if (r.quota) return { quota: true };
+    if (!r.data) {
+      say('[avertissement] Cadrage inexploitable : correction directe, sans pipeline.');
+      return null;
+    }
+    framing = normalizeFraming(r.data);
+    saveIssueCache(n, { ...cache, framing });
+    postComment(n, framingComment(framing, framer));
+  }
+  const tier = tierFor(framing);
+  const meta = { taille: framing.taille, risque: framing.risque, palier: tier, questions: framing.questions.length };
+  const modelNote = routeModel(tier);
+  meta.modele = `${PROVIDER}:${MODEL}`;
+  say(modelNote);
+
+  // Issue triviale et claire : pas d'enquête.
+  if (framing.taille === 'triviale' && framing.risque === 'faible' && framing.questions.length === 0) {
+    meta.decision = 'corriger';
+    postComment(n, `${BOT_HEADER} · Plan\nIssue triviale et claire : correction directe, sans enquête.\n\n${modelNote}`);
+    return { dossier: buildDossier(framing, null, answers), meta };
+  }
+
+  // 2. Enquête : réponses, décision, plan.
+  let inv = reuse ? cache.investigation : null;
+  if (!inv) {
+    if (asked && answers.length) setAiLabel(n, 'ai:needs-info', false);
+    say('Enquête : réponses aux questions et plan …');
+    const r = await askJson(investigationPrompt(task, framing, answers), logPath, { provider: PROVIDER, model: MODEL });
+    if (r.quota) return { quota: true };
+    if (!r.data) {
+      say('[avertissement] Enquête inexploitable : correction avec le seul cadrage.');
+      return { dossier: buildDossier(framing, null, answers), meta };
+    }
+    inv = normalizeInvestigation(r.data);
+    saveIssueCache(n, { ...loadIssueCache(n), framing, investigation: inv });
+    postComment(n, investigationComment(inv, modelNote));
+  }
+  meta.decision = inv.decision;
+
+  // 3. Une décision importante, qui ne se déduit pas du code : on la pose une fois, sans bloquer le cycle.
+  const blocking = inv.reponses.filter((r) => r.statut === 'decision_humaine');
+  if (blocking.length && !asked && (INTERACTION === 'critical' || framing.risque === 'eleve') && inv.decision === 'corriger') {
+    postComment(n, `${QUESTION_HEADER}
+Une décision change fortement la correction et le code ne la tranche pas. **Réponds en commentaire** : l'issue sera reprise au prochain cycle. Les autres issues continuent d'être traitées en attendant.
+
+${blocking.map((r, i) => `${i + 1}. **${r.question}**\n   Sans réponse de ta part, je pars de : ${r.hypothese || r.reponse || 'l\'option la plus prudente'}.`).join('\n')}`);
+    setAiLabel(n, 'ai:needs-info', true);
+    meta.questionPosee = true;
+    return { stop: true, waiting: true, outcome: 'en attente', detail: `${blocking.length} question(s) posée(s) sur l'issue #${n} : réponse attendue en commentaire.`, meta };
+  }
+
+  if (inv.decision === 'decouper') {
+    const created = createSubIssues(n, inv.sousIssues);
+    postComment(n, `${BOT_HEADER} · Découpage\nCette issue est trop vaste pour un seul changement. ${created.length ? `Issues créées :\n${bullet(created)}` : 'Les sous-issues proposées existent déjà.'}\n\nJe laisse celle-ci ouverte : ferme-la quand les sous-issues sont traitées.`);
+    setAiLabel(n, 'ai:split', true);
+    return { stop: true, outcome: 'découpée', detail: `Issue #${n} découpée (${created.length} sous-issue(s) créée(s)).`, meta };
+  }
+  if (inv.decision !== 'corriger') {
+    postComment(n, `${BOT_HEADER} · Sans suite\nJe n'ai rien modifié : ${DECISION_TEXT[inv.decision]}. ${inv.justification}\n\nJe ne ferme pas l'issue, c'est à toi d'en juger. Pour la corriger malgré tout, lance-la depuis l'outil en la désignant (issue précise).`);
+    setAiLabel(n, 'ai:no-fix', true);
+    return { stop: true, outcome: 'sans suite', detail: `Issue #${n} : ${DECISION_TEXT[inv.decision]}. ${inv.justification}`.slice(0, 300), meta };
+  }
+  return { dossier: buildDossier(framing, inv, answers), meta };
+}
+
+function resultComment(outcome, detail) {
+  const summary = readSummary();
+  const verdict = outcome === 'commit'
+    ? `Commit local créé sur \`${BRANCH}\` (rien n'est poussé sans ton accord).`
+    : outcome === 'rien à faire' ? 'Aucune modification.' : `Résultat : ${outcome}.`;
+  return `${BOT_HEADER} · Correction\n**${verdict}** ${detail}\n${summary ? `\n${summary.split('\n').slice(0, 12).join('\n')}\n` : ''}`;
 }
 
 async function main() {
@@ -714,7 +1144,7 @@ async function main() {
       return say(
         issueNumber
           ? `Issue #${issueNumber} introuvable parmi les issues auto-improve ouvertes.`
-          : 'Aucune issue auto-improve à corriger (toutes ont déjà été tentées).',
+          : 'Aucune issue auto-improve à corriger (toutes ont déjà été tentées, ou attendent une réponse).',
       );
     }
     say(`\n=== ${CONFIG.name} : issue #${task.issue} ===`);
@@ -874,11 +1304,23 @@ ${failOutput}`);
 
   const pendingBefore = readPendingFindings().length;
   let rejected;
+  let pipelineMeta = null;
+  let stopped = null;
   try {
-    rejected = await attempt(patch, true);
-    if (rejected) {
-      say('Nouvelle tentative avec les propositions de la contre-expertise …');
-      await attempt(rejected, false);
+    // Issue : cadrage et plan avant la correction (en lecture seule, voir runIssuePipeline).
+    if (issueMode && PIPELINE) {
+      const piped = await runIssuePipeline(task, logPath, { reuse: Boolean(patch) });
+      if (piped?.quota) interrupted = true;
+      else if (piped?.stop) stopped = piped;
+      else if (piped) task.focus = `${task.focus}\n\n${piped.dossier}`;
+      pipelineMeta = piped?.meta ?? null;
+    }
+    if (!stopped && !quotaHit) {
+      rejected = await attempt(patch, true);
+      if (rejected) {
+        say('Nouvelle tentative avec les propositions de la contre-expertise …');
+        await attempt(rejected, false);
+      }
     }
   } catch (err) {
     detail = err instanceof Error ? err.message : String(err);
@@ -890,6 +1332,11 @@ ${failOutput}`);
     }
   } finally {
     fs.rmSync(LOCK_FILE, { force: true });
+  }
+
+  if (stopped) {
+    outcome = stopped.outcome;
+    detail = stopped.detail;
   }
 
   if (quotaHit) {
@@ -937,7 +1384,14 @@ ${failOutput}`);
     cutsInRow += 1;
   }
   const abandoned = !quotaHit && interrupted && cutsInRow + 1 >= 3;
-  state.history.push({ id: task.id, date: new Date().toISOString(), outcome, detail, tokens: tokensUsed, interrupted, ...(quotaHit ? { quota: true } : {}) });
+  // Le pipeline raconte le résultat sur l'issue (sauf quota : la tâche sera refaite).
+  if (pipelineMeta && !stopped && !quotaHit) postComment(task.issue, resultComment(outcome, detail));
+  state.history.push({
+    id: task.id, date: new Date().toISOString(), outcome, detail, tokens: tokensUsed, interrupted,
+    ...(quotaHit ? { quota: true } : {}),
+    ...(stopped?.waiting ? { waiting: true } : {}),
+    ...(pipelineMeta ? { pipeline: pipelineMeta } : {}),
+  });
   // 300 entrées au plus, mais les issues tentées restent : triedIssues s'en sert pour ne pas les reprendre.
   const keepFrom = state.history.length - 300;
   state.history = state.history.filter((h, i) => i >= keepFrom || String(h.id).startsWith('issue-'));

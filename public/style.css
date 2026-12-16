@@ -322,6 +322,7 @@ a.btn-primary { color: var(--accent-ink); }
 }
 .open-item > b { font-family: var(--display); color: var(--muted); }
 .open-item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.open-item > .open-actions { display: flex; gap: .3rem; overflow: visible; }
 .open-bulk { display: flex; flex-wrap: wrap; gap: .35rem; }
 
 .details { padding: .2rem 1rem .85rem 3rem; display: grid; gap: .65rem; }
@@ -803,3 +804,12 @@ a.btn-primary { color: var(--accent-ink); }
   .setup-nav { grid-auto-flow: column; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
   .setup-nav button span:nth-child(2) { white-space: nowrap; }
 }
+
+/* Dossier d'une issue : fil du pipeline et réponses */
+.thread-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9rem; line-height: 1.45; }
+.thread-text code { font-family: var(--mono); font-size: .85em; background: rgba(127, 127, 127, .15); border-radius: 4px; padding: 0 .25rem; }
+.thread-bot { background: var(--sunken); }
+.thread-human { border-color: var(--accent); }
+.reply-form { gap: .6rem; }
+.reply-q { display: grid; gap: .3rem; justify-items: start; }
+.reply-q textarea { width: 100%; box-sizing: border-box; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: .4rem .5rem; font: inherit; color: inherit; }
