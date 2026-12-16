@@ -21,6 +21,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
@@ -54,6 +55,19 @@ const CLAUDE_TIMEOUT_MS = 45 * 60 * 1000;
 const MAX_CHANGED_LINES = CONFIG.maxChangedLines ?? 400;
 const MAX_FILES = CONFIG.maxFiles ?? 25;
 const BRANCH = process.env.AIM_BRANCH || CONFIG.branch || 'main';
+
+// Commandes shell que Claude peut lancer en plus des commandes du projet (config.json › allowedBash).
+// En mode « -p » une commande hors liste est refusée sans pouvoir demander : mieux vaut lister ce qui sert à lire.
+const DEFAULT_BASH = ['git diff:*', 'git status:*', 'git log:*', 'git show:*', 'git ls-files:*', 'git grep:*', 'rg:*', 'wc:*', 'node --check:*'];
+const SHELL_ALLOWED = [...new Set([...DEFAULT_BASH, ...(CONFIG.allowedBash ?? [])])];
+// Le relecteur Claude ne peut que lire : fichiers, recherche et historique git.
+const REVIEW_TOOLS = ['Read', 'Grep', 'Glob', 'Bash(git diff:*)', 'Bash(git show:*)', 'Bash(git status:*)', 'Bash(git log:*)', 'Bash(git ls-files:*)'];
+// Messages d'un moteur dont le quota (abonnement ou clé d'API) est épuisé : inutile d'enchaîner les tâches.
+const QUOTA_RE = /hit your .{0,40}limit|usage limit|rate[ _-]?limit|limit (?:reached|exceeded)|quota (?:exceeded|exhausted|reached)|out of (?:credits|quota)|resource[_ ]exhausted|too many requests|credit balance is too low|\b429\b/i;
+// Renseigné par runClaude : ligne d'erreur du moteur quand son dernier lancement s'est arrêté faute de quota.
+let lastQuota = null;
+// Premier quota rencontré pendant l'exécution (moteur et message) : arrête la tâche proprement.
+let quotaHit = null;
 
 // Fichiers qu'une exécution automatique ne doit jamais modifier : retour arrière si c'est le cas.
 const PROTECTED = [...CONFIG.protected, '^[.]auto-improve/', '^scripts/auto-improve/'].map((re) => new RegExp(re));
@@ -98,6 +112,20 @@ function codexArgs(readOnly) {
   const [model, effort = EFFORT] = MODEL.split(':');
   return ['exec', '--json', '--ephemeral', '--sandbox', readOnly ? 'read-only' : 'workspace-write', '--model', model,
     '-c', `model_reasoning_effort=${effort}`, '-c', 'approval_policy=never', '-'];
+}
+
+// Claude Code ignore les réglages d'un dossier qu'il n'a pas approuvé (.claude/settings.json) : on le signale avant de lancer.
+function claudeTrustWarning() {
+  if (PROVIDER !== 'claude') return null;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude.json'), 'utf8'));
+    const norm = (p) => p.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+    const entry = Object.entries(cfg.projects ?? {}).find(([key]) => norm(key) === norm(ROOT));
+    if (entry?.[1]?.hasTrustDialogAccepted) return null;
+  } catch {
+    return null; // pas de fichier de configuration lisible : impossible de juger
+  }
+  return `[avertissement] Claude Code n'a pas encore approuvé ce dossier : ses réglages (.claude/settings.json) sont ignorés. Ouvre un terminal dans ${ROOT}, lance « claude » une fois et accepte la confiance du dossier.`;
 }
 
 const say = (msg = '') => console.log(msg);
@@ -169,16 +197,17 @@ L'axe indique où chercher, pas une obligation de trouver quelque chose. ${scope
 Règles :
 1. Chaque constat doit être vérifié dans le code (fichier:ligne). N'invente rien, ne devine pas : si tu n'es pas sûr, ne modifie pas.
 2. Au plus ${MAX_CHANGED_LINES} lignes modifiées et ${MAX_FILES} fichiers. Pas de refactoring large, pas de reformatage, pas de changement de style.
-3. Ne modifie jamais : ${CONFIG.protectedText}, ni .auto-improve/. Si une correction exige l'un d'eux, ${task.issue ? 'explique-le dans le résumé (règle 9)' : 'consigne-la dans les constats (règle 10)'}.
+3. Ne modifie jamais : ${CONFIG.protectedText}, ni scripts/auto-improve/ (script, catalogue et réglages de l'outil). Le dossier .auto-improve/ est réservé : tu n'y écris que le résumé (règle 9)${task.issue ? '' : ' et les constats (règle 10)'}, aucun autre fichier. Si une correction exige l'un d'eux, ${task.issue ? 'explique-le dans le résumé (règle 9)' : 'consigne-la dans les constats (règle 10)'}.
 4. Ne supprime rien sans avoir vérifié par recherche dans tout le projet (imports dynamiques et lazy compris) que c'est inutilisé.
 5. ${CONFIG.projectRule}
 6. N'exécute aucun commit, push, git add ni git stash. Ne lance aucun serveur.
-7. Vérifie avec : ${CONFIG.checks.map((c) => c.label).join(', puis ')}. Si une vérification échoue à cause de ton changement, corrige-le ou annule-le.
+7. Vérifie avec : ${CONFIG.checks.map((c) => c.label).join(', puis ')}. Si une vérification échoue à cause de ton changement, corrige-le ou annule-le.${PROVIDER === 'claude' ? ` Seules ces commandes shell sont autorisées, toute autre est refusée sans que tu puisses demander : n'insiste pas, n'utilise ni redirection, ni heredoc, ni enchaînement (&&, ;, |) : ${SHELL_ALLOWED.join(', ')}. Pour lire, préfère les outils Read, Grep et Glob.` : ''}
 8. S'il n'y a rien d'utile à faire sur cet axe, ne modifie rien : c'est un résultat acceptable.
 9. Quand tu as fini, écris ${path.relative(ROOT, SUMMARY_FILE).replaceAll('\\', '/')} en français :
    - première ligne : le message de commit, au format « type(scope): message » (type parmi fix, feat, refactor, perf, test, docs, chore ; moins de 72 caractères). Si tu n'as rien modifié, écris « aucun changement ».
    - ensuite, au plus huit lignes : le problème, la correction, comment le vérifier.${CHANGELOG ? '\n   - dernière ligne : « Changelog : » suivi d\'une phrase non technique, assez vague, disant ce qui s\'améliore pour la personne qui utilise l\'application (au tutoiement, sans nom de fichier ni détail de faille). Ne modifie pas toi-même public/changelog.json.' : ''}
-${rule10}${knownRule}${task.sensitive ? `\n11. Zone SENSIBLE (sécurité, paiement ou chiffrement) : ne modifie que ce que tu peux prouver faux ou dangereux, par le plus petit changement possible. Au moindre doute, ${task.issue ? 'explique' : 'consigne'} au lieu de modifier.` : ''}`;
+${rule10}${knownRule}${task.sensitive ? `\n11. Zone SENSIBLE (sécurité, paiement ou chiffrement) : ne modifie que ce que tu peux prouver faux ou dangereux, par le plus petit changement possible. Au moindre doute, ${task.issue ? 'explique' : 'consigne'} au lieu de modifier.` : ''}
+${task.sensitive ? '12' : '11'}. Cherche sérieusement sur cet axe : un résultat « rien à faire » n'est valable qu'après une vraie recherche. Évite seulement de relire inutilement ce que tu as déjà lu.`;
 }
 
 function emitUsage(entries) {
@@ -271,9 +300,12 @@ function runClaude(prompt, logPath, { readOnly = false, appendLog = readOnly, on
         '--output-format', 'stream-json',
         '--verbose',
         '--allowedTools',
-        (readOnly ? ['Read', 'Grep', 'Glob'] : ['Read', 'Edit', 'Write', 'Grep', 'Glob', ...CONFIG.allowedBash.map((c) => `Bash(${c})`)]).join(','),
+        (readOnly ? REVIEW_TOOLS : ['Read', 'Edit', 'Write', 'Grep', 'Glob', ...SHELL_ALLOWED.map((c) => `Bash(${c})`)]).join(','),
       ];
     }
+    lastQuota = null;
+    // Messages d'erreur du moteur (pas le texte de l'IA, qui peut parler de limites de débit dans le code étudié).
+    let errText = '';
     const out = fs.createWriteStream(logPath, { flags: appendLog ? 'a' : 'w' });
     const child = spawn(cmd, cliArgs, { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     const timer = setTimeout(() => {
@@ -297,14 +329,22 @@ function runClaude(prompt, logPath, { readOnly = false, appendLog = readOnly, on
         writeVisible(`${line}\n`);
         return;
       }
-      if (PROVIDER === 'codex') return handleCodexEvent(evt, writeVisible);
+      if (PROVIDER === 'codex') {
+        return handleCodexEvent(evt, (text) => {
+          if (/^\s*(Erreur|Avertissement Codex)/.test(text)) errText += text;
+          writeVisible(text);
+        });
+      }
       if (PROVIDER === 'agy') {
         if (evt.event === 'step_update' && evt.step_update) {
           const su = evt.step_update;
           if (typeof su.text_delta === 'string' && su.text_delta.length > 0) writeVisible(su.text_delta);
           else if (su.step_type === 'tool_call' && su.state === 'ACTIVE' && su.tool_name) writeVisible(`\n[outil] ${su.tool_name}\n`);
         } else if (evt.event === 'result') {
-          if (evt.result?.error) writeVisible(`\nErreur : ${evt.result.error}\n`);
+          if (evt.result?.error) {
+            errText += `${evt.result.error}\n`;
+            writeVisible(`\nErreur : ${evt.result.error}\n`);
+          }
           emitUsage(extractUsageEntries(evt));
         }
         return;
@@ -315,7 +355,10 @@ function runClaude(prompt, logPath, { readOnly = false, appendLog = readOnly, on
           else if (block.type === 'tool_use' && block.name) writeVisible(`[outil] ${block.name}\n`);
         }
       } else if (evt.type === 'result') {
-        if (evt.is_error && evt.result) writeVisible(`\nErreur : ${evt.result}\n`);
+        if (evt.is_error && evt.result) {
+          errText += `${evt.result}\n`;
+          writeVisible(`\nErreur : ${evt.result}\n`);
+        }
         emitUsage(extractUsageEntries(evt));
       }
     };
@@ -329,7 +372,11 @@ function runClaude(prompt, logPath, { readOnly = false, appendLog = readOnly, on
         lineBuf = lineBuf.slice(nl + 1);
       }
     });
-    child.stderr.on('data', (chunk) => writeVisible(stderrDecoder.write(chunk)));
+    child.stderr.on('data', (chunk) => {
+      const text = stderrDecoder.write(chunk);
+      errText += text;
+      writeVisible(text);
+    });
     child.on('error', (err) => {
       clearTimeout(timer);
       out.end();
@@ -340,9 +387,17 @@ function runClaude(prompt, logPath, { readOnly = false, appendLog = readOnly, on
       clearTimeout(timer);
       lineBuf += stdoutDecoder.end();
       const stderrTail = stderrDecoder.end();
-      if (stderrTail) writeVisible(stderrTail);
+      if (stderrTail) {
+        errText += stderrTail;
+        writeVisible(stderrTail);
+      }
       if (lineBuf.trim()) handleLine(lineBuf);
       out.end();
+      // Un code d'erreur accompagné d'un message de limite : quota épuisé, et non échec de la tâche.
+      if (code !== 0) {
+        const line = errText.split('\n').find((l) => QUOTA_RE.test(l));
+        if (line) lastQuota = line.trim().slice(0, 200);
+      }
       resolve(code ?? 1);
     });
     if (PROVIDER === 'agy') child.stdin.end();
@@ -452,24 +507,41 @@ async function reviewDiff(task, logPath) {
   const noShell = REVIEWER === 'agy'
     ? "\nN'exécute AUCUNE commande (ni git, ni tests, ni shell) : elle serait refusée et ta relecture perdue. Les vérifications du projet ont déjà réussi. Utilise uniquement tes outils de lecture et de recherche. Ne rédige pas de plan et ne demande pas de confirmation."
     : '';
-  const prompt = `Tu relis un changement proposé par un autre modèle sur ${CONFIG.name}, avant son commit. Ne modifie aucun fichier.${noShell}
+  const tools = REVIEWER === 'claude'
+    ? "\nTu peux lire les fichiers, chercher, et consulter git (diff, show, log, status). Aucune autre commande n'est autorisée."
+    : REVIEWER === 'codex'
+      ? "\nTu peux lire les fichiers et lancer des commandes de lecture ou de vérification ponctuelles (rg, git diff, node --check, un script d'essai) : le bac à sable est en lecture seule, rien ne peut être écrit."
+      : '';
+  const prompt = `Tu relis un changement proposé par un autre modèle sur ${CONFIG.name}, avant son commit. Ne modifie aucun fichier.${noShell}${tools}
 Objectif annoncé : ${task.title}
 Refuse seulement pour un problème réel et vérifié : bug, régression, faille, perte de données, ou changement sans rapport avec l'objectif.
-La toute première ligne de ta réponse est exactement « VERDICT: OK » ou « VERDICT: REJET », puis au plus cinq lignes d'explication.
+Ta RÉPONSE FINALE (ton dernier message) commence par une ligne exactement « VERDICT: OK » ou « VERDICT: REJET », puis au plus cinq lignes d'explication. N'écris aucun autre message de verdict avant elle.
 En cas de rejet, propose une correction concrète du problème vérifié.
 
 ${before.slice(0, 20000)}${before.length > 20000 ? '\n[diff tronqué : lis les fichiers concernés pour le reste]' : ''}`;
-  let answer = '';
   PROVIDER = REVIEWER;
   MODEL = REVIEW_MODEL;
-  say(`\nContre-expertise par ${PROVIDER_NAMES[PROVIDER]} (${MODEL}) …`);
   try {
-    const code = await runClaude(prompt, logPath, { readOnly: true, onText: (t) => { answer += t; } });
-    if (workingDiff() !== before) return { ok: false, reason: 'Le relecteur a modifié des fichiers', output: answer };
-    const verdict = answer.match(/VERDICT\s*:\s*(OK|REJET)/i)?.[1]?.toUpperCase();
-    if (code !== 0 || !verdict) return { ok: false, reason: 'Contre-expertise sans verdict', output: answer };
-    if (verdict === 'OK') return { ok: true };
-    return { ok: false, reason: 'Refusé par la contre-expertise', output: answer, diff: before };
+    let answer = '';
+    // Deux essais : une relecture sans verdict (panne, délai, réponse tronquée) ne prouve rien contre le changement.
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      answer = '';
+      say(`\nContre-expertise par ${PROVIDER_NAMES[PROVIDER]} (${MODEL})${attempt > 1 ? ', nouvel essai' : ''} …`);
+      const code = await runClaude(prompt, logPath, { readOnly: true, onText: (t) => { answer += t; } });
+      if (workingDiff() !== before) return { ok: false, reason: 'Le relecteur a modifié des fichiers', output: answer };
+      if (code !== 0 && lastQuota) {
+        quotaHit = { provider: PROVIDER, message: lastQuota };
+        return { ok: false, quota: true, reason: 'Quota du relecteur épuisé', output: answer };
+      }
+      // Le verdict qui compte est le dernier : un relecteur bavard (Codex) annonce parfois ses pistes en route.
+      const verdict = [...answer.matchAll(/^\W*VERDICT\s*:\s*(OK|REJET)/gim)].at(-1)?.[1]?.toUpperCase();
+      if (code === 0 && verdict === 'OK') return { ok: true };
+      if (code === 0 && verdict === 'REJET') return { ok: false, reason: 'Refusé par la contre-expertise', output: answer, diff: before };
+    }
+    // Relecteur muet deux fois : on ne bloque pas le travail sur sa panne, sauf en zone sensible.
+    if (task.sensitive) return { ok: false, reason: 'Contre-expertise sans verdict', output: answer };
+    say('[avertissement] Contre-expertise indisponible : le changement est validé par les seules vérifications du projet.');
+    return { ok: true, warning: `Contre-expertise indisponible (${PROVIDER_NAMES[REVIEWER]}) : validé par les seules vérifications du projet.` };
   } finally {
     PROVIDER = author.provider;
     MODEL = author.model;
@@ -590,6 +662,7 @@ function triedIssues(history) {
   const cuts = new Map();
   const tried = new Set();
   for (const h of history) {
+    if (h.quota) continue; // coupée par le quota : l'issue n'a pas été jugée et ne compte pas parmi les coupures
     if (h.interrupted) cuts.set(h.id, (cuts.get(h.id) ?? 0) + 1);
     if (!h.interrupted || cuts.get(h.id) >= 3) tried.add(h.id);
   }
@@ -669,6 +742,9 @@ async function main() {
     throw new Error(`La commande « ${PROVIDER} » est introuvable (${tool} doit être installé et connecté).`);
   }
 
+  const trustWarning = claudeTrustWarning();
+  if (trustWarning) say(`${trustWarning}\n`);
+
   fs.mkdirSync(LOG_DIR, { recursive: true });
   if (fs.existsSync(LOCK_FILE)) {
     const rawPid = fs.readFileSync(LOCK_FILE, 'utf8').trim();
@@ -703,11 +779,23 @@ async function main() {
     const prompt = buildPrompt(task, issueMode ? [] : knownFindings()) + (previous ? retryContext(previous) : '');
     const code = await runClaude(prompt, logPath, { appendLog: !canRetry });
     say('');
+    // Garde le travail refusé, revient en arrière, et renvoie le correctif à l'auteur pour une seconde tentative (une seule).
+    const refuse = (reason, output = '') => {
+      detail = `${reason} : retour arrière.`;
+      const id = savePatch(task, detail, output);
+      rollback(startHead);
+      return canRetry && id ? loadPatch(id) : undefined;
+    };
 
     if (code !== 0) {
-      detail = `${PROVIDER_NAMES[PROVIDER]} (${MODEL}) s'est terminé avec le code ${code}.`;
       interrupted = true;
-      savePatch(task, detail);
+      if (lastQuota) {
+        // Quota épuisé : ce n'est pas la faute de la tâche, et les suivantes échoueraient de la même façon.
+        quotaHit = { provider: PROVIDER, message: lastQuota };
+      } else {
+        detail = `${PROVIDER_NAMES[PROVIDER]} (${MODEL}) s'est terminé avec le code ${code}.`;
+        savePatch(task, detail);
+      }
       rollback(startHead);
     } else {
       const files = changedFiles().filter((f) => !f.startsWith('.auto-improve/'));
@@ -730,13 +818,9 @@ async function main() {
         git('reset', '-q');
 
         if (bad.length) {
-          detail = `Fichiers protégés modifiés (${bad.join(', ')}) : retour arrière.`;
-          savePatch(task, detail);
-          rollback(startHead);
+          return refuse(`Fichiers protégés modifiés (${bad.join(', ')})`, `Ces fichiers sont interdits (règle 3) : ${bad.join(', ')}. Refais le travail sans y toucher, ou consigne le problème dans les constats.`);
         } else if (lines > MAX_CHANGED_LINES || files.length > MAX_FILES) {
-          detail = `Changement trop gros (${lines} lignes, ${files.length} fichiers) : retour arrière.`;
-          savePatch(task, detail);
-          rollback(startHead);
+          return refuse(`Changement trop gros (${lines} lignes, ${files.length} fichiers)`, `Limites : ${MAX_CHANGED_LINES} lignes et ${MAX_FILES} fichiers. Réduis le changement à l'essentiel.`);
         } else {
           let failed = null;
           let failOutput = '';
@@ -750,29 +834,29 @@ async function main() {
             }
           }
           if (failed) {
-            detail = `${failed} en échec : retour arrière.`;
             fs.appendFileSync(logPath, `
 
---- ${detail}
+--- ${failed} en échec : retour arrière.
 ${failOutput}`);
-            savePatch(task, detail, failOutput);
-            rollback(startHead);
+            return refuse(`${failed} en échec`, failOutput);
           } else {
             // Le résumé est lu avant la relecture, qui ne doit pas pouvoir l'influencer.
             const summary = readSummary();
             const review = REVIEWER ? await reviewDiff(task, logPath) : { ok: true };
-            if (!review.ok) {
-              detail = `${review.reason} : retour arrière.`;
-              const id = savePatch(task, detail, review.output);
+            if (review.quota) {
+              interrupted = true;
               rollback(startHead);
-              if (canRetry && review.diff) return { id, reason: detail, output: review.output, diff: review.diff };
+            } else if (!review.ok) {
+              // Seul un vrai rejet est renvoyé à l'auteur ; une relecture sans verdict ne l'est pas.
+              const next = refuse(review.reason, review.output);
+              if (review.diff) return next;
             } else {
             const lines0 = summary.split('\n');
             let subject = lines0[0]?.replace(/^[«"\s]+|[»"\s]+$/g, '') ?? '';
             if (!/^[a-z]+(\([^)]+\))?: .{3,}/.test(subject)) subject = `chore(auto): ${task.title.toLowerCase()}`;
             const isNote = (l) => CHANGELOG && /^\s*changelog\s*:/i.test(l);
             const note = lines0.find(isNote)?.replace(/^[^:]*:/, '').trim();
-            const body = lines0.slice(1).filter((l) => !isNote(l)).join('\n').trim();
+            const body = [...lines0.slice(1).filter((l) => !isNote(l)), ...(review.warning ? ['', review.warning] : [])].join('\n').trim();
             const email = { claude: 'noreply@anthropic.com', agy: 'noreply@antigravity.google', codex: 'noreply@openai.com' }[PROVIDER];
             const coAuthor = `${PROVIDER_NAMES[PROVIDER]} (${MODEL}) <${email}>`;
             const message = `${subject}\n\n${body ? `${body}\n\n` : ''}${task.issue ? `Fixes #${task.issue}\n\n` : ''}Sous-agent automatique : ${task.id}\n\nCo-Authored-By: ${coAuthor}`;
@@ -808,6 +892,13 @@ ${failOutput}`);
     fs.rmSync(LOCK_FILE, { force: true });
   }
 
+  if (quotaHit) {
+    outcome = 'quota épuisé';
+    detail = `${PROVIDER_NAMES[quotaHit.provider]} : ${quotaHit.message}`;
+    // Repère lisible par le serveur : il met ce moteur de côté et n'enchaîne pas d'autres tâches avec lui.
+    process.stdout.write(`\n__AIM_QUOTA__ ${JSON.stringify(quotaHit)}\n`);
+  }
+
   const pendingAfter = readPendingFindings().length;
   const addedFindings = Math.max(0, pendingAfter - pendingBefore);
   let publishError = null;
@@ -837,18 +928,20 @@ ${failOutput}`);
   const last = state.history.at(-1);
   const stuck = outcome === 'échec' && !interrupted && last?.id === task.id && last.outcome === 'échec' && !last.interrupted;
   // Un sous-agent coupé trois fois de suite (sans exécution complète entre-temps) ne bloque pas le catalogue, comme les issues (triedIssues).
+  // Une coupure par le quota n'est pas la faute du sous-agent : elle ne compte pas.
   let cutsInRow = 0;
   for (let i = state.history.length - 1; i >= 0; i--) {
     if (state.history[i].id !== task.id) continue;
+    if (state.history[i].quota) continue;
     if (!state.history[i].interrupted) break;
     cutsInRow += 1;
   }
-  const abandoned = interrupted && cutsInRow + 1 >= 3;
-  state.history.push({ id: task.id, date: new Date().toISOString(), outcome, detail, tokens: tokensUsed, interrupted });
+  const abandoned = !quotaHit && interrupted && cutsInRow + 1 >= 3;
+  state.history.push({ id: task.id, date: new Date().toISOString(), outcome, detail, tokens: tokensUsed, interrupted, ...(quotaHit ? { quota: true } : {}) });
   // 300 entrées au plus, mais les issues tentées restent : triedIssues s'en sert pour ne pas les reprendre.
   const keepFrom = state.history.length - 300;
   state.history = state.history.filter((h, i) => i >= keepFrom || String(h.id).startsWith('issue-'));
-  if (!forced && (outcome !== 'échec' || stuck || abandoned)) state.next = (index + 1) % TASKS.length;
+  if (!forced && ((outcome !== 'échec' && !quotaHit) || stuck || abandoned)) state.next = (index + 1) % TASKS.length;
   saveState(state);
 
   say(`\n=== Résultat : ${outcome} ===`);
@@ -857,7 +950,7 @@ ${failOutput}`);
   if (detail) say(detail);
   if (outcome === 'commit') say(`Commit créé sur ${BRANCH} (non poussé). Pour l'annuler : git revert HEAD`);
   say(`Journal : ${path.relative(ROOT, logPath)}`);
-  if (outcome === 'échec') process.exitCode = 1;
+  if (outcome === 'échec' || quotaHit) process.exitCode = 1;
 }
 
 main().catch((err) => {
