@@ -53,6 +53,9 @@ const DEFAULT_MODELS = { claude: 'sonnet', agy: 'gemini-4-hydrogen-medium', code
 const PROVIDER_NAMES = { claude: 'Claude', agy: 'Antigravity', codex: 'Codex' };
 const EFFORT = 'medium';
 const CLAUDE_TIMEOUT_MS = 45 * 60 * 1000;
+// Délai d'une vérification (lint ou commande) : config.json › checkTimeoutMs, ou « timeoutMs » sur la vérification.
+const CHECK_TIMEOUT_MS = CONFIG.checkTimeoutMs ?? 10 * 60 * 1000;
+const CHECK_MAX_OUTPUT = 64 * 1024 * 1024;
 const MAX_CHANGED_LINES = CONFIG.maxChangedLines ?? 400;
 const MAX_FILES = CONFIG.maxFiles ?? 25;
 const BRANCH = process.env.AIM_BRANCH || CONFIG.branch || 'main';
@@ -409,26 +412,77 @@ function runClaude(prompt, logPath, { readOnly = false, appendLog = readOnly, on
   });
 }
 
-function runCheck(check, files) {
-  if (check.kind === 'php-lint') {
-    // Syntaxe de chaque fichier PHP modifié ou ajouté (les fichiers supprimés sont ignorés).
-    const php = files.filter((f) => f.endsWith('.php') && fs.existsSync(path.join(ROOT, f)));
-    for (const f of php) {
-      const r = spawnSync('php', ['-l', f], { cwd: ROOT, encoding: 'utf8' });
-      if (r.status !== 0) return r;
+// Arrête un processus et tous ses descendants (une commande lancée par un shell en crée souvent).
+function killTree(child) {
+  if (!child.pid) return;
+  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true });
+  else {
+    try {
+      process.kill(-child.pid, 'SIGKILL'); // groupe de processus (detached)
+    } catch {
+      child.kill('SIGKILL');
+    }
+  }
+}
+
+// Lance une vérification sans entrée standard, avec une échéance absolue : au-delà, toute l'arborescence est arrêtée.
+function spawnCheck(cmd, cmdArgs, { shell = false, deadline }) {
+  return new Promise((resolve) => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return resolve({ status: 1, timedOut: true, stdout: '', stderr: '' });
+    const child = spawn(cmd, cmdArgs, {
+      cwd: ROOT, shell, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const chunks = { stdout: [], stderr: [] };
+    let size = 0;
+    let timedOut = false;
+    let overflow = false;
+    const collect = (name) => (buf) => {
+      size += buf.length;
+      if (size > CHECK_MAX_OUTPUT) {
+        if (!overflow) {
+          overflow = true;
+          killTree(child);
+        }
+        return;
+      }
+      chunks[name].push(buf);
+    };
+    child.stdout.on('data', collect('stdout'));
+    child.stderr.on('data', collect('stderr'));
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child);
+    }, remaining);
+    const done = (status, extra = '') => {
+      clearTimeout(timer);
+      let stderr = Buffer.concat(chunks.stderr).toString('utf8') + extra;
+      if (overflow) stderr += `\nSortie de plus de ${CHECK_MAX_OUTPUT / 1024 / 1024} Mio : vérification arrêtée.\n`;
+      resolve({ status: timedOut || overflow ? 1 : (status ?? 1), timedOut, stdout: Buffer.concat(chunks.stdout).toString('utf8'), stderr });
+    };
+    child.on('error', (err) => done(1, `\n${err.message}\n`));
+    child.on('close', (code) => done(code));
+  });
+}
+
+async function runCheck(check, files) {
+  // L'échéance couvre toute la vérification : un lint qui enchaîne les fichiers la partage.
+  const timeoutMs = check.timeoutMs ?? CHECK_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  const withTimeout = (r) => (r.timedOut ? { ...r, stderr: `${r.stderr}\nDélai de ${Math.round(timeoutMs / 1000)} s dépassé : vérification arrêtée.\n` } : r);
+  if (check.kind === 'php-lint' || check.kind === 'js-lint') {
+    // Syntaxe de chaque fichier modifié ou ajouté (les fichiers supprimés sont ignorés).
+    const re = check.kind === 'php-lint' ? /\.php$/ : /\.(m?js)$/;
+    const list = files.filter((f) => re.test(f) && fs.existsSync(path.join(ROOT, f)));
+    for (const f of list) {
+      const r = check.kind === 'php-lint'
+        ? await spawnCheck('php', ['-l', f], { deadline })
+        : await spawnCheck(process.execPath, ['--check', f], { deadline });
+      if (r.status !== 0) return withTimeout(r);
     }
     return { status: 0 };
   }
-  if (check.kind === 'js-lint') {
-    // Syntaxe de chaque fichier JS/MJS modifié ou ajouté (les fichiers supprimés sont ignorés).
-    const js = files.filter((f) => /\.(m?js)$/.test(f) && fs.existsSync(path.join(ROOT, f)));
-    for (const f of js) {
-      const r = spawnSync(process.execPath, ['--check', f], { cwd: ROOT, encoding: 'utf8' });
-      if (r.status !== 0) return r;
-    }
-    return { status: 0 };
-  }
-  return spawnSync(check.command, { cwd: ROOT, encoding: 'utf8', shell: true, maxBuffer: 64 * 1024 * 1024 });
+  return withTimeout(await spawnCheck(check.command, [], { shell: true, deadline }));
 }
 
 function changedFiles() {
@@ -1265,20 +1319,30 @@ async function main() {
         } else {
           let failed = null;
           let failOutput = '';
+          let timedOut = false;
           for (const check of CONFIG.checks) {
             say(`Vérification : ${check.label} …`);
-            const r = runCheck(check, files);
+            const r = await runCheck(check, files);
             if (r.status !== 0) {
               failed = check.label;
               failOutput = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+              timedOut = Boolean(r.timedOut);
               break;
             }
           }
           if (failed) {
             fs.appendFileSync(logPath, `
 
---- ${failed} en échec : retour arrière.
+--- ${failed} ${timedOut ? 'bloquée (délai dépassé)' : 'en échec'} : retour arrière.
 ${failOutput}`);
+            if (timedOut) {
+              // Une vérification bloquée ne dit rien du correctif : on le garde, sans seconde tentative.
+              const reason = `${failed} : délai dépassé`;
+              detail = `${reason} : retour arrière.`;
+              savePatch(task, detail, failOutput);
+              rollback(startHead);
+              return undefined;
+            }
             return refuse(`${failed} en échec`, failOutput);
           } else {
             // Le résumé est lu avant la relecture, qui ne doit pas pouvoir l'influencer.
