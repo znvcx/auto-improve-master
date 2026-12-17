@@ -23,6 +23,7 @@ const pipelineProgress = $('pipeline-progress');
 const logZone = $('log-zone');
 const logOutput = $('log-output');
 const selectedStepLabel = $('selected-step-label');
+const selectedStepIssue = $('selected-step-issue');
 const logStreams = $('log-streams');
 const sseStatus = $('sse-status');
 const btnStart = $('btn-start');
@@ -1110,9 +1111,21 @@ function issueGithubUrl(projectId, number) {
   if (!Number.isInteger(n) || n <= 0) return null;
   const project = projectsData.find((p) => p.id === projectId);
   const open = project?.openIssues?.find((i) => i.number === n);
-  const candidate = open?.url || (project?.githubUrl ? `${project.githubUrl}/issues/${n}` : '');
-  const safe = candidate ? safeUrl(candidate) : '#';
+  const knownUrl = safeUrl(open?.url);
+  if (knownUrl !== '#') return knownUrl;
+  const safe = project?.githubUrl ? safeUrl(`${project.githubUrl}/issues/${n}`) : '#';
   return safe === '#' ? null : safe;
+}
+
+function renderStepIssue(step) {
+  const number = stepIssueNumber(step);
+  if (!number) return '';
+  const label = `Issue #${esc(number)}`;
+  const canonicalUrl = safeUrl(step.issueUrl);
+  const url = canonicalUrl !== '#' ? canonicalUrl : issueGithubUrl(step.projectId, number);
+  return url
+    ? `<a class="btn btn-sm" href="${esc(url)}" target="_blank" rel="noreferrer" title="Ouvrir l’issue #${esc(number)} sur GitHub">${label} ↗</a>`
+    : `<span class="muted">${label}</span>`;
 }
 
 function renderSteps() {
@@ -1139,11 +1152,7 @@ function renderSteps() {
           ? '<span class="ok">Déverrouillé</span>'
           : `<button type="button" class="btn btn-danger btn-sm" data-remove-lock="${esc(step.projectId)}">Déverrouiller</button>`;
       }
-      const issueNum = stepIssueNumber(step);
-      const issueUrl = issueNum ? issueGithubUrl(step.projectId, issueNum) : null;
-      const issueLink = issueUrl
-        ? `<a class="btn btn-sm" href="${esc(issueUrl)}" target="_blank" rel="noreferrer" title="Ouvrir l’issue #${esc(issueNum)} sur GitHub">Issue #${esc(issueNum)} ↗</a>`
-        : '';
+      const issueLink = renderStepIssue(step);
       const detail = [step.detail || (step.status === 'running' ? 'Exécution…' : ''), step.model].filter(Boolean).join(' · ');
       return `<li class="step ${step.id === selectedStepId ? 'is-selected' : ''} ${step.status === 'running' ? 'is-running' : ''}">
         <button type="button" class="step-open" data-step-id="${esc(step.id)}" title="${esc(step.detail || '')}">
@@ -1310,9 +1319,12 @@ function renderLog() {
 
   renderLogStreams();
 
+  const step = queue.find((s) => s.id === selectedStepId);
+  const issue = renderStepIssue(step);
+  if (selectedStepIssue.innerHTML !== issue) selectedStepIssue.innerHTML = issue;
+  selectedStepIssue.hidden = !issue;
   if (selectedStepId) {
     btnAllLogs.hidden = false;
-    const step = queue.find((s) => s.id === selectedStepId);
     selectedStepLabel.textContent = step ? `${step.projectName} : ${step.label}` : '';
   } else {
     btnAllLogs.hidden = true;
@@ -1988,6 +2000,15 @@ function connectEvents() {
     logsByStep[data.stepId] = (logsByStep[data.stepId] || '') + data.text;
     if (step && !hadIssue && stepIssueNumber(step)) renderSteps();
     if (!selectedStepId || data.stepId === selectedStepId) scheduleRenderLog();
+  });
+
+  es.addEventListener('step_issue', (e) => {
+    const { stepId, issueNumber, issueUrl } = JSON.parse(e.data);
+    const step = queue.find((s) => s.id === stepId);
+    if (!step) return;
+    Object.assign(step, { issueNumber, issueUrl });
+    renderSteps();
+    if (stepId === selectedStepId) scheduleRenderLog();
   });
 
   es.addEventListener('step_end', (e) => {

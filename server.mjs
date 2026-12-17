@@ -23,7 +23,7 @@ import {
 import { getProjectStatus, loadProjects, removeRunLock } from './lib/projects.mjs';
 import { buildQueue, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
 import { handleSetupRoute } from './lib/setup-routes.mjs';
-import { fetchIssueThread, postIssueReply } from './lib/issues.mjs';
+import { fetchIssueThread, fetchIssueUrl, postIssueReply } from './lib/issues.mjs';
 import { shutdownServer, spawnDetachedServer } from './lib/server-control.mjs';
 import { cancelPcShutdown, schedulePcShutdown } from './lib/shutdown.mjs';
 import { addSubagent, deleteSubagent, generateSubagentWithAI, moveSubagent, updateSubagent } from './lib/subagents.mjs';
@@ -389,6 +389,16 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
   }
 
   const onStepChild = (child) => setActiveChild(child, step.id);
+  let issueLookup;
+  const resolveStepIssueUrl = () => {
+    if (!step.issueNumber || step.issueUrl || issueLookup) return;
+    issueLookup = fetchIssueUrl(project.path, step.issueNumber).then((url) => {
+      if (!url) return;
+      step.issueUrl = url;
+      broadcast('step_issue', { stepId: step.id, issueNumber: step.issueNumber, issueUrl: url });
+      persistRun();
+    });
+  };
 
   try {
     if (step.kind === 'prs') {
@@ -439,10 +449,13 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
 
       const recordStepIssue = (line) => {
         if (step.issueNumber) return;
-        const m = line.match(/^=== .*: issue #(\d+) ===/);
-        if (m) step.issueNumber = Number(m[1]);
+        const number = Number(line.match(/^=== .*: issue #(\d+) ===/)?.[1]);
+        if (!Number.isSafeInteger(number) || number <= 0) return;
+        step.issueNumber = number;
+        resolveStepIssueUrl();
       };
 
+      resolveStepIssueUrl();
       let lineBuf = '';
       const handleChunk = (c) => {
         lineBuf += c.toString('utf8');
@@ -492,6 +505,8 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
       }
     }
 
+    // Conserver l’URL même si le runner se termine avant la réponse de gh.
+    await issueLookup;
     const idx = state.queue.indexOf(step);
     if (run) run.afterStep(step, await allUsages(true), state.logsByStep[step.id] || '');
     else await pilotRedo(step, idx).catch((err) => console.error('Pilote :', err));

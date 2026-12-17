@@ -1,7 +1,17 @@
 // Fil d'une issue pour l'interface (lib/issues.mjs), sur le format réel des commentaires de templates/run.mjs.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildIssueThread, parseQuestions, plainBody, postIssueReply } from '../lib/issues.mjs';
+import { buildIssueThread, fetchIssueUrl, parseQuestions, plainBody, postIssueReply } from '../lib/issues.mjs';
+
+test('fetchIssueUrl : écarte les réponses sans URL HTTP(S) pour le numéro demandé', async () => {
+  for (const stdout of [
+    'réponse invalide',
+    JSON.stringify({ number: 43, url: 'https://github.com/x/y/issues/43' }),
+    JSON.stringify({ number: 42, url: 'javascript:alert(1)' }),
+  ]) {
+    assert.equal(await fetchIssueUrl('/projet', 42, async () => ({ status: 0, stdout })), null);
+  }
+});
 
 const QUESTION = `### 🤖 Auto-Improve · Question pour toi
 Une décision change fortement la correction et le code ne la tranche pas. **Réponds en commentaire**.
