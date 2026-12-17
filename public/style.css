@@ -625,7 +625,7 @@ a.btn-primary { color: var(--accent-ink); }
 .engine-advice[hidden] { display: none; }
 .tried { display: block; overflow: hidden; text-overflow: ellipsis; }
 #review-provider { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: .1rem .4rem; }
-#idea-form input, #idea-form textarea { font: inherit; color: inherit; background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; padding: .5rem .75rem; resize: vertical; }
+#idea-form textarea { font: inherit; color: inherit; background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; padding: .5rem .75rem; resize: vertical; }
 .patch-diff { height: auto; max-height: 320px; flex: none; white-space: pre; }
 
 /* ---------- Carte d'un projet ---------- */

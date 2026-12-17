@@ -4,6 +4,9 @@ const pilotModeEl = $('pilot-mode');
 const pilotBar = $('pilot-bar');
 const ideaModal = $('idea-modal');
 const ideaForm = $('idea-form');
+const ideaText = $('idea-text');
+const ideaSubmit = $('idea-submit');
+const ideaClose = ideaModal.querySelector('[data-close]');
 const patchModal = $('patch-modal');
 const patchBody = $('patch-modal-body');
 let pilotState = { mode: 'off', offer: null, hint: null };
@@ -81,24 +84,34 @@ function openIdeaModal(projectId) {
   $('idea-modal-title').textContent = `Idée pour ${project.name}`;
   $('idea-feedback').textContent = '';
   ideaModal.showModal();
-  $('idea-title').focus();
+  ideaText.focus();
 }
+
+ideaModal.addEventListener('cancel', (e) => { if (ideaSubmit.disabled) e.preventDefault(); });
 
 ideaForm.addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (ideaSubmit.disabled) return;
   const feedback = $('idea-feedback');
-  await withButtonLoading($('idea-submit'), 'Envoi…', async () => {
-    const res = await postJson('/api/idea', {
-      projectId: ideaProjectId, title: $('idea-title').value, details: $('idea-details').value,
-    });
-    if (!res.ok) {
-      feedback.textContent = res.data.error || 'Idée non enregistrée.';
-      return;
-    }
-    ideaForm.reset();
-    ideaModal.close();
-    await refreshStatus();
-  });
+  feedback.textContent = '';
+  ideaClose.disabled = true;
+  ideaText.readOnly = true;
+  let created;
+  try {
+    created = await withButtonLoading(ideaSubmit, 'Envoi…', () => postJson('/api/idea', {
+      projectId: ideaProjectId, text: ideaText.value, provider: pool, model: currentModel(),
+    }));
+  } finally {
+    ideaClose.disabled = false;
+    ideaText.readOnly = false;
+  }
+  if (!created.ok) {
+    feedback.textContent = created.data.error || 'Idée non enregistrée.';
+    return;
+  }
+  ideaForm.reset();
+  ideaModal.close();
+  await refreshStatus();
 });
 
 /* ---------- Correctifs refusés ---------- */
@@ -317,8 +330,9 @@ issueBody.addEventListener('submit', async (e) => {
 });
 
 for (const modal of [ideaModal, patchModal, issueModal]) {
-  modal.querySelector('[data-close]').addEventListener('click', () => modal.close());
-  modal.addEventListener('click', (e) => { if (e.target === modal) modal.close(); });
+  const close = () => { if (modal !== ideaModal || !ideaSubmit.disabled) modal.close(); };
+  modal.querySelector('[data-close]').addEventListener('click', close);
+  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
 }
 
 refreshPilot();

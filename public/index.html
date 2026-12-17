@@ -282,15 +282,15 @@
     <div class="modal-head">
       <div>
         <h2 id="idea-modal-title">Idée</h2>
-        <p class="muted">Créée en issue GitHub, traitée au prochain cycle « Corriger les issues »</p>
+        <p class="muted">Ton texte sera publié sur GitHub. L’IA sélectionnée peut le recevoir pour créer le titre.</p>
       </div>
       <button type="button" class="btn btn-sm" data-close>Fermer</button>
     </div>
     <form id="idea-form" class="modal-body">
-      <input id="idea-title" type="text" maxlength="200" required placeholder="Le bouton est illisible sur mobile" aria-label="Titre de l’idée">
-      <textarea id="idea-details" rows="5" maxlength="4000" placeholder="Détails (facultatif)" aria-label="Détails"></textarea>
+      <label for="idea-text">Décris ton idée</label>
+      <textarea id="idea-text" rows="5" maxlength="4000" required></textarea>
       <p id="idea-feedback" class="flag-bad" role="alert"></p>
-      <button id="idea-submit" type="submit" class="btn btn-primary">Ajouter</button>
+      <button id="idea-submit" type="submit" class="btn btn-primary">Créer l’issue GitHub</button>
     </form>
   </dialog>
 

@@ -14,6 +14,7 @@ import { ensureWorkBranch, workBranch } from './lib/git.mjs';
 import { runPrAudit } from './lib/github.mjs';
 import { getRun, listRuns, recoverRuns, saveRun } from './lib/history.mjs';
 import { securityHeaders, validateRequestSecurity } from './lib/http-security.mjs';
+import { ideaTitle, validateIdeaText } from './lib/idea.mjs';
 import { allowSleep, keepAwake } from './lib/keep-awake.mjs';
 import { buildMap } from './lib/mindmap.mjs';
 import { handleNativeLaunch } from './lib/native-launch.mjs';
@@ -977,9 +978,18 @@ async function handleRequest(req, res) {
     if (!body) return;
     const project = getProjects().find((p) => p.id === body.projectId);
     if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
-    const title = String(body.title || '').replace(/\s+/g, ' ').trim().slice(0, 200);
-    if (!title) return sendJson(res, 400, { error: 'Écris au moins un titre.' });
-    const details = String(body.details || '').trim().slice(0, 4000);
+    let title, details;
+    if (Object.hasOwn(body, 'text')) {
+      if (!validateIdeaText(body.text)) {
+        return sendJson(res, 400, { error: 'Décris ton idée en 1 à 4 000 caractères, sans caractère nul.' });
+      }
+      details = body.text;
+      title = await ideaTitle({ project, text: details, provider: body.provider, model: body.model });
+    } else {
+      title = String(body.title || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+      if (!title) return sendJson(res, 400, { error: 'Écris au moins un titre.' });
+      details = String(body.details || '').trim().slice(0, 4000);
+    }
     await runAsync('gh', ['label', 'create', 'source:auto-improve', '--color', 'EDEDED', '--force'], project.path);
     const created = await runAsync(
       'gh',
