@@ -80,6 +80,7 @@ function openIdeaModal(projectId) {
   ideaProjectId = projectId;
   $('idea-modal-title').textContent = `Idée pour ${project.name}`;
   $('idea-feedback').textContent = '';
+  $('idea-feedback').className = 'flag-bad';
   ideaModal.showModal();
   $('idea-title').focus();
 }
@@ -92,11 +93,18 @@ ideaForm.addEventListener('submit', async (e) => {
       projectId: ideaProjectId, title: $('idea-title').value, details: $('idea-details').value,
     });
     if (!res.ok) {
+      feedback.className = 'flag-bad';
       feedback.textContent = res.data.error || 'Idée non enregistrée.';
       return;
     }
     ideaForm.reset();
-    ideaModal.close();
+    // La fenêtre reste ouverte pour proposer l'issue créée (gh renvoie son URL).
+    const url = res.data.url ? safeUrl(res.data.url) : '#';
+    const number = url.match(/\/issues\/(\d+)$/)?.[1];
+    feedback.className = 'flag-ok';
+    feedback.innerHTML = url === '#'
+      ? 'Idée enregistrée en issue GitHub.'
+      : `Idée enregistrée : <a href="${esc(url)}" target="_blank" rel="noreferrer">ouvrir l’issue${number ? ` #${esc(number)}` : ''} sur GitHub ↗</a>`;
     await refreshStatus();
   });
 });
