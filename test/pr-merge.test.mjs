@@ -34,3 +34,24 @@ test('mergePr remonte l’erreur de gh', async () => {
   const r = await mergePr('.', 5, 'merge', fake(open, { status: 1, stdout: '', stderr: 'checks requis' }).run);
   assert.deepEqual(r, { ok: false, error: 'checks requis' });
 });
+
+import { prFixPrompt, runPrFix } from '../lib/pr-fix.mjs';
+
+test('prFixPrompt mentionne conflits et tests', () => {
+  const pr = { number: 7, title: 'T', headRefName: 'feat', baseRefName: 'main' };
+  const p = prFixPrompt({ name: 'X' }, pr, { conflicts: ['a.js'], checks: '', hasTests: true });
+  assert.match(p, /conflits dans : a\.js/);
+  assert.match(p, /npm test/);
+});
+
+test('runPrFix refuse un fork, agy, un numéro invalide et respecte la simulation', async () => {
+  const logs = [];
+  const opts = { appendLog: (_, t) => logs.push(t), dryRun: true };
+  const project = { name: 'X', path: '.' };
+  const view = (o) => async () => ({ status: 0, stdout: JSON.stringify({ number: 7, title: 'T', state: 'OPEN', headRefName: 'feat', baseRefName: 'main', isCrossRepository: false, ...o }), stderr: '' });
+  assert.equal((await runPrFix(project, 's', 'x', opts, view())).outcome, 'échec');
+  assert.equal((await runPrFix(project, 's', 7, { ...opts, provider: 'agy' }, view())).outcome, 'échec');
+  assert.equal((await runPrFix(project, 's', 7, opts, view({ isCrossRepository: true }))).outcome, 'échec');
+  assert.equal((await runPrFix(project, 's', 7, opts, view({ headRefName: 'a b' }))).outcome, 'échec');
+  assert.equal((await runPrFix(project, 's', 7, opts, view())).outcome, 'simulation');
+});

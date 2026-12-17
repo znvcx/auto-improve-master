@@ -687,7 +687,12 @@ function renderOpenItems(p) {
     const dossier = isAutoIssue(i) ? `<button type="button" class="btn btn-sm" data-act="issue" data-issue="${number}">${issueStateLabel(i) ? 'Répondre' : 'Dossier'}</button> ` : '';
     return `<li class="open-item"><b>#${number}</b><span><a href="${esc(safeUrl(i.url))}" target="_blank" rel="noreferrer" title="${esc(i.title)}">${esc(i.title)}</a>${issueStateBadge(i)}${renderTried(i, off)}</span><span class="open-actions">${dossier}${action}</span></li>`;
   }).join('');
-  const prs = p.openPrs.map((pr) => `<li class="open-item"><b>PR ${pr.number}</b><span><a href="${esc(safeUrl(pr.url))}" target="_blank" rel="noreferrer" title="${esc(pr.headRefName)} → ${esc(pr.baseRefName)}">${esc(pr.title)}</a></span><span class="muted">${pr.isDraft ? 'Brouillon' : `<button type="button" class="btn btn-sm" data-act="merge-pr" data-pr="${esc(pr.number)}" ${off}>Fusionner</button>`}</span></li>`).join('');
+  const prs = p.openPrs.map((pr) => {
+    const num = esc(pr.number);
+    const merge = pr.isDraft ? '<span class="muted">Brouillon</span>' : `<button type="button" class="btn btn-sm" data-act="merge-pr" data-pr="${num}" ${off}>Fusionner</button>`;
+    const fix = `<button type="button" class="btn btn-sm btn-primary" data-act="fix-pr" data-pr="${num}" title="Un moteur IA résout les conflits, corrige les défauts et pousse sur la branche de la PR" ${off}>Corriger</button>`;
+    return `<li class="open-item"><b>PR ${num}</b><span><a href="${esc(safeUrl(pr.url))}" target="_blank" rel="noreferrer" title="${esc(pr.headRefName)} → ${esc(pr.baseRefName)}">${esc(pr.title)}</a></span><span class="open-actions">${fix}${merge}</span></li>`;
+  }).join('');
   const fixAll = p.autoIssuesCount > 1
     ? `<button type="button" class="btn btn-sm btn-primary" data-act="fix-all" ${off}>Corriger les ${p.autoIssuesCount} issues</button>`
     : '';
@@ -886,6 +891,7 @@ projectsEl.addEventListener('click', (e) => {
   } else if (act === 'fix') startSingleRun({ ...one, specificIssue: Number(btn.dataset.issue) }, null, btn);
   else if (act === 'fix-all') startSingleRun({ ...one, runIssues: true, maxIssues: Math.min(10, p.autoIssuesCount) }, null, btn);
   else if (act === 'audit') startSingleRun({ ...one, runPrs: true }, null, btn);
+  else if (act === 'fix-pr') startSingleRun({ ...one, fixPr: Number(btn.dataset.pr) }, null, btn);
   else if (act === 'merge-pr') mergePrProject(p, Number(btn.dataset.pr), btn);
   else if (act === 'commit') commitProject(p, btn);
   else if (act === 'push') pushProject(p, btn);

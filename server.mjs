@@ -12,6 +12,7 @@ import { getCodexUsage } from './lib/codex.mjs';
 import { runAsync, runSync, spawnStreaming } from './lib/exec.mjs';
 import { ensureWorkBranch, workBranch } from './lib/git.mjs';
 import { mergePr, runPrAudit } from './lib/github.mjs';
+import { runPrFix } from './lib/pr-fix.mjs';
 import { getRun, listRuns, recoverRuns, saveRun } from './lib/history.mjs';
 import { securityHeaders, validateRequestSecurity } from './lib/http-security.mjs';
 import { ideaTitle, validateIdeaText } from './lib/idea.mjs';
@@ -405,13 +406,20 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
 
   try {
     if (step.kind === 'prs') {
-      const res = await runPrAudit(project, step.id, step.dryRun, {
+      const res = await (step.prFix ? runPrFix(project, step.id, step.prFix, {
+        appendLog,
+        setActiveChild: onStepChild,
+        provider: step.provider,
+        model: step.model,
+        dryRun: step.dryRun,
+        onUsage: (entries) => recordStepTokenUsage(step, entries),
+      }) : runPrAudit(project, step.id, step.dryRun, {
         appendLog,
         setActiveChild: onStepChild,
         provider: step.provider,
         model: step.model,
         onUsage: (entries) => recordStepTokenUsage(step, entries),
-      });
+      }));
       step.durationMs = Date.now() - t0;
       step.status = res.outcome === 'échec' ? 'failed' : 'done';
       step.outcome = res.outcome;
@@ -1101,7 +1109,7 @@ async function handleRequest(req, res) {
       if (!body) return;
       const projects = getProjects();
       // La simulation et les lancements ciblés ne bouclent jamais.
-      const single = body.dryRun || body.specificIssue || body.specificTask || body.retryPatch;
+      const single = body.dryRun || body.fixPr || body.specificIssue || body.specificTask || body.retryPatch;
       const stop = single ? null : parseUntil(body.until);
       if (stop?.error) return sendJson(res, 400, { error: stop.error });
       const run = stop && new UntilRun(stop.until, body, projects);
@@ -1110,7 +1118,7 @@ async function handleRequest(req, res) {
       const unreadable = run && checkReadable(stop.until, queue, await allUsages(true));
       if (unreadable) return sendJson(res, 400, { error: unreadable });
       // Seul un cycle complet et réel sert de modèle au pilote.
-      if (!body.dryRun && !body.specificIssue && !body.specificTask && !body.retryPatch) {
+      if (!body.dryRun && !body.fixPr && !body.specificIssue && !body.specificTask && !body.retryPatch) {
         // Le pilote rejoue un seul tour : une date de fin passée n'aurait plus de sens.
         const { until, ...replay } = body;
         pilot.lastRun = replay;
