@@ -270,7 +270,8 @@ function fmtElapsed(ms) {
 
 function baseTitle() {
   const names = projectsData.map((p) => p.name).filter(Boolean).join(', ');
-  return names ? `Auto-Improve Master — ${names}` : 'Auto-Improve Master';
+  const title = 'Auto-Improve Master (AIM)';
+  return names ? `${title} — ${names}` : title;
 }
 
 function updateBanner() {
@@ -281,7 +282,7 @@ function updateBanner() {
     statusHeadline.textContent = `En attente — reprise ${fmtClock(waiting.at)}`;
     statusSubline.textContent = `${waiting.reason}. Ne ferme pas la fenêtre.`;
     statusTimer.hidden = false;
-    document.title = '⏸ En attente — Auto-Improve Master';
+    document.title = '⏸ En attente — AIM';
     return;
   }
 
@@ -300,7 +301,7 @@ function updateBanner() {
     statusSubline.textContent = "Ne ferme pas la fenêtre pendant l'exécution.";
     statusTimer.hidden = false;
     if (runStartedAt) statusTimer.textContent = fmtElapsed(Date.now() - runStartedAt);
-    document.title = `⏳ (${done + actives.length}/${queue.length}) Auto-Improve Master`;
+    document.title = `⏳ (${done + actives.length}/${queue.length}) AIM`;
     return;
   }
 
@@ -325,17 +326,17 @@ function updateBanner() {
     statusBanner.className = 'status status-err';
     statusHeadline.textContent = `Terminé avec ${failed} échec(s)`;
     statusSubline.textContent = `${commits} succès · ${failed} échec(s) · ${queue.length} étape(s) au total.${shutdownSuffix}`;
-    document.title = `❌ Terminé (${failed} échec) — Auto-Improve Master`;
+    document.title = `❌ Terminé (${failed} échec) — AIM`;
   } else if (skipped > 0) {
     statusBanner.className = 'status status-warn';
     statusHeadline.textContent = "Cycle arrêté par l'utilisateur";
     statusSubline.textContent = `${commits} succès · ${skipped} étape(s) annulée(s).${shutdownSuffix}`;
-    document.title = '⏹ Arrêté — Auto-Improve Master';
+    document.title = '⏹ Arrêté — AIM';
   } else {
     statusBanner.className = 'status status-done';
     statusHeadline.textContent = 'Cycle terminé avec succès';
     statusSubline.textContent = `${commits} commit(s)/déploiement(s) · ${queue.length} étape(s) traitée(s).${shutdownSuffix}`;
-    document.title = '✅ Terminé — Auto-Improve Master';
+    document.title = '✅ Terminé — AIM';
   }
 }
 

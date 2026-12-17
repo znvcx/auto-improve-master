@@ -1,4 +1,4 @@
-# Auto-Improve Master
+# Auto-Improve Master (AIM)
 
 Une IA (Claude, ChatGPT ou Gemini) qui améliore tes projets **par petites touches, une à la fois** : corriger un bug, combler une faille, ajouter un test, mettre la doc à jour… Chaque changement est vérifié par tes propres tests puis enregistré dans un commit sur ta machine. **Rien n'est envoyé sur GitHub sans ton clic.**
 
