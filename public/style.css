@@ -294,6 +294,7 @@ a.btn-primary { color: var(--accent-ink); }
 .flags { display: flex; flex-wrap: wrap; gap: .3rem .5rem; align-items: center; font-size: .8rem; color: var(--muted); }
 .flag-warn { color: var(--warn); font-weight: 600; }
 .flag-bad { color: var(--bad); font-weight: 600; }
+.flag-ok { color: var(--ok); font-weight: 600; }
 .counts { display: flex; gap: .35rem; }
 .count {
   display: grid;

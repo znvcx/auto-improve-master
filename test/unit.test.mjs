@@ -1351,14 +1351,14 @@ import { parseQuotaMarkerLine, QUOTA_MARKER } from '../lib/queue.mjs';
 import { claudeTrustStatus } from '../lib/setup.mjs';
 
 /** Dépôt jetable avec le vrai run.mjs, une tâche, et un faux moteur (script préchargé) décrit par `fakeSource`. */
-function runnerRepo(t, fakeSource, { sensitive = false } = {}) {
+function runnerRepo(t, fakeSource, { sensitive = false, checks = [], checkTimeoutMs } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-moteur-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const runnerDir = path.join(dir, 'scripts', 'auto-improve');
   fs.mkdirSync(runnerDir, { recursive: true });
   fs.copyFileSync(path.join(import.meta.dirname, '..', 'templates', 'run.mjs'), path.join(runnerDir, 'run.mjs'));
   fs.writeFileSync(path.join(runnerDir, 'tasks.json'), JSON.stringify([{ id: 't1', area: 'bugs', title: 'Essai', focus: 'x', sensitive }, { id: 't2', area: 'bugs', title: 'Suite', focus: 'y' }]));
-  fs.writeFileSync(path.join(runnerDir, 'config.json'), JSON.stringify({ name: 'Essai', protected: [], allowedBash: [], checks: [] }));
+  fs.writeFileSync(path.join(runnerDir, 'config.json'), JSON.stringify({ name: 'Essai', protected: [], allowedBash: [], checks, checkTimeoutMs }));
   fs.writeFileSync(path.join(dir, '.gitignore'), '.auto-improve/\n');
   fs.writeFileSync(path.join(dir, 'exemple.txt'), 'base\n');
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
@@ -1467,6 +1467,28 @@ test('quota du relecteur : la tâche est arrêtée comme un quota épuisé, au n
   assert.match(res.stdout, /=== Résultat : quota épuisé ===/);
   assert.equal(parseQuotaMarkerLine(res.stdout.split('\n').find((l) => l.includes(QUOTA_MARKER)))?.provider, 'codex');
   assert.equal(git('status', '--porcelain'), '');
+});
+
+test('vérification bloquée : arrêtée au délai, correctif conservé sans seconde tentative', (t) => {
+  const hang = `"${process.execPath}" -e "setInterval(() => {}, 1000)"`;
+  const { run, git, dir } = runnerRepo(t, fakeEngines({ author: WRITE_AUTHOR }), { checks: [{ label: 'Tests', command: hang }], checkTimeoutMs: 1500 });
+  const started = Date.now();
+  const res = run();
+  assert.ok(Date.now() - started < 15_000, 'le runner rend la main');
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stdout, /Tests : délai dépassé/);
+  assert.doesNotMatch(res.stdout, /Nouvelle tentative/);
+  assert.equal(git('status', '--porcelain'), '');
+  assert.equal(git('rev-list', '--count', 'HEAD').trim(), '1');
+  assert.equal(fs.readdirSync(path.join(dir, '.auto-improve', 'patches')).filter((f) => f.endsWith('.json')).length, 1);
+});
+
+test('vérification : l’entrée standard est fermée, une commande qui la lit ne bloque pas', (t) => {
+  const readsStdin = `"${process.execPath}" -e "process.stdin.resume(); process.stdin.on('end', () => process.exit(0))"`;
+  const { run, git } = runnerRepo(t, fakeEngines({ author: WRITE_AUTHOR }), { checks: [{ label: 'Tests', command: readsStdin, timeoutMs: 5000 }] });
+  const res = run();
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(git('rev-list', '--count', 'HEAD').trim(), '2');
 });
 
 test('parseQuotaMarkerLine : moteur inconnu ou JSON abîmé ignorés', () => {

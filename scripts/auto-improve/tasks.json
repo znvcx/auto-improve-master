@@ -19,7 +19,7 @@
     "area": "bugs",
     "title": "File d'exécution, SSE et arrêt propre",
     "scope": "fix",
-    "focus": "Relis server.mjs, lib/queue.mjs, lib/pilot.mjs, lib/until.mjs, lib/server-control.mjs, lib/wrapup.mjs et lib/shutdown.mjs : vérifie la cohérence de la file (round-robin, arrêt demandé, nettoyage des verrous/processus enfants, reconnexion SSE, gestion des requêtes concurrentes et limites de taille de corps JSON)."
+    "focus": "Relis server.mjs, lib/queue.mjs, lib/pilot.mjs, lib/until.mjs, lib/server-control.mjs, lib/wrapup.mjs, lib/shutdown.mjs et lib/keep-awake.mjs : vérifie la cohérence de la file (round-robin, arrêt demandé, nettoyage des verrous/processus enfants, reconnexion SSE, gestion des requêtes concurrentes et limites de taille de corps JSON)."
   },
   {
     "id": "bugs-git-github-deploy",
@@ -40,14 +40,14 @@
     "area": "qualité",
     "title": "Gestion des erreurs et code mort",
     "scope": "fix",
-    "focus": "Cherche les catch vides, erreurs avalées sans retour clair, promesses non attendues et fonctions/imports inutilisés dans server.mjs, lib/*.mjs, templates/run.mjs, scripts/sync-runners.mjs et public/app.js."
+    "focus": "Cherche les catch vides, erreurs avalées sans retour clair, promesses non attendues et fonctions/imports inutilisés dans server.mjs, lib/*.mjs, templates/run.mjs, scripts/sync-runners.mjs, scripts/doctor.mjs, scripts/add-project.mjs et public/app.js. Vérifie en particulier les sous-processus : requêtes app-server de lib/codex.mjs (délai, erreur JSON-RPC, fermeture sans réponse), processus PowerShell de lib/keep-awake.mjs (sortie inattendue, échec signalé), et code de sortie de scripts/doctor.mjs."
   },
   {
     "id": "tests-unitaires",
     "area": "tests",
     "title": "Tests manquants (node:test)",
     "scope": "fix",
-    "focus": "Lis test/unit.test.mjs pour suivre le style existant, puis ajoute des tests node:test pour des fonctions non ou peu couvertes dans lib/ (projects.mjs, git.mjs, github.mjs, deploy.mjs, shutdown.mjs, token-usage.mjs, subagents.mjs, updater.mjs, wrapup.mjs, setup-routes.mjs, pilot.mjs, until.mjs, mindmap.mjs). Ajoute uniquement des tests, sauf bug avéré."
+    "focus": "Lis test/unit.test.mjs pour suivre le style existant, puis ajoute des tests node:test pour des fonctions non ou peu couvertes dans lib/ (projects.mjs, git.mjs, github.mjs, deploy.mjs, shutdown.mjs, token-usage.mjs, subagents.mjs, updater.mjs, wrapup.mjs, setup-routes.mjs, pilot.mjs, until.mjs, mindmap.mjs, codex.mjs avec codexRequest, getCodexUsage et le repli de getCodexModels, keep-awake.mjs) et pour scripts/doctor.mjs (bilan et code de sortie). Ajoute uniquement des tests, sauf bug avéré."
   },
   {
     "id": "ux-interface",
