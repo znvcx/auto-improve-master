@@ -12,6 +12,7 @@ const runIssuesInput = $('run-issues');
 const runPrsInput = $('run-prs');
 const dryRunInput = $('dry-run');
 const shutdownInput = $('shutdown');
+const keepAwakeInput = $('keep-awake');
 const reviewInput = $('review');
 const reviewProviderInput = $('review-provider');
 const untilTypeInput = $('until-type');
@@ -641,12 +642,17 @@ function isAutoIssue(issue) {
 
 /* Une issue déjà tentée n'est plus reprise toute seule : on dit pourquoi, et quoi faire. */
 function renderTried(issue, off) {
+  const r = issue.retrying;
+  if (r) {
+    const text = `Échec ${r.failures}/${r.max} : sera reprise avec plus de moyens au prochain cycle. ${r.detail}`;
+    return `<small class="tried flag-warn" title="${esc(text)}">${esc(text)}</small>`;
+  }
   const t = issue.tried;
   if (!t) return '';
   const date = new Date(t.date).toLocaleDateString('fr-FR');
   const text = t.outcome === 'commit'
     ? `Corrigée le ${date}, à pousser`
-    : `Abandonnée le ${date} (${t.outcome}) : plus reprise automatiquement. ${t.detail || ''}`;
+    : `Échecs répétés, dernier le ${date} (${t.outcome}) : plus reprise automatiquement. ${t.detail || ''}`;
   const retry = t.patchId
     ? ` <button type="button" class="btn btn-sm" data-act="retry" data-patch="${esc(t.patchId)}" ${off}>Réessayer avec le correctif refusé</button>`
     : '';
@@ -681,7 +687,7 @@ function renderOpenItems(p) {
     const dossier = isAutoIssue(i) ? `<button type="button" class="btn btn-sm" data-act="issue" data-issue="${number}">${issueStateLabel(i) ? 'Répondre' : 'Dossier'}</button> ` : '';
     return `<li class="open-item"><b>#${number}</b><span><a href="${esc(safeUrl(i.url))}" target="_blank" rel="noreferrer" title="${esc(i.title)}">${esc(i.title)}</a>${issueStateBadge(i)}${renderTried(i, off)}</span><span class="open-actions">${dossier}${action}</span></li>`;
   }).join('');
-  const prs = p.openPrs.map((pr) => `<li class="open-item"><b>PR ${pr.number}</b><span><a href="${esc(safeUrl(pr.url))}" target="_blank" rel="noreferrer" title="${esc(pr.headRefName)} → ${esc(pr.baseRefName)}">${esc(pr.title)}</a></span><span class="muted">${pr.isDraft ? 'Brouillon' : 'Ouverte'}</span></li>`).join('');
+  const prs = p.openPrs.map((pr) => `<li class="open-item"><b>PR ${pr.number}</b><span><a href="${esc(safeUrl(pr.url))}" target="_blank" rel="noreferrer" title="${esc(pr.headRefName)} → ${esc(pr.baseRefName)}">${esc(pr.title)}</a></span><span class="muted">${pr.isDraft ? 'Brouillon' : `<button type="button" class="btn btn-sm" data-act="merge-pr" data-pr="${esc(pr.number)}" ${off}>Fusionner</button>`}</span></li>`).join('');
   const fixAll = p.autoIssuesCount > 1
     ? `<button type="button" class="btn btn-sm btn-primary" data-act="fix-all" ${off}>Corriger les ${p.autoIssuesCount} issues</button>`
     : '';
@@ -816,6 +822,18 @@ async function pushProject(p, btn) {
   });
 }
 
+async function mergePrProject(p, number, btn) {
+  const pr = p.openPrs.find((x) => x.number === number);
+  if (!pr) return;
+  const ok = window.confirm(`Fusionner la PR #${number} « ${pr.title} » dans ${pr.baseRefName} sur GitHub ?\n\nLa fusion est faite sur GitHub (commit de fusion) et ne peut pas être annulée d'ici.`);
+  if (!ok) return;
+  await withButtonLoading(btn, 'Fusion…', async () => {
+    const res = await postJson('/api/pr-merge', { projectId: p.id, number });
+    showError(res.ok ? '' : (res.data.error || 'Échec de la fusion.'));
+    await refreshStatus();
+  });
+}
+
 async function deployProject(p, btn) {
   let version = null;
   if (p.deployType === 'yunohost') {
@@ -868,6 +886,7 @@ projectsEl.addEventListener('click', (e) => {
   } else if (act === 'fix') startSingleRun({ ...one, specificIssue: Number(btn.dataset.issue) }, null, btn);
   else if (act === 'fix-all') startSingleRun({ ...one, runIssues: true, maxIssues: Math.min(10, p.autoIssuesCount) }, null, btn);
   else if (act === 'audit') startSingleRun({ ...one, runPrs: true }, null, btn);
+  else if (act === 'merge-pr') mergePrProject(p, Number(btn.dataset.pr), btn);
   else if (act === 'commit') commitProject(p, btn);
   else if (act === 'push') pushProject(p, btn);
   else if (act === 'deploy') deployProject(p, btn);
@@ -1438,6 +1457,7 @@ async function refreshStatus() {
     }
     projectsData = data.projects || [];
     shutdownInput.checked = Boolean(data.shutdownOnFinish);
+    keepAwakeInput.checked = Boolean(data.keepAwake);
     setRunningUi(Boolean(data.running));
     renderProjects();
   } catch {
@@ -1484,6 +1504,14 @@ shutdownInput.addEventListener('change', async () => {
   const res = await postJson('/api/shutdown-on-finish', { enabled: next });
   shutdownInput.checked = res.ok ? Boolean(res.data.enabled) : !next;
   shutdownInput.disabled = false;
+});
+
+keepAwakeInput.addEventListener('change', async () => {
+  const next = keepAwakeInput.checked;
+  keepAwakeInput.disabled = true;
+  const res = await postJson('/api/keep-awake', { enabled: next });
+  keepAwakeInput.checked = res.ok ? Boolean(res.data.enabled) : !next;
+  keepAwakeInput.disabled = false;
 });
 
 btnCancelShutdown.addEventListener('click', async () => {

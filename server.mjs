@@ -11,7 +11,7 @@ import { getClaudeUsage } from './lib/claude-usage.mjs';
 import { getCodexUsage } from './lib/codex.mjs';
 import { runAsync, runSync, spawnStreaming } from './lib/exec.mjs';
 import { ensureWorkBranch, workBranch } from './lib/git.mjs';
-import { runPrAudit } from './lib/github.mjs';
+import { mergePr, runPrAudit } from './lib/github.mjs';
 import { getRun, listRuns, recoverRuns, saveRun } from './lib/history.mjs';
 import { securityHeaders, validateRequestSecurity } from './lib/http-security.mjs';
 import { ideaTitle, validateIdeaText } from './lib/idea.mjs';
@@ -98,6 +98,7 @@ function recordStepTokenUsage(step, entries) {
 }
 
 const pilot = await loadPilot(PILOT_FILE);
+if (pilot.keepAwake) keepAwake();
 let pilotOffer = null; // suggestion en attente d'une réponse
 let saveChain = Promise.resolve();
 let saveTimer = null;
@@ -676,7 +677,7 @@ async function finishRun() {
   await persistRun(true);
   state.running = false;
   state.waiting = null;
-  allowSleep();
+  if (!pilot.keepAwake) allowSleep();
   if (pilotOffer?.kind === 'switch' && !pilotOffer.redo) setOffer(null);
 
   broadcast('run_end', { queue: state.queue, finishedAt: state.finishedAt, stopReason: state.stopReason });
@@ -845,6 +846,7 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, {
       running: state.running,
       shutdownOnFinish: state.shutdownOnFinish,
+      keepAwake: pilot.keepAwake,
       projects,
     });
   }
@@ -998,6 +1000,17 @@ async function handleRequest(req, res) {
     );
     if (created.status !== 0) return sendJson(res, 500, { error: (created.stderr || 'gh issue create en échec').trim() });
     return sendJson(res, 200, { ok: true, url: created.stdout.trim() });
+  }
+
+  // Interrupteur « Empêcher la veille » : bloque la mise en veille tant que l'outil tourne, même au repos.
+  if (req.method === 'POST' && url.pathname === '/api/keep-awake') {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    pilot.keepAwake = Boolean(body.enabled);
+    if (pilot.keepAwake) keepAwake();
+    else if (!state.running) allowSleep();
+    await persistPilot();
+    return sendJson(res, 200, { ok: true, enabled: pilot.keepAwake });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/shutdown-on-finish') {
@@ -1345,6 +1358,23 @@ async function handleRequest(req, res) {
         output: (commitRes.stdout || commitRes.stderr || '').trim(),
         error: commitRes.status === 0 ? undefined : (commitRes.stderr || commitRes.stdout || 'git commit en échec').trim(),
       });
+    } finally {
+      state.maintenance = false;
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/pr-merge') {
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Impossible pendant une exécution ou une opération de maintenance.' });
+    }
+    state.maintenance = true;
+    try {
+      const body = await readJsonBody(req, res);
+      if (!body) return;
+      const project = getProjects().find((p) => p.id === body.projectId);
+      if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+      const result = await mergePr(project.path, body.number, body.method || 'merge');
+      return sendJson(res, result.ok ? 200 : 400, result);
     } finally {
       state.maintenance = false;
     }

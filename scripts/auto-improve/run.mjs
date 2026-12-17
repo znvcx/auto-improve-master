@@ -720,13 +720,31 @@ function publishFindings(task) {
 const ISSUE_SOURCE = 'source:auto-improve';
 
 // Un moteur coupé en route (quota, délai, panne) n'a pas jugé l'issue : elle est reprise, trois fois au plus.
+// Une issue en échec n'est pas abandonnée : elle est reprise avec plus de moyens (voir task.failures) jusqu'à MAX_ISSUE_FAILURES échecs.
+const MAX_ISSUE_FAILURES = CONFIG.maxIssueFailures ?? 6;
+
+// Nombre d'échecs jugés (ni coupure, ni quota, ni attente) depuis la dernière correction réussie, par issue.
+function issueFailures(history) {
+  const failures = new Map();
+  for (const h of history) {
+    if (h.quota || h.waiting || h.interrupted) continue;
+    failures.set(h.id, h.outcome === 'échec' ? (failures.get(h.id) ?? 0) + 1 : 0);
+  }
+  return failures;
+}
+
 function triedIssues(history) {
   const cuts = new Map();
+  const failures = issueFailures(history);
   const tried = new Set();
   for (const h of history) {
     if (h.quota || h.waiting) continue; // coupée par le quota, ou en attente d'une réponse : l'issue n'a pas été jugée
     if (h.interrupted) cuts.set(h.id, (cuts.get(h.id) ?? 0) + 1);
-    if (!h.interrupted || cuts.get(h.id) >= 3) tried.add(h.id);
+    if (h.interrupted ? cuts.get(h.id) >= 3 : h.outcome !== 'échec') tried.add(h.id);
+  }
+  for (const [id, n] of failures) {
+    if (n >= MAX_ISSUE_FAILURES) tried.add(id);
+    else if (n > 0) tried.delete(id);
   }
   return tried;
 }
@@ -743,19 +761,26 @@ async function pickIssue(number, state) {
     ghOrThrow(['issue', 'list', '--state', 'open', '--label', ISSUE_SOURCE, '--limit', '200', '--json', 'number,title,body,labels,comments']),
   );
   let issue;
+  const failures = issueFailures(state.history);
   if (number) {
     issue = issues.find((i) => i.number === Number(number));
   } else {
     const tried = triedIssues(state.history);
-    issue = issues.sort((a, b) => a.number - b.number).find((i) => !tried.has(`issue-${i.number}`) && !parkedIssue(i));
+    // Les issues jamais tentées passent avant celles déjà en échec : une issue difficile ne bloque pas les autres.
+    issue = issues
+      .sort((a, b) => ((failures.get(`issue-${a.number}`) ?? 0) - (failures.get(`issue-${b.number}`) ?? 0)) || a.number - b.number)
+      .find((i) => !tried.has(`issue-${i.number}`) && !parkedIssue(i));
   }
   if (!issue) return null;
+  const failureCount = failures.get(`issue-${issue.number}`) ?? 0;
+  const lastFailure = failureCount ? [...state.history].reverse().find((h) => h.id === `issue-${issue.number}` && h.outcome === 'échec') : null;
   return {
+    failures: failureCount,
     id: `issue-${issue.number}`,
     issue: issue.number,
     area: 'issue',
     title: `#${issue.number} ${issue.title}`,
-    focus: `Issue GitHub #${issue.number} : corrige le problème qu'elle décrit. Si le problème n'existe pas ou ne peut pas être corrigé sans risque, ne modifie rien et explique-le.\n\n${issue.body || ''}`,
+    focus: `Issue GitHub #${issue.number} : corrige le problème qu'elle décrit. Si le problème n'existe pas ou ne peut pas être corrigé sans risque, ne modifie rien et explique-le.${failureCount ? `\n\nATTENTION : ${failureCount} tentative(s) précédente(s) ont échoué${lastFailure?.detail ? ` (dernier motif : ${lastFailure.detail})` : ''}. Ne refais pas la même erreur : avance par étapes, en livrant d'abord la plus petite partie utile, complète et vérifiée par les tests.` : ''}\n\n${issue.body || ''}`,
     scope: 'fix',
     sensitive: true,
     ctx: { body: issue.body || '', comments: issue.comments ?? [] },
@@ -943,7 +968,10 @@ function investigationPrompt(task, framing, answers) {
   const ask = INTERACTION === 'none' && framing.risque !== 'eleve'
     ? '\nL\'humain ne sera pas sollicité sur cette issue : n\'utilise jamais le statut "decision_humaine" ; écris l\'hypothèse de travail la plus sûre.\n'
     : '';
-  return `Tu es l'ENQUÊTEUR du projet ${CONFIG.name} (${CONFIG.stack}). Lis ${CONFIG.contextFile} en premier. Tu ne corriges rien et tu ne modifies aucun fichier : tu prépares le travail de celui qui corrigera.
+  const failed = task.failures >= 3
+    ? `\nLes ${task.failures} corrections précédentes de cette issue ont échoué. Cherche pourquoi dans le code, puis choisis soit "decouper" (sous-issues autonomes plus petites, pour finir par réussir étape par étape), soit "corriger" avec un plan limité à la première étape.\n`
+    : '';
+  return `Tu es l'ENQUÊTEUR du projet ${CONFIG.name} (${CONFIG.stack}). Lis ${CONFIG.contextFile} en premier. Tu ne corriges rien et tu ne modifies aucun fichier : tu prépares le travail de celui qui corrigera.${failed}
 
 Issue GitHub ${task.title}
 
@@ -1123,7 +1151,8 @@ async function runIssuePipeline(task, logPath, { reuse = false } = {}) {
     saveIssueCache(n, { ...cache, framing });
     postComment(n, framingComment(framing, framer));
   }
-  const tier = tierFor(framing);
+  // Après deux échecs, on met plus d'efforts : palier le plus élevé.
+  const tier = task.failures >= 2 ? 'difficile' : tierFor(framing);
   const meta = { taille: framing.taille, risque: framing.risque, palier: tier, questions: framing.questions.length };
   const modelNote = routeModel(tier);
   meta.modele = `${PROVIDER}:${MODEL}`;
@@ -1198,6 +1227,7 @@ async function main() {
   }
 
   const patch = option('retry') !== undefined ? loadPatch(option('retry')) : null;
+  let autoPatch = null;
   const issueNumber = patch?.issue ?? option('issue');
   const issueMode = flag('issues') || issueNumber !== undefined;
   const forced = issueMode ? true : (patch?.taskId ?? option('task'));
@@ -1212,7 +1242,15 @@ async function main() {
           : 'Aucune issue auto-improve à corriger (toutes ont déjà été tentées, ou attendent une réponse).',
       );
     }
-    say(`\n=== ${CONFIG.name} : issue #${task.issue} ===`);
+    say(`\n=== ${CONFIG.name} : issue #${task.issue}${task.failures ? ` (reprise après ${task.failures} échec(s))` : ''} ===`);
+    // Reprise après échec : le dernier correctif refusé repart avec la consigne, pour ne pas tout recommencer.
+    if (task.failures && !patch) {
+      try {
+        const last = fs.existsSync(PATCH_DIR) ? fs.readdirSync(PATCH_DIR).filter((f) => f.endsWith('.json')).sort().reverse()
+          .map((f) => JSON.parse(fs.readFileSync(path.join(PATCH_DIR, f), 'utf8'))).find((m) => m.issue === task.issue) : null;
+        if (last) autoPatch = loadPatch(last.id);
+      } catch { /* sans correctif précédent : reprise à zéro */ }
+    }
   } else {
     if (forced) {
       index = TASKS.findIndex((t) => t.id === forced);
@@ -1391,7 +1429,7 @@ ${failOutput}`);
       pipelineMeta = piped?.meta ?? null;
     }
     if (!stopped && !quotaHit) {
-      rejected = await attempt(patch, true);
+      rejected = await attempt(patch ?? autoPatch, true);
       if (rejected) {
         say('Nouvelle tentative avec les propositions de la contre-expertise …');
         await attempt(rejected, false);
@@ -1446,6 +1484,7 @@ ${failOutput}`);
   // En cas d'échec, on n'avance pas next pour ne pas sauter d'axe lors d'un incident passager.
   if (rejected?.id && outcome === 'commit') removePatch(rejected.id);
   if (patch && outcome === 'commit') removePatch(patch.id);
+  if (autoPatch && outcome === 'commit') removePatch(autoPatch.id);
   // Deux échecs d'affilée : le sous-agent ne passera pas, et le rejouer ne ferait que consommer et recréer des constats.
   const last = state.history.at(-1);
   const stuck = outcome === 'échec' && !interrupted && last?.id === task.id && last.outcome === 'échec' && !last.interrupted;

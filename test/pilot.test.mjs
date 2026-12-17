@@ -47,7 +47,7 @@ test('quotaView : agy lit les fenêtres tierces pour un modèle claude ou gpt', 
 test('loadPilot : fichier absent, illisible ou aux champs invalides', async () => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'aim-pilot-'));
   try {
-    const defaults = { mode: 'off', lastRun: null, handled: [], launched: {} };
+    const defaults = { mode: 'off', keepAwake: false, lastRun: null, handled: [], launched: {} };
     assert.deepEqual(await loadPilot(path.join(dir, 'absent.json')), defaults);
     const broken = path.join(dir, 'broken.json');
     await fsp.writeFile(broken, '{pas du json');

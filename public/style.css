@@ -137,6 +137,13 @@ a.btn-primary { color: var(--accent-ink); }
   border-bottom: 1px solid var(--line);
   flex-wrap: wrap;
 }
+/* L'état de l'outil se lit d'un coup d'œil : fond teinté en exécution, vert à la fin, rouge en erreur, neutre au repos. */
+.topbar { transition: background-color .3s; }
+.topbar:has(.status-running) { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); border-bottom: 3px solid var(--accent); }
+.topbar:has(.status-done) { background: color-mix(in srgb, var(--ok) 14%, var(--surface)); border-bottom: 3px solid var(--ok); }
+.topbar:has(.status-warn) { background: color-mix(in srgb, var(--warn) 16%, var(--surface)); border-bottom: 3px solid var(--warn); }
+.topbar:has(.status-err) { background: color-mix(in srgb, var(--bad) 14%, var(--surface)); border-bottom: 3px solid var(--bad); }
+@media (prefers-reduced-motion: reduce) { .topbar { transition: none; } }
 .topbar h1 { font-size: 1.25rem; white-space: nowrap; }
 .topbar h1 span { font-weight: 300; }
 .top-actions { display: flex; align-items: center; gap: .25rem; margin-left: auto; }
