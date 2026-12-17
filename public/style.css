@@ -819,3 +819,5 @@ a.btn-primary { color: var(--accent-ink); }
 .reply-form { gap: .6rem; }
 .reply-q { display: grid; gap: .3rem; justify-items: start; }
 .reply-q textarea { width: 100%; box-sizing: border-box; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: .4rem .5rem; font: inherit; color: inherit; }
+
+.bulk-git { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 0 10px; }

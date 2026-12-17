@@ -802,8 +802,53 @@ function renderProjects() {
     : `${issues} issue${issues > 1 ? 's' : ''} et ${prs} PR à traiter`;
   workSummary.textContent = blind ? `${open}, mais GitHub est injoignable pour ${blind} projet${blind > 1 ? 's' : ''}` : open;
   updateSelectionButtons();
+  updateBulkGit();
   renderLaunch();
 }
+
+const commitAllBtn = $('btn-commit-all');
+const pushAllBtn = $('btn-push-all');
+
+/** Projets sur leur branche de travail, concernés par un commit ou un push groupé. */
+function bulkTargets(kind) {
+  return projectsData.filter((p) => p.exists && p.branch === p.workBranch && (kind === 'commit' ? p.dirty : p.ahead > 0));
+}
+
+function updateBulkGit() {
+  const c = bulkTargets('commit').length;
+  const u = bulkTargets('push').length;
+  commitAllBtn.disabled = isRunning || c === 0;
+  pushAllBtn.disabled = isRunning || u === 0;
+  commitAllBtn.textContent = c ? `Tout commiter (${c})` : 'Tout commiter';
+  pushAllBtn.textContent = u ? `Tout pousser (${u})` : 'Tout pousser';
+}
+
+async function bulkGit(kind, btn) {
+  const targets = bulkTargets(kind);
+  if (!targets.length) return;
+  let message;
+  if (kind === 'commit') {
+    message = window.prompt(`Message de commit pour ${targets.length} projet(s) :`, 'chore: sauvegarde locale avant auto-improve');
+    if (message === null) return;
+  } else if (!window.confirm(`Pousser ${targets.length} projet(s) (${targets.map((p) => p.name).join(', ')}) vers origin ?\n\nAttention : un push sur la branche de travail peut déclencher un déploiement en production.`)) {
+    return;
+  }
+  showError('');
+  await withButtonLoading(btn, kind === 'commit' ? 'Commit…' : 'Envoi…', async () => {
+    const errors = [];
+    for (const p of targets) {
+      const res = kind === 'commit'
+        ? await postJson('/api/commit', { projectId: p.id, message })
+        : await postJson('/api/push', { projectId: p.id });
+      if (!res.ok) errors.push(`${p.name} : ${res.data.error || 'échec'}`);
+    }
+    showError(errors.join('\n'));
+    await refreshStatus();
+  });
+}
+
+commitAllBtn.addEventListener('click', () => bulkGit('commit', commitAllBtn));
+pushAllBtn.addEventListener('click', () => bulkGit('push', pushAllBtn));
 
 async function commitProject(p, btn) {
   const message = window.prompt('Message de commit :', 'chore: sauvegarde locale avant auto-improve');
