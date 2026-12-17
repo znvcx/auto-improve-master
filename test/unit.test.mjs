@@ -1506,3 +1506,16 @@ test('buildQueue et redoStep renseignent issueNumber pour les issues ciblées ou
   assert.equal(redo.issueNumber, 42);
   assert.equal(redoStep(targeted, 'codex', '').issueNumber, 18);
 });
+
+test('public/style.css : .dock reste dans le flux normal sans position sticky sur mobile', () => {
+  const css = fs.readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  const dockMatch = css.match(/\.dock\s*\{([^}]*)\}/);
+  assert.ok(dockMatch, 'la règle .dock doit exister');
+  assert.doesNotMatch(dockMatch[1], /\bposition\s*:\s*sticky\b/);
+  assert.doesNotMatch(dockMatch[1], /\bbottom\s*:\s*0\b/);
+  assert.doesNotMatch(dockMatch[1], /\bz-index\s*:\s*2\b/);
+
+  const desktopMatch = css.match(/@media\s*\(min-width:\s*1100px\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(desktopMatch, 'la media query @media (min-width: 1100px) doit exister');
+  assert.doesNotMatch(desktopMatch[1], /\.dock\s*\{\s*position\s*:\s*static\s*;?\s*\}/);
+});

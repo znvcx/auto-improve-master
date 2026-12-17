@@ -342,9 +342,6 @@ a.btn-primary { color: var(--accent-ink); }
   padding: .75rem 1rem 1rem;
   display: grid;
   gap: .7rem;
-  position: sticky;
-  bottom: 0;
-  z-index: 2;
 }
 .dock-until { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .75rem; }
 .dock-until label { font-weight: 600; }
@@ -532,7 +529,6 @@ a.btn-primary { color: var(--accent-ink); }
   .panel { min-height: 0; overflow: hidden; }
   .panel-scroll { overflow-y: auto; min-height: 0; }
   .work .panel-scroll { flex: 1; }
-  .dock { position: static; }
   .steps { max-height: 34%; flex: none; }
   .log { height: auto; flex: 1; min-height: 0; }
   .recent { overflow-y: auto; }
