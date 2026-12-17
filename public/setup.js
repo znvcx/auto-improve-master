@@ -4,6 +4,94 @@ const setupModal = $('setup-modal');
 const setupNav = $('setup-nav');
 const setupBody = $('setup-body');
 const setupButton = $('btn-setup');
+const dialogueNatif = $('native-modal');
+const dossierNatif = $('native-dir');
+const modeNatif = $('native-mode');
+const navigateurNatif = $('native-browser');
+const retourNatif = $('native-status');
+const commandeNative = $('native-command');
+const lancerNatif = $('native-submit');
+let moteurNatif;
+let lectureNative = 0;
+let fermetureNative = 0;
+
+const indicationsNatives = {
+  claude: 'Le contrôle distant exige un compte claude.ai éligible. Une connexion par clé API seule permet la session locale.',
+  agy: 'Retrouve la session dans Antigravity avec un compte qui a accès au contrôle distant.',
+  codex: 'Le contrôle distant de Codex est expérimental. Choisis le projet dans le client distant.',
+};
+
+function actualiserModeNatif() {
+  $('native-note').textContent = modeNatif.value === 'distant' ? indicationsNatives[moteurNatif] : '';
+  retourNatif.textContent = '';
+  commandeNative.hidden = true;
+}
+
+$('native-actions').addEventListener('click', (e) => {
+  const bouton = e.target.closest('[data-native]');
+  if (!bouton) return;
+  moteurNatif = bouton.dataset.native;
+  const choisis = selectedProjectIds();
+  dossierNatif.value = choisis.length === 1 ? projectsData.find((p) => p.id === choisis[0]).path : '';
+  $('native-projects').innerHTML = projectsData.map((p) =>
+    `<option value="${esc(p.path)}" label="${esc(p.name)}"></option>`).join('');
+  $('native-title').textContent = bouton.textContent;
+  modeNatif.value = moteurNatif === 'codex' ? 'local' : 'distant';
+  navigateurNatif.hidden = true;
+  actualiserModeNatif();
+  dialogueNatif.showModal();
+});
+
+modeNatif.addEventListener('change', actualiserModeNatif);
+dossierNatif.addEventListener('input', actualiserModeNatif);
+dialogueNatif.addEventListener('close', () => {
+  lectureNative++;
+  fermetureNative++;
+});
+
+$('native-form').addEventListener('click', async (e) => {
+  const bouton = e.target.closest('button');
+  if (!bouton) return;
+  const { pick, browse } = bouton.dataset;
+  if (pick !== undefined || bouton.hasAttribute('data-browse-close')) {
+    lectureNative++;
+    if (pick !== undefined) {
+      dossierNatif.value = pick;
+      actualiserModeNatif();
+    }
+    navigateurNatif.hidden = true;
+    dossierNatif.focus();
+    return;
+  }
+  const dir = bouton.hasAttribute('data-native-browse') ? dossierNatif.value
+    : bouton.hasAttribute('data-browse-home') ? '' : browse;
+  if (dir === undefined) return;
+  const lecture = ++lectureNative;
+  navigateurNatif.hidden = false;
+  navigateurNatif.innerHTML = viewBrowser({ loading: true }, true);
+  const resultat = await lireDossiers(dir, bouton.hasAttribute('data-drives'));
+  if (lecture === lectureNative) navigateurNatif.innerHTML = viewBrowser(resultat, true);
+});
+
+$('native-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (lancerNatif.disabled) return;
+  lancerNatif.disabled = true;
+  commandeNative.hidden = true;
+  retourNatif.textContent = 'Lancement demandé…';
+  const fermeture = fermetureNative;
+  const demande = { moteur: moteurNatif, mode: modeNatif.value, dossier: dossierNatif.value };
+  const { ok, data } = await postJson('/api/native-launch', demande);
+  lancerNatif.disabled = false;
+  if (!dialogueNatif.open || fermeture !== fermetureNative ||
+      demande.mode !== modeNatif.value || demande.dossier !== dossierNatif.value) return;
+  retourNatif.textContent = !ok ? data.error || 'Lancement impossible.'
+    : data.commande ? 'Exécute cette commande dans ton terminal.' : 'Windows a accepté le lancement. Vérifie la session dans le terminal.';
+  if (data.commande) {
+    commandeNative.value = data.commande;
+    commandeNative.hidden = false;
+  }
+});
 
 const SETUP_VIEWS = [
   ['welcome', 'Bienvenue'],
@@ -273,8 +361,7 @@ function initialValues(info, entry) {
   };
 }
 
-function viewBrowser() {
-  const b = setupState.browse;
+function viewBrowser(b = setupState.browse, natif = false) {
   if (!b) return '';
   if (b.loading) return '<div class="su-browser"><p class="muted">Lecture du dossier…</p></div>';
   if (b.error) return `<div class="su-browser"><p class="flag-bad">${esc(b.error)}</p><button type="button" class="btn btn-sm" data-browse-home>Revenir au dossier personnel</button></div>`;
@@ -288,24 +375,28 @@ function viewBrowser() {
       <code title="${esc(b.dir)}">${esc(b.dir || 'Lecteurs')}</code></div>
     <ul>${rows || '<li class="muted">Aucun sous-dossier.</li>'}</ul>
     <div class="su-browser-bar">
-      ${b.dir ? `<button type="button" class="btn btn-sm btn-primary" data-pick="${esc(b.dir)}">Choisir ce dossier${b.isGit ? '' : ' (pas un dépôt git)'}</button>` : ''}
+      ${b.dir ? `<button type="button" class="btn btn-sm btn-primary" data-pick="${esc(b.dir)}">Choisir ce dossier${natif || b.isGit ? '' : ' (pas un dépôt git)'}</button>` : ''}
       <button type="button" class="btn btn-sm" data-browse-close>Fermer</button>
-      <small class="muted">◆ = dépôt git. Clique un dépôt pour le choisir directement, un autre dossier pour y entrer.</small>
+      ${natif ? '' : '<small class="muted">◆ = dépôt git. Clique un dépôt pour le choisir directement, un autre dossier pour y entrer.</small>'}
     </div></div>`;
 }
 
-async function browseTo(dir, drives = false) {
-  setupState.browse = { loading: true };
-  renderSetup();
+async function lireDossiers(dir, drives = false) {
   try {
     const q = new URLSearchParams({ dir: dir || '' });
     if (drives) q.set('drives', '1');
     const res = await fetch(`/api/setup/browse?${q}`);
     const data = await res.json();
-    setupState.browse = res.ok ? data : { error: data.error || 'Lecture impossible.' };
+    return res.ok ? data : { error: data.error || 'Lecture impossible.' };
   } catch {
-    setupState.browse = { error: 'Serveur injoignable.' };
+    return { error: 'Serveur injoignable.' };
   }
+}
+
+async function browseTo(dir, drives = false) {
+  setupState.browse = { loading: true };
+  renderSetup();
+  setupState.browse = await lireDossiers(dir, drives);
   renderSetup();
 }
 

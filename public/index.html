@@ -63,6 +63,11 @@
       <div class="panel-scroll">
         <div id="engine-advice" class="engine-advice" hidden></div>
         <div id="pools" class="pools" role="radiogroup" aria-labelledby="engine-title"></div>
+        <div id="native-actions" class="pools" role="group" aria-label="Terminaux des moteurs">
+          <button type="button" class="btn btn-sm" data-native="claude" aria-haspopup="dialog">Terminal Claude</button>
+          <button type="button" class="btn btn-sm" data-native="agy" aria-haspopup="dialog">Terminal Gemini (AGY)</button>
+          <button type="button" class="btn btn-sm" data-native="codex" aria-haspopup="dialog">Terminal Codex</button>
+        </div>
         <div id="model-picker" class="model-picker"></div>
       </div>
     </section>
@@ -166,6 +171,32 @@
       </div>
     </section>
   </main>
+
+  <dialog id="native-modal" class="modal" aria-labelledby="native-title">
+    <div class="modal-head">
+      <h2 id="native-title">Terminal du moteur</h2>
+      <form method="dialog"><button type="submit" class="btn btn-sm">Fermer</button></form>
+    </div>
+    <form id="native-form" class="modal-body subagent-form">
+      <label>Dossier de travail
+        <input id="native-dir" type="text" list="native-projects" placeholder="Chemin complet" required>
+      </label>
+      <datalist id="native-projects"></datalist>
+      <div class="card-actions"><button type="button" class="btn btn-sm" data-native-browse>Parcourir…</button></div>
+      <div id="native-browser" hidden></div>
+      <label>Mode
+        <select id="native-mode">
+          <option value="distant">Contrôle distant</option>
+          <option value="local">Session locale</option>
+        </select>
+      </label>
+      <small id="native-note" class="muted"></small>
+      <small class="muted">La session est indépendante. Ferme-la avant de relancer un cycle dans ce dossier.</small>
+      <div class="card-actions"><button id="native-submit" type="submit" class="btn btn-primary">Ouvrir le terminal</button></div>
+      <div id="native-status" role="status"></div>
+      <textarea id="native-command" aria-label="Commande à copier dans un terminal" rows="3" readonly hidden></textarea>
+    </form>
+  </dialog>
 
   <dialog id="tasks-modal" class="modal" aria-labelledby="tasks-modal-title">
     <div class="modal-head">

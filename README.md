@@ -58,6 +58,10 @@ Ferme l'assistant, puis :
 3. décoche Simulation et lance. Le résultat s'affiche dans « Suivi » ;
 4. relis le commit (`git log -p -1` dans ton projet), puis clique sur **Pousser** quand tu es d'accord.
 
+**Reprendre dans l’outil natif.** Dans « Avec quelle IA ? », clique sur le terminal du moteur, choisis le dossier et confirme le mode. Sous Windows, une nouvelle fenêtre PowerShell reste ouverte après la sortie du moteur. Sur macOS et Linux, le dialogue fournit la commande à exécuter dans un terminal.
+
+Claude et Antigravity peuvent activer le contrôle distant de leur session interactive. Claude exige un compte claude.ai éligible pour ce mode. Le contrôle distant expérimental de Codex démarre au premier plan et le projet se choisit dans le client distant. Les trois moteurs proposent aussi une session locale dans le dossier choisi. Ferme la session native avant de relancer un cycle dans le même espace de travail.
+
 ### 5. Fin de journée
 
 Le bouton **Fin de journée**, en haut à droite, remet tous tes projets d'aplomb. Il commence par afficher ce qu'il va faire, projet par projet. Tu décoches ce que tu ne veux pas, puis tu cliques sur **Tout faire**. Pour chaque projet, toujours dans cet ordre :

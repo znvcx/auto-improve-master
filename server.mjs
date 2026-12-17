@@ -16,6 +16,7 @@ import { getRun, listRuns, recoverRuns, saveRun } from './lib/history.mjs';
 import { securityHeaders, validateRequestSecurity } from './lib/http-security.mjs';
 import { allowSleep, keepAwake } from './lib/keep-awake.mjs';
 import { buildMap } from './lib/mindmap.mjs';
+import { handleNativeLaunch } from './lib/native-launch.mjs';
 import { deletePatch, readPatch } from './lib/patches.mjs';
 import {
   expiringQuotas, loadPilot, nextExpiring, PILOT_MODES, PROVIDER_LABELS, quotaView, savePilot, stoppedByQuota, suggestSwitch,
@@ -787,6 +788,15 @@ async function handleRequest(req, res) {
     return sendJson(res, securityError.status, { error: securityError.error });
   }
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+
+  if (req.method === 'POST' && url.pathname === '/api/native-launch') {
+    return handleNativeLaunch(req, res, {
+      port: PORT, readJsonBody, sendJson,
+      activePaths: () => !state.running ? [] : state.queue
+        .filter((step) => step.status === 'running' && step.projectPath)
+        .map((step) => step.projectPath),
+    });
+  }
 
   if (await handleSetupRoute(req, res, url, {
     toolRoot: HERE,

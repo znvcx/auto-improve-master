@@ -206,6 +206,7 @@ a.btn-primary { color: var(--accent-ink); }
 /* ---------- Réserves des IA (et choix du moteur) ---------- */
 .engine .panel-scroll { padding: 0 1rem 1rem; }
 .pools { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); }
+#native-actions { margin-top: .5rem; }
 .pool {
   container-type: inline-size;
   border: 1.5px solid var(--line);
