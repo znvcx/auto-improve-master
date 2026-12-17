@@ -1767,8 +1767,8 @@ function renderTasksModal() {
         <div class="card-line">
           <span class="muted">${lastInfo}<br>${fmtYield(t.yield)}</span>
           <div class="card-actions">
-            <button type="button" class="btn btn-sm" data-move-subagent="${esc(t.id)}" data-dir="up" title="Monter" ${isRunning || t.index === 1 ? 'disabled' : ''}>↑</button>
-            <button type="button" class="btn btn-sm" data-move-subagent="${esc(t.id)}" data-dir="down" title="Descendre" ${isRunning || t.index === total ? 'disabled' : ''}>↓</button>
+            <button type="button" class="btn btn-sm" data-move-subagent="${esc(t.id)}" data-dir="up" title="Monter" aria-label="Monter" ${isRunning || t.index === 1 ? 'disabled' : ''}>↑</button>
+            <button type="button" class="btn btn-sm" data-move-subagent="${esc(t.id)}" data-dir="down" title="Descendre" aria-label="Descendre" ${isRunning || t.index === total ? 'disabled' : ''}>↓</button>
             <button type="button" class="btn btn-sm" data-edit-subagent="${esc(t.id)}" ${isRunning ? 'disabled' : ''}>Modifier</button>
             <button type="button" class="btn btn-sm btn-danger" data-del-subagent="${esc(t.id)}" ${isRunning || total <= 1 ? 'disabled' : ''}>Supprimer</button>
             <button type="button" class="btn btn-primary btn-sm" data-run-task="${esc(t.id)}" ${isRunning ? 'disabled' : ''}>Exécuter ce sous-agent</button>
@@ -1795,11 +1795,16 @@ function renderTasksModal() {
   tasksModalBody.querySelectorAll('[data-move-subagent]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       btn.disabled = true;
-      await postSubagentAction('/api/subagents/move', {
-        projectId: project.id,
-        id: btn.dataset.moveSubagent,
-        direction: btn.dataset.dir,
-      });
+      let ok = false;
+      try {
+        ok = await postSubagentAction('/api/subagents/move', {
+          projectId: project.id,
+          id: btn.dataset.moveSubagent,
+          direction: btn.dataset.dir,
+        });
+      } finally {
+        if (!ok) btn.disabled = false;
+      }
     });
   });
 
@@ -1808,8 +1813,9 @@ function renderTasksModal() {
       const subagent = (project.tasks || []).find((t) => t.id === btn.dataset.delSubagent);
       if (!subagent) return;
       if (!window.confirm(`Supprimer le sous-agent « ${subagent.title} » ?`)) return;
-      btn.disabled = true;
-      await postSubagentAction('/api/subagents/delete', { projectId: project.id, id: subagent.id });
+      await withButtonLoading(btn, 'Suppression…', async () => {
+        await postSubagentAction('/api/subagents/delete', { projectId: project.id, id: subagent.id });
+      });
     });
   });
 }

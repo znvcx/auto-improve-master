@@ -688,7 +688,9 @@ async function saveEnvForm() {
   });
   setupBody.querySelectorAll('[data-env-clear]').forEach((c) => { if (c.checked) values[c.dataset.envClear] = ''; });
   setupBody.querySelectorAll('[data-env-flag]').forEach((c) => { values[c.dataset.envFlag] = c.checked ? '1' : ''; });
-  const res = await postJson('/api/setup/env', { values });
+  const submit = setupBody.querySelector('#su-env-form [type="submit"]');
+  if (submit?.disabled) return;
+  const res = await withButtonLoading(submit, 'Enregistrement…', () => postJson('/api/setup/env', { values }));
   const fb = $('su-env-feedback');
   if (!res.ok) {
     fb.innerHTML = `<div class="su-alert su-bad">${esc(res.data.error || 'Enregistrement impossible.')}</div>`;
@@ -783,8 +785,9 @@ setupBody.addEventListener('click', async (e) => {
   const pick = e.target.closest('[data-pick]');
   if (pick) { setupState.browse = null; inspectPath(pick.dataset.pick); return; }
 
-  const act = e.target.closest('[data-act]')?.dataset.act;
-  if (!act) return;
+  const btn = e.target.closest('[data-act]');
+  const act = btn?.dataset.act;
+  if (!act || btn.disabled) return;
   const row = e.target.closest('[data-id]');
   const project = row && setupState.data.projects.find((p) => p.id === row.dataset.id);
 
@@ -797,18 +800,22 @@ setupBody.addEventListener('click', async (e) => {
   else if (act === 'edit' && project) startProjectForm('edit', project);
   else if (act === 'remove' && project) {
     if (!window.confirm(`Retirer ${project.name} de la liste ?\n\nSes fichiers ne sont pas modifiés ; tu pourras l’ajouter à nouveau.`)) return;
-    const res = await postJson('/api/setup/project/remove', { id: project.id });
-    if (!res.ok) window.alert(res.data.error || 'Impossible de retirer le projet.');
-    await loadSetup();
-    renderSetup();
+    await withButtonLoading(btn, 'Retrait…', async () => {
+      const res = await postJson('/api/setup/project/remove', { id: project.id });
+      if (!res.ok) window.alert(res.data.error || 'Impossible de retirer le projet.');
+      await loadSetup();
+      renderSetup();
+    });
   } else if (act === 'runner' && project) {
     const commit = window.confirm(`Mettre à jour le script de l’outil dans ${project.name} ?\n\nOK : mettre à jour et commiter ce fichier.\nAnnuler : ne rien faire.`);
     if (!commit) return;
-    const res = await postJson('/api/setup/project/runner', { id: project.id, commit: true });
-    if (!res.ok) window.alert(res.data.error || 'Mise à jour impossible.');
-    else if (res.data.commit && !res.data.commit.ok) window.alert(`Mis à jour, mais pas commité : ${res.data.commit.error}`);
-    await loadSetup();
-    renderSetup();
+    await withButtonLoading(btn, 'Mise à jour…', async () => {
+      const res = await postJson('/api/setup/project/runner', { id: project.id, commit: true });
+      if (!res.ok) window.alert(res.data.error || 'Mise à jour impossible.');
+      else if (res.data.commit && !res.data.commit.ok) window.alert(`Mis à jour, mais pas commité : ${res.data.commit.error}`);
+      await loadSetup();
+      renderSetup();
+    });
   } else if (act === 'browse') {
     const typed = $('su-path')?.value.trim();
     browseTo(typed || setupState.form?.path || '');

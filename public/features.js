@@ -10,6 +10,8 @@ const ideaClose = ideaModal.querySelector('[data-close]');
 const patchModal = $('patch-modal');
 const patchBody = $('patch-modal-body');
 let pilotState = { mode: 'off', offer: null, hint: null };
+let pilotModePending = false;
+let pilotOfferPending = null;
 let ideaProjectId = null;
 let patchProjectId = null;
 
@@ -19,13 +21,16 @@ function renderPilot() {
   const { mode, offer, hint } = pilotState;
   pilotModeEl.querySelectorAll('[data-pilot]').forEach((btn) => {
     btn.setAttribute('aria-pressed', String(btn.dataset.pilot === mode));
+    btn.disabled = pilotModePending;
   });
   let html = '';
   if (mode !== 'off' && offer) {
-    const yes = offer.kind === 'launch' ? 'Lancer' : 'Basculer';
+    const yes = pilotOfferPending === 'yes' ? 'Envoi…' : (offer.kind === 'launch' ? 'Lancer' : 'Basculer');
+    const no = pilotOfferPending === 'no' ? 'Envoi…' : (offer.kind === 'notice' ? 'Vu' : 'Ignorer');
+    const off = pilotOfferPending ? 'disabled' : '';
     html = `<span>${esc(offer.message)}</span><span class="pilot-actions">
-      ${offer.kind === 'notice' ? '' : `<button type="button" class="btn btn-sm btn-primary" data-offer="yes">${yes}</button>`}
-      <button type="button" class="btn btn-sm" data-offer="no">${offer.kind === 'notice' ? 'Vu' : 'Ignorer'}</button></span>`;
+      ${offer.kind === 'notice' ? '' : `<button type="button" class="btn btn-sm btn-primary" data-offer="yes" ${off}>${yes}</button>`}
+      <button type="button" class="btn btn-sm" data-offer="no" ${off}>${no}</button></span>`;
   } else if (mode !== 'off' && hint && hint.from === pool && !isRunning) {
     html = mode === 'auto'
       ? `<span>${esc(hint.message)} Le remplacement se fera au lancement.</span>`
@@ -48,15 +53,23 @@ async function refreshPilot() {
 
 pilotModeEl.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-pilot]');
-  if (!btn) return;
-  const res = await postJson('/api/pilot', { mode: btn.dataset.pilot });
-  if (!res.ok) showError(res.data.error || 'Réglage du pilote non enregistré.');
-  await refreshPilot();
+  if (!btn || btn.disabled || pilotModePending) return;
+  pilotModePending = true;
+  renderPilot();
+  try {
+    const res = await postJson('/api/pilot', { mode: btn.dataset.pilot });
+    if (!res.ok) showError(res.data.error || 'Réglage du pilote non enregistré.');
+    await refreshPilot();
+  } finally {
+    pilotModePending = false;
+    renderPilot();
+  }
 });
 
 pilotBar.addEventListener('click', async (e) => {
   const target = e.target.closest('[data-switch]');
   if (target) {
+    if (target.disabled) return;
     pool = target.dataset.switch;
     savePrefs();
     renderPools();
@@ -65,10 +78,17 @@ pilotBar.addEventListener('click', async (e) => {
     return;
   }
   const answer = e.target.closest('[data-offer]');
-  if (!answer || !pilotState.offer) return;
-  const res = await postJson('/api/pilot', { key: pilotState.offer.key, accept: answer.dataset.offer === 'yes' });
-  if (!res.ok) showError(res.data.error || 'Action impossible.');
-  await refreshPilot();
+  if (!answer || answer.disabled || pilotOfferPending || !pilotState.offer) return;
+  pilotOfferPending = answer.dataset.offer;
+  renderPilot();
+  try {
+    const res = await postJson('/api/pilot', { key: pilotState.offer.key, accept: pilotOfferPending === 'yes' });
+    if (!res.ok) showError(res.data.error || 'Action impossible.');
+    await refreshPilot();
+  } finally {
+    pilotOfferPending = null;
+    renderPilot();
+  }
 });
 
 poolsEl.addEventListener('click', () => refreshPilot());
