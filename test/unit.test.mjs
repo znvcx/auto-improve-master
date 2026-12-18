@@ -1541,3 +1541,35 @@ test('public/style.css : .dock reste dans le flux normal sans position sticky su
   assert.ok(desktopMatch, 'la media query @media (min-width: 1100px) doit exister');
   assert.doesNotMatch(desktopMatch[1], /\.dock\s*\{\s*position\s*:\s*static\s*;?\s*\}/);
 });
+
+test('runClaude : à l’expiration du délai, tue l’arborescence et retourne un échec sans quota', (t) => {
+  const hang = `
+    const { spawn } = require('node:child_process');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    fs.writeFileSync(path.join(process.cwd(), '.auto-improve', 'sub.pid'), String(child.pid));
+    process.stderr.write('429 rate limit exceeded\\n');
+    setInterval(() => {}, 1000);
+  `;
+  const timeoutHook = `
+    const origSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...args) => origSetTimeout(fn, ms >= 45 * 60 * 1000 ? 300 : ms, ...args);
+  `;
+  const { run, dir } = runnerRepo(t, `${timeoutHook}\n${fakeEngines({ author: hang })}`);
+  const res = run('--no-pipeline');
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stdout, /Délai dépassé : arrêt/);
+  assert.doesNotMatch(res.stdout, /QUOTA_HIT|quota épuisé/i);
+  const subPid = Number(fs.readFileSync(path.join(dir, '.auto-improve', 'sub.pid'), 'utf8'));
+  let alive = true;
+  try {
+    process.kill(subPid, 0);
+  } catch {
+    alive = false;
+  }
+  if (alive) {
+    try { process.kill(subPid, 'SIGKILL'); } catch { /* déjà mort */ }
+  }
+  assert.equal(alive, false, 'le sous-processus enfant doit avoir été tué');
+});

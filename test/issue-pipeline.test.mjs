@@ -282,3 +282,41 @@ require('node:module').syncBuiltinESMExports();`);
   assert.match(r2, /NOUVELLE TENTATIVE/);
   assert.match(r2, /Il manque une vérification sur exemple\.txt/);
 });
+
+test('pipeline : une reprise automatique (autoPatch) réutilise cache.framing sans rejouer le cadrage', (t) => {
+  const s = setup(t);
+  const issueCacheDir = path.join(s.dir, '.auto-improve', 'issues');
+  const patchDir = path.join(s.dir, '.auto-improve', 'patches');
+  fs.mkdirSync(issueCacheDir, { recursive: true });
+  fs.mkdirSync(patchDir, { recursive: true });
+  const cachedFraming = {
+    resume: FRAMING.resume,
+    cadrage: FRAMING.cadrage_conteste,
+    taille: FRAMING.taille,
+    risque: FRAMING.risque,
+    questions: FRAMING.questions,
+    ecartees: FRAMING.ecartees,
+  };
+  fs.writeFileSync(path.join(s.dir, '.auto-improve', 'state.json'), JSON.stringify({ index: 0, history: [{ id: 'issue-7', outcome: 'échec', date: new Date().toISOString() }] }));
+  fs.writeFileSync(path.join(issueCacheDir, '7.json'), JSON.stringify({ framing: cachedFraming, humansCount: 0 }));
+  fs.writeFileSync(path.join(patchDir, 'issue-7.json'), JSON.stringify({ id: 'issue-7', issue: 7, detail: 'Échec précédent', files: [] }));
+  fs.writeFileSync(path.join(patchDir, 'issue-7.patch'), '');
+
+  const res = s.run('fix', [s.issue()]);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /Résultat : commit/);
+  const comments = s.comments();
+  assert.ok(!comments.some((c) => c.includes('· Cadrage')), 'aucun nouveau commentaire de cadrage ne doit être publié');
+  assert.ok(comments.some((c) => c.includes('Enquête et plan')), 'l\'enquête doit toujours être exécutée');
+
+  // Avec un nouveau commentaire humain (humansCount dépassé), le cadrage est rejoué.
+  fs.writeFileSync(path.join(s.dir, '.auto-improve', 'gh.log'), '');
+  fs.writeFileSync(path.join(s.dir, '.auto-improve', 'state.json'), JSON.stringify({ index: 0, history: [{ id: 'issue-7', outcome: 'échec', date: new Date().toISOString() }] }));
+  fs.writeFileSync(path.join(issueCacheDir, '7.json'), JSON.stringify({ framing: cachedFraming, humansCount: 0 }));
+  fs.writeFileSync(path.join(patchDir, 'issue-7.json'), JSON.stringify({ id: 'issue-7', issue: 7, detail: 'Échec précédent', files: [] }));
+  fs.writeFileSync(path.join(patchDir, 'issue-7.patch'), '');
+  const res2 = s.run('fix', [s.issue({ comments: [{ author: { login: 'alice' }, body: 'Nouvelle précision humaine.' }] })]);
+  assert.equal(res2.status, 0, res2.stdout + res2.stderr);
+  const comments2 = s.comments();
+  assert.ok(comments2.some((c) => c.includes('· Cadrage')), 'un nouveau commentaire humain doit relancer le cadrage');
+});

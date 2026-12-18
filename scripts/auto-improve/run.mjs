@@ -313,12 +313,13 @@ function runClaude(prompt, logPath, { readOnly = false, appendLog = readOnly, on
     lastQuota = null;
     // Messages d'erreur du moteur (pas le texte de l'IA, qui peut parler de limites de débit dans le code étudié).
     let errText = '';
+    let timedOut = false;
     const out = fs.createWriteStream(logPath, { flags: appendLog ? 'a' : 'w' });
-    const child = spawn(cmd, cliArgs, { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(cmd, cliArgs, { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
     const timer = setTimeout(() => {
+      timedOut = true;
       say(`⏱ Délai dépassé : arrêt de ${PROVIDER_NAMES[PROVIDER]}.`);
-      if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
-      else child.kill('SIGKILL');
+      killTree(child);
     }, CLAUDE_TIMEOUT_MS);
     const writeVisible = (text) => {
       onText?.(text);
@@ -401,11 +402,11 @@ function runClaude(prompt, logPath, { readOnly = false, appendLog = readOnly, on
       if (lineBuf.trim()) handleLine(lineBuf);
       out.end();
       // Un code d'erreur accompagné d'un message de limite : quota épuisé, et non échec de la tâche.
-      if (code !== 0) {
+      if (!timedOut && code !== 0) {
         const line = errText.split('\n').find((l) => QUOTA_RE.test(l));
         if (line) lastQuota = line.trim().slice(0, 200);
       }
-      resolve(code ?? 1);
+      resolve(timedOut ? 1 : (code ?? 1));
     });
     if (PROVIDER === 'agy') child.stdin.end();
     else child.stdin.end(prompt);
@@ -1130,7 +1131,7 @@ function createSubIssues(n, subs) {
 
 // Renvoie { dossier, meta } pour corriger, { stop, outcome, detail, waiting?, meta } pour s'arrêter là,
 // { quota } si un moteur est à sec, ou null si le pipeline est inexploitable (correction directe).
-async function runIssuePipeline(task, logPath, { reuse = false } = {}) {
+async function runIssuePipeline(task, logPath, { reuse = false, reuseFraming = reuse } = {}) {
   const n = task.issue;
   const { humans, answers, asked } = splitComments(task.ctx.comments);
   const cache = loadIssueCache(n);
@@ -1138,7 +1139,8 @@ async function runIssuePipeline(task, logPath, { reuse = false } = {}) {
   say(`\n— Pipeline de l'issue #${n} —`);
 
   // 1. Cadrage : quelles sont les bonnes questions ? (un autre moteur que celui qui corrigera, quand il y en a un)
-  let framing = cache.framing && (reuse || asked) ? cache.framing : null;
+  const hasNewHumanComment = typeof cache.humansCount === 'number' && humans.length > cache.humansCount && !asked;
+  let framing = cache.framing && (reuseFraming || asked) && !hasNewHumanComment ? cache.framing : null;
   if (!framing) {
     say(`Cadrage par ${PROVIDER_NAMES[framer.provider]} (${framer.model}) : quelles sont les bonnes questions ? …`);
     const r = await askJson(framingPrompt(task, humans), logPath, framer);
@@ -1148,7 +1150,7 @@ async function runIssuePipeline(task, logPath, { reuse = false } = {}) {
       return null;
     }
     framing = normalizeFraming(r.data);
-    saveIssueCache(n, { ...cache, framing });
+    saveIssueCache(n, { ...cache, framing, humansCount: humans.length });
     postComment(n, framingComment(framing, framer));
   }
   // Après deux échecs, on met plus d'efforts : palier le plus élevé.
@@ -1422,7 +1424,7 @@ ${failOutput}`);
   try {
     // Issue : cadrage et plan avant la correction (en lecture seule, voir runIssuePipeline).
     if (issueMode && PIPELINE) {
-      const piped = await runIssuePipeline(task, logPath, { reuse: Boolean(patch) });
+      const piped = await runIssuePipeline(task, logPath, { reuse: Boolean(patch), reuseFraming: Boolean(patch || autoPatch) });
       if (piped?.quota) interrupted = true;
       else if (piped?.stop) stopped = piped;
       else if (piped) task.focus = `${task.focus}\n\n${piped.dossier}`;
