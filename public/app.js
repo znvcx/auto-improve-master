@@ -41,6 +41,7 @@ const btnHistory = $('btn-history');
 const btnTheme = $('btn-theme');
 const btnRestartServer = $('btn-restart-server');
 const btnStopServer = $('btn-stop-server');
+const btnShutdownPc = $('btn-shutdown-pc');
 const btnAutoscroll = $('btn-autoscroll');
 const btnAllLogs = $('btn-all-logs');
 const btnCopyLogs = $('btn-copy-logs');
@@ -307,11 +308,11 @@ function updateBanner() {
   }
 
   if (queue.length === 0) {
-    statusBanner.className = 'status status-idle';
-    statusHeadline.textContent = 'Prêt à lancer';
-    statusSubline.textContent = 'Aucun cycle en cours';
+    statusBanner.className = shutdownPending ? 'status status-warn' : 'status status-idle';
+    statusHeadline.textContent = shutdownPending ? 'Extinction du PC programmée' : 'Prêt à lancer';
+    statusSubline.textContent = shutdownNotice || 'Aucun cycle en cours';
     statusTimer.hidden = true;
-    document.title = baseTitle();
+    document.title = shutdownPending ? '⏻ Extinction programmée — AIM' : baseTitle();
     return;
   }
 
@@ -1578,6 +1579,25 @@ btnCancelShutdown.addEventListener('click', async () => {
   });
 });
 
+btnShutdownPc?.addEventListener('click', async () => {
+  if (isRunning) {
+    showError('Un cycle ou une opération est déjà en cours. Utilise « Éteindre le PC à la fin ».');
+    return;
+  }
+  if (!window.confirm('Éteindre le PC maintenant ? Un court délai te permettra encore d’annuler.')) return;
+  showError('');
+  await withButtonLoading(btnShutdownPc, 'Extinction…', async () => {
+    const res = await postJson('/api/shutdown', {});
+    if (!res.ok) {
+      showError(res.data?.error || 'Impossible de programmer l’extinction du PC.');
+      return;
+    }
+    shutdownPending = true;
+    shutdownNotice = res.data?.message || 'Extinction du PC programmée.';
+    updateBanner();
+  });
+});
+
 async function waitForNewServer(oldBootId) {
   await new Promise((r) => setTimeout(r, 250));
   for (let i = 0; i < 50; i++) {
@@ -2023,6 +2043,8 @@ function connectEvents() {
     stopReason = data.stopReason || null;
     runStartedAt = data.startedAt ? Date.parse(data.startedAt) : null;
     shutdownInput.checked = Boolean(data.shutdownOnFinish);
+    shutdownPending = Boolean(data.shutdownPending);
+    shutdownNotice = data.shutdownNotice || null;
     setRunningUi(Boolean(data.running));
     renderSteps();
     renderLog();

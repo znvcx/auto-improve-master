@@ -83,6 +83,8 @@ const state = {
   startedAt: null,
   finishedAt: null,
   shutdownOnFinish: false,
+  shutdownPending: false,
+  shutdownNotice: null,
   waiting: null, // attente d'un quota : { at, reason }
   stopReason: null, // pourquoi un cycle en boucle s'est terminé
 };
@@ -199,7 +201,7 @@ async function pilotRedo(step, index) {
 
 /** Au repos : signale (ou utilise) un quota qui va être remis à zéro sans avoir servi. */
 async function pilotTick() {
-  if (pilot.mode === 'off' || !pilot.lastRun || state.running || state.starting || state.maintenance) return;
+  if (pilot.mode === 'off' || !pilot.lastRun || state.running || state.starting || state.maintenance || state.shutdownPending) return;
   const found = nextExpiring(expiringQuotas(await allUsages(true)), pilot.handled, pilot.launched);
   if (!found) {
     if (pilotOffer?.kind === 'launch') setOffer(null);
@@ -696,20 +698,24 @@ async function finishRun() {
     broadcast('shutdown_changed', { enabled: false });
 
     if (wasStopped) {
+      state.shutdownPending = false;
+      state.shutdownNotice = "Extinction automatique annulée suite à l'arrêt du cycle.";
       broadcast('shutdown_status', {
         triggered: false,
         cancelledByStop: true,
-        message: "Extinction automatique annulée suite à l'arrêt du cycle.",
+        message: state.shutdownNotice,
       });
     } else {
       const res = schedulePcShutdown();
+      state.shutdownPending = res.ok;
+      state.shutdownNotice = res.ok
+        ? 'Extinction du PC programmée dans 15 secondes.'
+        : `Échec de l'extinction automatique : ${res.error}`;
       broadcast('shutdown_status', {
         triggered: res.ok,
         error: res.error,
         delaySeconds: 15,
-        message: res.ok
-          ? 'Extinction du PC programmée dans 15 secondes.'
-          : `Échec de l'extinction automatique : ${res.error}`,
+        message: state.shutdownNotice,
       });
     }
   }
@@ -835,6 +841,8 @@ async function handleRequest(req, res) {
       startedAt: state.startedAt,
       finishedAt: state.finishedAt,
       shutdownOnFinish: state.shutdownOnFinish,
+      shutdownPending: state.shutdownPending,
+      shutdownNotice: state.shutdownNotice,
       waiting: state.waiting,
       stopReason: state.stopReason,
     })}\n\n`);
@@ -854,6 +862,8 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, {
       running: state.running,
       shutdownOnFinish: state.shutdownOnFinish,
+      shutdownPending: state.shutdownPending,
+      shutdownNotice: state.shutdownNotice,
       keepAwake: pilot.keepAwake,
       projects,
     });
@@ -1029,15 +1039,46 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, { ok: true, enabled: state.shutdownOnFinish });
   }
 
+  if (req.method === 'POST' && url.pathname === '/api/shutdown') {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    if (state.running || state.starting || state.maintenance || shuttingDown) {
+      return sendJson(res, 409, { error: 'Une opération est déjà en cours.' });
+    }
+    if (state.shutdownPending) {
+      return sendJson(res, 409, { error: 'Une extinction du PC est déjà programmée.' });
+    }
+    const shutdownRes = schedulePcShutdown();
+    const delaySeconds = process.platform === 'win32' ? 15 : 60;
+    state.shutdownPending = shutdownRes.ok;
+    state.shutdownNotice = shutdownRes.ok
+      ? (process.platform === 'win32'
+        ? 'Extinction du PC programmée dans 15 secondes.'
+        : 'Extinction du PC programmée dans 1 minute.')
+      : `Échec de l'extinction du PC : ${shutdownRes.error}`;
+    broadcast('shutdown_status', {
+      triggered: shutdownRes.ok,
+      error: shutdownRes.error,
+      delaySeconds,
+      message: state.shutdownNotice,
+    });
+    if (!shutdownRes.ok) {
+      return sendJson(res, 500, { ok: false, error: shutdownRes.error });
+    }
+    return sendJson(res, 200, { ok: true, delaySeconds, message: state.shutdownNotice });
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/shutdown-cancel') {
     const cancelRes = cancelPcShutdown();
     if (!cancelRes.ok) {
       return sendJson(res, 500, { ok: false, error: cancelRes.error });
     }
+    state.shutdownPending = false;
+    state.shutdownNotice = "Extinction du PC annulée par l'utilisateur.";
     broadcast('shutdown_status', {
       triggered: false,
       cancelledByUser: true,
-      message: "Extinction du PC annulée par l'utilisateur.",
+      message: state.shutdownNotice,
     });
     return sendJson(res, 200, { ok: true });
   }
@@ -1102,6 +1143,9 @@ async function handleRequest(req, res) {
   if (req.method === 'POST' && url.pathname === '/api/run') {
     if (state.running || state.starting || state.maintenance) {
       return sendJson(res, 409, { error: 'Une opération est déjà en cours.' });
+    }
+    if (state.shutdownPending) {
+      return sendJson(res, 409, { error: 'Une extinction du PC est programmée. Annule-la d’abord.' });
     }
     state.starting = true;
     try {
@@ -1468,6 +1512,9 @@ async function handleRequest(req, res) {
   if (req.method === 'POST' && url.pathname === '/api/wrapup') {
     if (state.running || state.starting || state.maintenance) {
       return sendJson(res, 409, { error: 'Une opération est déjà en cours.' });
+    }
+    if (state.shutdownPending) {
+      return sendJson(res, 409, { error: 'Une extinction du PC est programmée. Annule-la d’abord.' });
     }
     state.starting = true;
     try {
