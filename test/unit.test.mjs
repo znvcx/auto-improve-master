@@ -1361,6 +1361,25 @@ test('spawnStreaming ne coupe pas un caractère UTF-8 entre deux chunks', async 
   assert.equal(chunks.map((c) => c.toString('utf8')).join(''), 'é');
 });
 
+test('spawnStreaming journalise une erreur stdin et renvoie 1 si l’enfant sort avec 0, sinon conserve son code', async () => {
+  const bigPrompt = 'x'.repeat(4 * 1024 * 1024);
+  const okChunks = [];
+  const code0 = await spawnStreaming(process.execPath, ['-e', 'process.exit(0)'], process.cwd(), {
+    stdinText: bigPrompt,
+    onData: (c) => okChunks.push(c),
+  });
+  assert.equal(code0, 1);
+  assert.match(okChunks.join(''), /Erreur d’écriture sur stdin/);
+
+  const errChunks = [];
+  const code2 = await spawnStreaming(process.execPath, ['-e', 'process.exit(2)'], process.cwd(), {
+    stdinText: bigPrompt,
+    onData: (c) => errChunks.push(c),
+  });
+  assert.equal(code2, 2);
+  assert.match(errChunks.join(''), /Erreur d’écriture sur stdin/);
+});
+
 test('extractCodexTokenEntries ignore les événements sans jetons et accepte un décompte partiel', () => {
   assert.deepEqual(extractCodexTokenEntries({}), []);
   assert.deepEqual(extractCodexTokenEntries({ usage: { input_tokens: 0, output_tokens: 0 } }), []);
@@ -1665,6 +1684,19 @@ test('runClaude : à l’expiration du délai, tue l’arborescence et retourne 
     try { process.kill(subPid, 'SIGKILL'); } catch { /* déjà mort */ }
   }
   assert.equal(alive, false, 'le sous-processus enfant doit avoir été tué');
+});
+
+test('runClaude : journalise une erreur stdin et renvoie 1 si le moteur sort avec 0 sans lire une invite volumineuse', (t) => {
+  const { run, dir, git } = runnerRepo(t, fakeEngines({ author: 'process.exit(0);' }));
+  const tasksPath = path.join(dir, 'scripts', 'auto-improve', 'tasks.json');
+  const tasks = JSON.parse(fs.readFileSync(tasksPath, 'utf8'));
+  tasks[0].focus = 'x'.repeat(4 * 1024 * 1024);
+  fs.writeFileSync(tasksPath, JSON.stringify(tasks));
+  git('add', 'scripts/auto-improve/tasks.json');
+  git('-c', 'user.name=Essai', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'grosse invite');
+  const res = run('--no-pipeline');
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stdout, /Erreur d’écriture sur stdin/);
 });
 
 test('computeWindowStats, parseAgyUsageJson et extractClaudeTokenEntries ignorent les valeurs invalides', () => {

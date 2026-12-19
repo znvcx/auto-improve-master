@@ -314,6 +314,7 @@ function runClaude(prompt, logPath, { readOnly = false, appendLog = readOnly, on
     // Messages d'erreur du moteur (pas le texte de l'IA, qui peut parler de limites de débit dans le code étudié).
     let errText = '';
     let timedOut = false;
+    let stdinError = null;
     const out = fs.createWriteStream(logPath, { flags: appendLog ? 'a' : 'w' });
     const child = spawn(cmd, cliArgs, { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
     const timer = setTimeout(() => {
@@ -324,7 +325,7 @@ function runClaude(prompt, logPath, { readOnly = false, appendLog = readOnly, on
     const writeVisible = (text) => {
       onText?.(text);
       process.stdout.write(text);
-      out.write(text);
+      if (!out.writableEnded) out.write(text);
     };
     let lineBuf = '';
     const handleLine = (line) => {
@@ -406,7 +407,12 @@ function runClaude(prompt, logPath, { readOnly = false, appendLog = readOnly, on
         const line = errText.split('\n').find((l) => QUOTA_RE.test(l));
         if (line) lastQuota = line.trim().slice(0, 200);
       }
-      resolve(timedOut ? 1 : (code ?? 1));
+      const exitCode = timedOut ? 1 : (code ?? 1);
+      resolve(stdinError && exitCode === 0 ? 1 : exitCode);
+    });
+    child.stdin.on('error', (err) => {
+      stdinError = err;
+      writeVisible(`\nErreur d’écriture sur stdin (${PROVIDER}) : ${err.message}\n`);
     });
     if (PROVIDER === 'agy') child.stdin.end();
     else child.stdin.end(prompt);
