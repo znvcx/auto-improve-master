@@ -5,6 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { testSshConnection } from '../lib/setup.mjs';
 import { handleSetupRoute } from '../lib/setup-routes.mjs';
+import { upsertProjectEntry } from '../lib/onboard.mjs';
+import { hexToHue, hslToHex, pickDistinctColor, shouldRebalanceColors, spreadProjectColors } from '../lib/projects.mjs';
 
 /** Contexte factice : capture la réponse JSON au lieu d'utiliser un vrai serveur. */
 function makeCtx(dir, { busy = false, body = {} } = {}) {
@@ -148,4 +150,83 @@ test('testSshConnection : succès, diagnostic IP sans utilisateur et échec sudo
   assert.equal(sudoFail.ok, false);
   assert.equal(sudoFail.stage, 'sudo');
   assert.match(sudoFail.hint, /sudoers|root/);
+});
+
+test('couleurs : répartition uniforme sur le spectre et choix le plus éloigné', () => {
+  assert.equal(hexToHue('#808080'), null);
+  assert.equal(hexToHue('invalide'), null);
+  assert.equal(Math.round(hexToHue(hslToHex(120))), 120);
+
+  // Avec 0° et 180°, le plus grand écart est de 180° (milieu : 90° ou 270°).
+  const picked = hexToHue(pickDistinctColor([hslToHex(0), hslToHex(180)]));
+  const d0 = Math.min(Math.abs(picked - 0), 360 - Math.abs(picked - 0));
+  const d180 = Math.min(Math.abs(picked - 180), 360 - Math.abs(picked - 180));
+  assert.ok(d0 >= 85 && d180 >= 85, `teinte ${picked} trop proche de 0° ou 180°`);
+
+  // Répartir 4 projets très proches donne des teintes espacées d'environ 90°.
+  const close = [
+    { id: 'a', color: hslToHex(10) },
+    { id: 'b', color: hslToHex(15) },
+    { id: 'c', color: hslToHex(20) },
+    { id: 'd', color: hslToHex(25) },
+  ];
+  assert.equal(shouldRebalanceColors(close.map((p) => p.color)), true);
+  const spread = spreadProjectColors(close);
+  assert.equal(shouldRebalanceColors(spread.map((p) => p.color)), false);
+  const hues = spread.map((p) => hexToHue(p.color)).sort((a, b) => a - b);
+  for (let i = 0; i < hues.length; i++) {
+    const next = hues[(i + 1) % hues.length];
+    const gap = (next - hues[i] + 360) % 360;
+    assert.ok(Math.abs(gap - 90) < 3, `écart inattendu : ${gap}°`);
+  }
+});
+
+test('upsertProjectEntry autoColor rééquilibre les teintes à la création', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-colors-'));
+  try {
+    const projectsFile = path.join(dir, 'projects.json');
+    upsertProjectEntry(projectsFile, { id: 'p1', path: path.join(dir, 'p1'), color: hslToHex(0) });
+    upsertProjectEntry(projectsFile, { id: 'p2', path: path.join(dir, 'p2'), color: hslToHex(180) });
+    const third = upsertProjectEntry(
+      projectsFile,
+      { id: 'p3', path: path.join(dir, 'p3') },
+      { autoColor: true },
+    );
+    assert.equal(third.added, true);
+    assert.equal(third.rebalanced, true);
+    const saved = JSON.parse(fs.readFileSync(projectsFile, 'utf8'));
+    const hues = saved.map((p) => hexToHue(p.color)).sort((a, b) => a - b);
+    for (let i = 0; i < hues.length; i++) {
+      const next = hues[(i + 1) % hues.length];
+      const gap = (next - hues[i] + 360) % 360;
+      assert.ok(Math.abs(gap - 120) < 3, `écart inattendu après ajout du 3e projet : ${gap}°`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('handleSetupRoute POST /api/setup/projects/colors répartit les couleurs', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-colors-route-'));
+  try {
+    const projectsFile = path.join(dir, 'projects.json');
+    fs.writeFileSync(projectsFile, JSON.stringify([
+      { id: 'a', name: 'A', path: path.join(dir, 'a'), color: '#ff0000' },
+      { id: 'b', name: 'B', path: path.join(dir, 'b'), color: '#ff1010' },
+      { id: 'c', name: 'C', path: path.join(dir, 'c'), color: '#ff2020' },
+    ]));
+    const busyCtx = makeCtx(dir, { busy: true });
+    await call('POST', '/api/setup/projects/colors', busyCtx.ctx);
+    assert.equal(busyCtx.sent[0].status, 409);
+
+    const { ctx, sent } = makeCtx(dir);
+    assert.equal(await call('POST', '/api/setup/projects/colors', ctx), true);
+    assert.equal(sent[0].status, 200);
+    assert.equal(sent[0].payload.ok, true);
+    assert.equal(sent[0].payload.projects.length, 3);
+    const saved = JSON.parse(fs.readFileSync(projectsFile, 'utf8'));
+    assert.equal(shouldRebalanceColors(saved.map((p) => p.color)), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -330,12 +330,59 @@ function outdatedProjects(projects = setupState.data?.projects || []) {
   return projects.filter((p) => p.exists && p.runner === 'ancien');
 }
 
+function hexToHue(hex) {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return null;
+  let h = m[1];
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  const r = parseInt(h.slice(0, 2), 16) / 255;
+  const g = parseInt(h.slice(2, 4), 16) / 255;
+  const b = parseInt(h.slice(4, 6), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  if (d < 1e-6) return null;
+  const hue = max === r ? ((g - b) / d + (g < b ? 6 : 0)) * 60
+    : max === g ? ((b - r) / d + 2) * 60
+    : ((r - g) / d + 4) * 60;
+  return (hue + 360) % 360;
+}
+
+function hslToHex(h, s = 72, l = 56) {
+  const hue = ((h % 360) + 360) % 360;
+  const sat = s / 100;
+  const lig = l / 100;
+  const k = (n) => (n + hue / 30) % 12;
+  const a = sat * Math.min(lig, 1 - lig);
+  const f = (n) => lig - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  const toHex = (v) => Math.round(v * 255).toString(16).padStart(2, '0');
+  return `#${toHex(f(0))}${toHex(f(8))}${toHex(f(4))}`;
+}
+
+function pickDistinctColor(existingColors) {
+  const hues = existingColors.map(hexToHue).filter((h) => h !== null).sort((a, b) => a - b);
+  if (!hues.length) return '#38bdf8';
+  let bestGap = 360 - hues[hues.length - 1] + hues[0];
+  let bestHue = hues[hues.length - 1] + bestGap / 2;
+  for (let i = 1; i < hues.length; i++) {
+    const gap = hues[i] - hues[i - 1];
+    if (gap > bestGap) { bestGap = gap; bestHue = hues[i - 1] + gap / 2; }
+  }
+  return hslToHex(bestHue);
+}
+
+function otherProjectColors(excludeId) {
+  return (setupState.data?.projects || []).filter((p) => p.id !== excludeId).map((p) => p.color);
+}
+
 function viewProjects() {
   const { projects, projectsError } = setupState.data;
   const outdated = outdatedProjects(projects);
-  const bulkUpdate = outdated.length >= 2
-    ? `<div class="su-actions"><button type="button" class="btn btn-sm" data-act="runners-all">Mettre à jour tous les scripts de tous les projets</button></div>`
-    : '';
+  const bulkButtons = [
+    projects.length >= 2 ? '<button type="button" class="btn btn-sm" data-act="spread-colors">Répartir les couleurs</button>' : '',
+    outdated.length >= 2 ? '<button type="button" class="btn btn-sm" data-act="runners-all">Mettre à jour tous les scripts de tous les projets</button>' : '',
+  ].filter(Boolean).join('');
+  const bulkUpdate = bulkButtons ? `<div class="su-actions">${bulkButtons}</div>` : '';
   const list = projects.map((p) => `
     <li class="su-project" data-id="${esc(p.id)}">
       <span class="su-color" style="background:${esc(p.color)}"></span>
@@ -364,7 +411,10 @@ function viewProjects() {
 /* ---------- Formulaire de projet ---------- */
 
 function startProjectForm(mode, project) {
-  setupState.form = { mode, id: project?.id || null, path: project?.path || '', entry: project || null, info: null, error: '', result: null };
+  setupState.form = {
+    mode, id: project?.id || null, path: project?.path || '', entry: project || null,
+    info: null, error: '', result: null, colorAuto: mode === 'add',
+  };
   setupState.browse = null;
   goSetup('project');
   if (project) inspectPath(project.path);
@@ -403,7 +453,7 @@ function initialValues(info, entry) {
     || (info.config ? String(cfg.protectedText || '').split(/\s*,\s*/).filter((s) => s && s !== 'aucun') : info.proposed.protectedPaths);
   return {
     name: entry?.name || info.suggestedName,
-    color: entry?.color || '#38bdf8',
+    color: entry?.color || info.suggestedColor || pickDistinctColor(otherProjectColors(entry?.id)),
     branch: entry?.branch || info.suggestedBranch,
     stack: cfg.stack || '',
     contextFile: cfg.contextFile || 'README.md',
@@ -523,7 +573,11 @@ function projectFormBody() {
       <h4>2. Comment l’appeler</h4>
       <div class="su-grid">
         ${field('Nom affiché', `<input id="su-name" type="text" maxlength="80" required value="${esc(v.name)}">`)}
-        ${field('Couleur', `<input id="su-color" type="color" value="${esc(v.color.length === 7 ? v.color : '#38bdf8')}">`)}
+        ${field('Couleur', `<div class="su-color-row">
+            <input id="su-color" type="color" value="${esc(v.color.length === 7 ? v.color : '#38bdf8')}">
+            <button type="button" class="btn btn-sm" data-act="auto-color">Couleur auto</button>
+          </div>`,
+          f.mode === 'add' ? 'Attribuée automatiquement pour bien se distinguer des autres projets (leurs teintes sont ajustées si besoin).' : '')}
       </div>
     </section>
 
@@ -661,6 +715,7 @@ async function saveProjectForm() {
     mode: f.mode, id: f.id, path: f.path, entry, config,
     commit: $('su-commit')?.checked ?? true,
     initGit: Boolean(f.initGit),
+    autoColor: f.mode === 'add' && Boolean(f.colorAuto),
   });
   setupState.busy = false;
   if (!res.ok) {
@@ -896,6 +951,20 @@ setupBody.addEventListener('click', async (e) => {
       await loadSetup();
       renderSetup();
     });
+  } else if (act === 'spread-colors') {
+    await withButtonLoading(btn, 'Répartition…', async () => {
+      const res = await postJson('/api/setup/projects/colors', {});
+      if (!res.ok) window.alert(res.data.error || 'Répartition des couleurs impossible.');
+      await loadSetup();
+      renderSetup();
+      if (typeof refreshStatus === 'function') refreshStatus();
+    });
+  } else if (act === 'auto-color') {
+    const colorInput = $('su-color');
+    if (colorInput) {
+      colorInput.value = pickDistinctColor(otherProjectColors(setupState.form?.id));
+      if (setupState.form) setupState.form.colorAuto = true;
+    }
   } else if (act === 'runners-all') {
     const outdated = outdatedProjects();
     if (outdated.length < 2) return;
@@ -945,6 +1014,10 @@ setupBody.addEventListener('click', async (e) => {
 
 setupBody.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'su-path') { e.preventDefault(); const v = e.target.value.trim(); if (v) inspectPath(v); }
+});
+
+setupBody.addEventListener('input', (e) => {
+  if (e.target.id === 'su-color' && setupState.form) setupState.form.colorAuto = false;
 });
 
 setupBody.addEventListener('change', (e) => {

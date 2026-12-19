@@ -748,6 +748,7 @@ a.btn-primary { color: var(--accent-ink); }
 .su-cmd { display: flex; gap: .5rem; align-items: flex-start; }
 .su-cmd pre { flex: 1; margin: 0; padding: .5rem .7rem; border-radius: 8px; background: var(--sunken); font: .85rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .su-color { width: .8rem; height: .8rem; margin-top: .3rem; border-radius: 50%; flex: none; }
+.su-color-row { display: flex; gap: .5rem; align-items: center; }
 .su-path { font-family: var(--mono); overflow-wrap: anywhere; }
 .su-row-actions { display: flex; gap: .4rem; flex-wrap: wrap; justify-content: flex-end; }
 .su-empty { border: 1px dashed var(--line); border-radius: 12px; padding: 1.5rem; display: grid; gap: .6rem; justify-items: start; }
