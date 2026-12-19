@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import childProcess, { execFileSync, spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { bumpVersion, deployGithubWorkflow, deployYnh, fetchWithRetry, selectWorkflowRun, updateYnhManifest } from '../lib/deploy.mjs';
+import { bumpVersion, deployGithubWorkflow, deployYnh, fetchWithRetry, hasYnhManifestFields, selectWorkflowRun, updateYnhManifest } from '../lib/deploy.mjs';
 import { ensureMainBranch, getGitStatus, getHeadSha } from '../lib/git.mjs';
 import { githubRepoUrl, parseGithubStatusResults } from '../lib/github.mjs';
 import { getRun, listRuns, recoverRuns, saveRun, truncateLog } from '../lib/history.mjs';
@@ -932,8 +932,101 @@ sha256 = "old"
       ctx,
     );
     assert.deepEqual(existingTag, { outcome: 'échec', detail: 'Tag v1.0.0 déjà existant' });
+
+    const missingManifest = await deployYnh(
+      { id: 'solocial', name: 'Solocial', path: appDir, ynhPath: ynhDir, githubRepo: 'znvcx/solocial' },
+      '1.0.1',
+      'step-1',
+      ctx,
+    );
+    assert.deepEqual(missingManifest, { outcome: 'échec', detail: 'manifest.toml introuvable dans le dépôt YunoHost' });
+
+    assert.equal(hasYnhManifestFields(eofManifest), true);
+    assert.equal(hasYnhManifestFields('version = "0.1.0~ynh1"\n[resources.sources.assets]\nurl = "x"\nsha256 = "y"\n'), false);
+    assert.equal(hasYnhManifestFields('version = "0.1.0~ynh1"\n[resources.sources.main]\nurl = "x"\n'), false);
+
+    fs.writeFileSync(path.join(ynhDir, 'manifest.toml'), 'version = "0.1.0~ynh1"\n', 'utf8');
+    execFileSync('git', ['add', 'manifest.toml'], { cwd: ynhDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'manifest incomplet'], { cwd: ynhDir, stdio: 'ignore' });
+    const invalidManifest = await deployYnh(
+      { id: 'solocial', name: 'Solocial', path: appDir, ynhPath: ynhDir, githubRepo: 'znvcx/solocial' },
+      '1.0.1',
+      'step-1',
+      ctx,
+    );
+    assert.deepEqual(invalidManifest, { outcome: 'échec', detail: 'manifest.toml invalide dans le dépôt YunoHost' });
   } finally {
     fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('deployYnh relit et revalide manifest.toml juste avant écriture', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const origExists = fs.existsSync;
+  const origRead = fs.readFileSync;
+  const origWrite = fs.writeFileSync;
+  const origExecFile = childProcess.execFile;
+  const origSpawn = childProcess.spawn;
+  const origFetch = globalThis.fetch;
+
+  let manifest = 'version = "1.0.0~ynh1"\ndescription = "Ancienne"\n[resources.sources.main]\nurl = "old"\nsha256 = "old"\n';
+  fs.existsSync = (file) => !String(file).endsWith('package-lock.json') && !String(file).endsWith('changelog.mjs');
+  fs.readFileSync = (file) => (String(file).endsWith('manifest.toml') ? manifest : '{"version":"1.0.0"}');
+  fs.writeFileSync = (file, content) => {
+    if (String(file).endsWith('manifest.toml')) manifest = content;
+  };
+  childProcess.execFile = (_cmd, args, _options, cb) => {
+    if (args.includes('--abbrev-ref')) cb(null, 'main\n');
+    else if (args.includes('--verify') || args.includes('--error-unmatch')) cb({ code: 1 });
+    else cb(null, '');
+  };
+  childProcess.spawn = () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      stdin: new PassThrough(),
+    });
+    queueMicrotask(() => child.emit('close', 0));
+    return child;
+  };
+  syncBuiltinESMExports();
+
+  try {
+    globalThis.fetch = async () => {
+      manifest = manifest.replace('Ancienne', 'Modifiée pendant release');
+      return { ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer };
+    };
+    const res = await deployYnh(
+      { id: 'app', name: 'App', path: 'app', ynhPath: 'ynh', githubRepo: 'org/app' },
+      '1.0.1',
+      'step-1',
+      { appendLog() {}, setActiveChild() {} },
+    );
+    assert.equal(res.outcome, 'déployé');
+    assert.match(manifest, /version = "1\.0\.1~ynh1"/);
+    assert.ok(manifest.includes('Modifiée pendant release'));
+
+    manifest = 'version = "1.0.0~ynh1"\n[resources.sources.main]\nurl = "old"\nsha256 = "old"\n';
+    globalThis.fetch = async () => {
+      manifest = 'version = "1.0.0~ynh1"\n';
+      return { ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer };
+    };
+    const invalidated = await deployYnh(
+      { id: 'app', name: 'App', path: 'app', ynhPath: 'ynh', githubRepo: 'org/app' },
+      '1.0.2',
+      'step-1',
+      { appendLog() {}, setActiveChild() {} },
+    );
+    assert.deepEqual(invalidated, { outcome: 'échec', detail: 'manifest.toml invalide dans le dépôt YunoHost' });
+  } finally {
+    fs.existsSync = origExists;
+    fs.readFileSync = origRead;
+    fs.writeFileSync = origWrite;
+    childProcess.execFile = origExecFile;
+    childProcess.spawn = origSpawn;
+    syncBuiltinESMExports();
+    globalThis.fetch = origFetch;
   }
 });
 
