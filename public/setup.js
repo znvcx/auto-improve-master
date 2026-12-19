@@ -326,8 +326,16 @@ function runnerLine(p) {
   return `<span class="su-ok-text">Prêt</span>${wrong}${untrusted}`;
 }
 
+function outdatedProjects(projects = setupState.data?.projects || []) {
+  return projects.filter((p) => p.exists && p.runner === 'ancien');
+}
+
 function viewProjects() {
   const { projects, projectsError } = setupState.data;
+  const outdated = outdatedProjects(projects);
+  const bulkUpdate = outdated.length >= 2
+    ? `<div class="su-actions"><button type="button" class="btn btn-sm" data-act="runners-all">Mettre à jour tous les scripts de tous les projets</button></div>`
+    : '';
   const list = projects.map((p) => `
     <li class="su-project" data-id="${esc(p.id)}">
       <span class="su-color" style="background:${esc(p.color)}"></span>
@@ -344,6 +352,7 @@ function viewProjects() {
   return `
     <div class="su-head"><h3>Projets</h3><button type="button" class="btn btn-primary" data-act="add">Ajouter un projet</button></div>
     ${projectsError ? `<div class="su-alert su-bad">${esc(projectsError)}<br><small>Le fichier projects.json, dans le dossier de l’outil, est abîmé. Corrige-le ou supprime-le pour repartir de zéro.</small></div>` : ''}
+    ${bulkUpdate}
     ${projects.length ? `<ul class="su-list">${list}</ul>` : `<div class="su-empty">
       <p><strong>Aucun projet pour l’instant.</strong></p>
       <p class="muted">Un projet, c’est un dossier de code suivi par git (un « dépôt »), celui que tu ouvres d’habitude dans ton éditeur.</p>
@@ -884,6 +893,23 @@ setupBody.addEventListener('click', async (e) => {
       const res = await postJson('/api/setup/project/runner', { id: project.id, commit: true });
       if (!res.ok) window.alert(res.data.error || 'Mise à jour impossible.');
       else if (res.data.commit && !res.data.commit.ok) window.alert(`Mis à jour, mais pas commité : ${res.data.commit.error}`);
+      await loadSetup();
+      renderSetup();
+    });
+  } else if (act === 'runners-all') {
+    const outdated = outdatedProjects();
+    if (outdated.length < 2) return;
+    const names = outdated.map((p) => `• ${p.name}`).join('\n');
+    const commit = window.confirm(`Mettre à jour le script de l’outil dans ces ${outdated.length} projets ?\n\n${names}\n\nOK : mettre à jour et commiter ces fichiers.\nAnnuler : ne rien faire.`);
+    if (!commit) return;
+    await withButtonLoading(btn, 'Mise à jour…', async () => {
+      const issues = [];
+      for (const p of outdated) {
+        const res = await postJson('/api/setup/project/runner', { id: p.id, commit: true });
+        if (!res.ok) issues.push(`${p.name} : ${res.data.error || 'Mise à jour impossible.'}`);
+        else if (res.data.commit && !res.data.commit.ok) issues.push(`${p.name} : mis à jour, mais pas commité (${res.data.commit.error})`);
+      }
+      if (issues.length) window.alert(`Mise à jour terminée avec des remarques :\n\n${issues.join('\n')}`);
       await loadSetup();
       renderSetup();
     });
