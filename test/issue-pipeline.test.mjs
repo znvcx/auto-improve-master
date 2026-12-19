@@ -320,3 +320,38 @@ test('pipeline : une reprise automatique (autoPatch) réutilise cache.framing sa
   const comments2 = s.comments();
   assert.ok(comments2.some((c) => c.includes('· Cadrage')), 'un nouveau commentaire humain doit relancer le cadrage');
 });
+
+test('limites de taille : s’appliquent à l’auto-amélioration, pas aux issues', (t) => {
+  const s = setup(t);
+  fs.writeFileSync(path.join(s.dir, 'scripts', 'auto-improve', 'config.json'), JSON.stringify({
+    name: 'Essai', protected: [], protectedText: 'rien', allowedBash: [], checks: [], maxChangedLines: 1, maxFiles: 1,
+  }));
+  s.git('add', 'scripts/auto-improve/config.json');
+  s.git('commit', '-m', 'config');
+
+  // 1) En mode issue, le changement (2 lignes dans numstat) est accepté et la consigne ne mentionne pas la limite.
+  const issueRes = s.run('fix', [s.issue()], ['--no-pipeline']);
+  assert.equal(issueRes.status, 0, issueRes.stdout + issueRes.stderr);
+  assert.match(issueRes.stdout, /Résultat : commit/);
+  const issuePrompt = fs.readFileSync(path.join(s.dir, '.auto-improve', 'fix-prompt.txt'), 'utf8');
+  assert.doesNotMatch(issuePrompt, /Au plus 1 lignes modifiées/);
+  assert.match(issuePrompt, /Garde des changements ciblés et proportionnés à l’issue/);
+
+  // 2) En tâche d’auto-amélioration normale, la limite reste appliquée et refuse le changement.
+  const s2 = setup(t);
+  fs.writeFileSync(path.join(s2.dir, 'scripts', 'auto-improve', 'config.json'), JSON.stringify({
+    name: 'Essai', protected: [], protectedText: 'rien', allowedBash: [], checks: [], maxChangedLines: 1, maxFiles: 1,
+  }));
+  s2.git('add', 'scripts/auto-improve/config.json');
+  s2.git('commit', '-m', 'config');
+  const taskRes = spawnSync(process.execPath, ['--require', path.join(s2.dir, '.auto-improve', 'moteurs.cjs'), 'scripts/auto-improve/run.mjs'], {
+    cwd: s2.dir,
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: { ...process.env, FAKE_FRAMING: JSON.stringify(FRAMING), FAKE_INVESTIGATION: JSON.stringify(INVESTIGATION.fix), FAKE_ISSUES: '[]' },
+  });
+  assert.equal(taskRes.status, 1, taskRes.stdout + taskRes.stderr);
+  assert.match(taskRes.stdout, /Changement trop gros/);
+  const taskPrompt = fs.readFileSync(path.join(s2.dir, '.auto-improve', 'fix-prompt.txt'), 'utf8');
+  assert.match(taskPrompt, /Au plus 1 lignes modifiées et 1 fichiers/);
+});

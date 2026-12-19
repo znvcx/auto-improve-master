@@ -203,7 +203,7 @@ L'axe indique où chercher, pas une obligation de trouver quelque chose. ${scope
 
 Règles :
 1. Chaque constat doit être vérifié dans le code (fichier:ligne). N'invente rien, ne devine pas : si tu n'es pas sûr, ne modifie pas.
-2. Au plus ${MAX_CHANGED_LINES} lignes modifiées et ${MAX_FILES} fichiers. Pas de refactoring large, pas de reformatage, pas de changement de style.
+2. ${task.issue ? 'Garde des changements ciblés et proportionnés à l’issue.' : `Au plus ${MAX_CHANGED_LINES} lignes modifiées et ${MAX_FILES} fichiers.`} Pas de refactoring large, pas de reformatage, pas de changement de style.
 3. Ne modifie jamais : ${CONFIG.protectedText}, ni scripts/auto-improve/ (script, catalogue et réglages de l'outil). Le dossier .auto-improve/ est réservé : tu n'y écris que le résumé (règle 9)${task.issue ? '' : ' et les constats (règle 10)'}, aucun autre fichier. Si une correction exige l'un d'eux, ${task.issue ? 'explique-le dans le résumé (règle 9)' : 'consigne-la dans les constats (règle 10)'}.
 4. Ne supprime rien sans avoir vérifié par recherche dans tout le projet (imports dynamiques et lazy compris) que c'est inutilisé.
 5. ${CONFIG.projectRule}
@@ -1354,7 +1354,7 @@ async function main() {
 
         if (bad.length) {
           return refuse(`Fichiers protégés modifiés (${bad.join(', ')})`, `Ces fichiers sont interdits (règle 3) : ${bad.join(', ')}. Refais le travail sans y toucher, ou consigne le problème dans les constats.`);
-        } else if (lines > MAX_CHANGED_LINES || files.length > MAX_FILES) {
+        } else if (!issueMode && (lines > MAX_CHANGED_LINES || files.length > MAX_FILES)) {
           return refuse(`Changement trop gros (${lines} lignes, ${files.length} fichiers)`, `Limites : ${MAX_CHANGED_LINES} lignes et ${MAX_FILES} fichiers. Réduis le changement à l'essentiel.`);
         } else {
           let failed = null;
