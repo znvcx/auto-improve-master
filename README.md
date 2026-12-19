@@ -120,7 +120,7 @@ Les clés ne sont jamais réaffichées dans l'interface (seulement leurs 4 derni
 
 **J'ai installé un outil, mais il reste « non installé ».** Ferme l'outil (fenêtre du serveur, ou Ctrl+C) et relance-le : il ne voit les nouveaux programmes qu'au démarrage. Puis Configuration › Prérequis › « Revérifier ».
 
-**Le port 4100 est déjà pris.** Configuration › Clés et réglages › Port, puis relance l'outil.
+**Le port 4100 est déjà pris.** Dans le fichier `.env` à la racine de l'outil (crée-le si besoin), règle `PORT` sur un port libre, par exemple `PORT=4101`. Relance avec `npm start`, puis ouvre `http://127.0.0.1:4101` si tu as choisi ce port.
 
 **Mon projet est en Python, Go, Rust, PHP…** Ça marche : l'assistant reconnaît `package.json`, `composer.json`, `pyproject.toml`, `Cargo.toml` et `go.mod`. Pour le reste, indique tes commandes de test à l'étape « Comment vérifier un changement ».
 
