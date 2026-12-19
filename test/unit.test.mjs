@@ -1666,3 +1666,32 @@ test('runClaude : à l’expiration du délai, tue l’arborescence et retourne 
   }
   assert.equal(alive, false, 'le sous-processus enfant doit avoir été tué');
 });
+
+test('computeWindowStats, parseAgyUsageJson et extractClaudeTokenEntries ignorent les valeurs invalides', () => {
+  const now = Date.parse('2026-12-09T20:00:00.000Z');
+  assert.equal(
+    computeWindowStats({ utilization_precise: NaN, utilization: 42 }, FIVE_HOURS_MS, now).usedPercent,
+    42,
+  );
+  assert.equal(
+    computeWindowStats({ utilization_precise: Infinity, utilization: NaN }, FIVE_HOURS_MS, now).usedPercent,
+    null,
+  );
+
+  const agyBad = parseAgyUsageJson(JSON.stringify({
+    command: {
+      data: {
+        groups: [{ name: 'Gemini Models', buckets: [{ window: '5h', remaining_fraction: null }] }],
+      },
+    },
+  }), now);
+  assert.equal(agyBad.fiveHour, null);
+
+  const fallback = extractClaudeTokenEntries(
+    { modelUsage: { broken: null }, usage: { input_tokens: 12, output_tokens: 8 } },
+    'sonnet',
+  );
+  assert.equal(fallback.length, 1);
+  assert.equal(fallback[0].model, 'sonnet');
+  assert.equal(fallback[0].totalTokens, 20);
+});
