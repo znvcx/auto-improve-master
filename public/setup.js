@@ -535,7 +535,7 @@ function folderStep() {
       <div class="su-path-row">
         <input id="su-path" type="text" value="${esc(f.path)}" placeholder="${esc(example)}" aria-label="Chemin du dossier" spellcheck="false">
         <button type="button" class="btn" data-act="browse">Parcourir…</button>
-        <button type="button" class="btn btn-primary" data-act="inspect">Analyser</button>
+        <button type="button" class="btn btn-primary" data-act="inspect" ${f.loading ? 'disabled' : ''}>${f.loading ? 'Analyse…' : 'Analyser'}</button>
       </div>
       <small class="muted">${howToCopy}</small>
       ${viewBrowser()}
@@ -662,7 +662,7 @@ function projectFormBody() {
 
     <div id="su-form-error" class="su-alert su-bad" role="alert" ${f.saveError ? '' : 'hidden'}>${esc(f.saveError || '')}</div>
     <div class="su-actions">
-      <button type="submit" class="btn btn-primary" ${setupState.busy ? 'disabled' : ''}>${f.mode === 'edit' ? 'Enregistrer' : 'Ajouter le projet'}</button>
+      <button type="submit" class="btn btn-primary" ${setupState.busy ? 'disabled' : ''}>${setupState.busy ? 'Enregistrement…' : (f.mode === 'edit' ? 'Enregistrer' : 'Ajouter le projet')}</button>
       <button type="button" class="btn" data-view="projects">Annuler</button>
     </div>
   </form>`;

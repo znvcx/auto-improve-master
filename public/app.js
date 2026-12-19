@@ -1946,9 +1946,8 @@ btnSubagentGenerate.addEventListener('click', async () => {
 
 subagentForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!modalProjectId) return;
-  btnSubagentSave.disabled = true;
-  try {
+  if (!modalProjectId || btnSubagentSave.disabled) return;
+  await withButtonLoading(btnSubagentSave, 'Enregistrement…', async () => {
     const subagent = {
       id: saId.value.trim(),
       area: saArea.value.trim(),
@@ -1961,9 +1960,7 @@ subagentForm.addEventListener('submit', async (e) => {
       ? await postSubagentAction('/api/subagents/update', { projectId: modalProjectId, id: editingSubagentId, subagent })
       : await postSubagentAction('/api/subagents/add', { projectId: modalProjectId, subagent });
     if (ok) closeSubagentEditor();
-  } finally {
-    btnSubagentSave.disabled = false;
-  }
+  });
 });
 
 function fmtYield(y) {
@@ -2246,13 +2243,24 @@ async function applyToolUpdateNow() {
     `;
     $('btn-sync-runners')?.addEventListener('click', async (e) => {
       const syncBtn = e.currentTarget;
+      if (syncBtn.disabled) return;
+      const prevText = syncBtn.textContent;
       syncBtn.disabled = true;
-      const sr = await fetch('/api/tool-update/sync-runners', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      if (sr.ok) {
-        syncBtn.textContent = 'Scripts synchronisés ✓';
-      } else {
+      syncBtn.textContent = 'Synchronisation…';
+      try {
+        const sr = await fetch('/api/tool-update/sync-runners', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        if (sr.ok) {
+          syncBtn.textContent = 'Scripts synchronisés ✓';
+          updateBannerDetail.textContent = 'Redémarre le serveur pour charger la nouvelle version.';
+        } else {
+          syncBtn.disabled = false;
+          syncBtn.textContent = prevText;
+          updateBannerDetail.textContent = 'Erreur lors de la synchronisation des scripts.';
+        }
+      } catch {
         syncBtn.disabled = false;
-        updateBannerDetail.textContent = 'Erreur lors de la synchronisation des scripts.';
+        syncBtn.textContent = prevText;
+        updateBannerDetail.textContent = 'Erreur réseau lors de la synchronisation des scripts.';
       }
     });
     $('btn-restart-tool')?.addEventListener('click', restartToolServer);

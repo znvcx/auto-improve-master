@@ -321,32 +321,42 @@ function composeReply() {
 issueBody.addEventListener('submit', async (e) => {
   e.preventDefault();
   const form = e.target.closest('[data-reply-form]');
-  if (!form) return;
+  if (!form || form.dataset.busy === '1') return;
   const feedback = $('issue-reply-feedback');
-  const now = e.submitter?.dataset.replyGo === 'now';
+  const submitter = e.submitter || form.querySelector('[data-reply-go="later"]');
+  const now = submitter?.dataset.replyGo === 'now';
   const text = composeReply();
   if (!text) {
     feedback.textContent = 'Écris au moins une réponse.';
     return;
   }
   feedback.textContent = '';
-  await withButtonLoading(e.submitter, 'Envoi…', async () => {
-    const res = await postJson('/api/issue-reply', { projectId: issueView.projectId, number: issueView.number, text });
-    if (!res.ok) {
-      feedback.textContent = res.data.error || 'Réponse non publiée.';
-      return;
-    }
-    if (now) {
-      issueModal.close();
-      await startSingleRun({
-        projects: [issueView.projectId], catalogIterations: 0, runIssues: false, runPrs: false,
-        dryRun: dryRunInput.checked, specificIssue: issueView.number,
-      }, null, null);
-    } else {
-      await loadIssueThread();
-    }
-    await refreshStatus();
-  });
+  const buttons = [...form.querySelectorAll('button[type="submit"]')];
+  const wasDisabled = new Map(buttons.map((b) => [b, b.disabled]));
+  form.dataset.busy = '1';
+  buttons.forEach((b) => { b.disabled = true; });
+  try {
+    await withButtonLoading(submitter, 'Envoi…', async () => {
+      const res = await postJson('/api/issue-reply', { projectId: issueView.projectId, number: issueView.number, text });
+      if (!res.ok) {
+        feedback.textContent = res.data.error || 'Réponse non publiée.';
+        return;
+      }
+      if (now) {
+        issueModal.close();
+        await startSingleRun({
+          projects: [issueView.projectId], catalogIterations: 0, runIssues: false, runPrs: false,
+          dryRun: dryRunInput.checked, specificIssue: issueView.number,
+        }, null, null);
+      } else {
+        await loadIssueThread();
+      }
+      await refreshStatus();
+    });
+  } finally {
+    delete form.dataset.busy;
+    buttons.forEach((b) => { b.disabled = wasDisabled.get(b) ?? false; });
+  }
 });
 
 for (const modal of [ideaModal, patchModal, issueModal]) {

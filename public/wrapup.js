@@ -139,10 +139,19 @@
       return;
     }
     const submit = body.querySelector('[type="submit"]');
-    submit.disabled = true;
-    const res = await postJson('/api/wrapup', { projects, shutdown: pick('#wu-shutdown')?.checked });
+    const reload = body.querySelector('[data-reload]');
+    if (!submit || submit.disabled) return;
+    if (reload) reload.disabled = true;
+    let res;
+    try {
+      res = await withButtonLoading(submit, 'Lancement…', () => postJson('/api/wrapup', {
+        projects,
+        shutdown: pick('#wu-shutdown')?.checked,
+      }));
+    } finally {
+      if (reload) reload.disabled = false;
+    }
     if (!res.ok) {
-      submit.disabled = false;
       error.textContent = res.data.error || 'Lancement impossible.';
       error.hidden = false;
       return;
