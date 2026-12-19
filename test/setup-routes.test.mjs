@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { testSshConnection } from '../lib/setup.mjs';
 import { handleSetupRoute } from '../lib/setup-routes.mjs';
 
 /** Contexte factice : capture la réponse JSON au lieu d'utiliser un vrai serveur. */
@@ -106,4 +107,45 @@ test('handleSetupRoute /env : réglage inconnu refusé, changement de PORT signa
     else process.env.PORT = savedPort;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('handleSetupRoute /test-ssh : refuse un hôte vide ou invalide (400)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-setup-'));
+  try {
+    const empty = makeCtx(dir, { body: { host: '   ' } });
+    assert.equal(await call('POST', '/api/setup/test-ssh', empty.ctx), true);
+    assert.equal(empty.sent[0].status, 400);
+
+    const invalid = makeCtx(dir, { body: { host: 'bad host; rm -rf' } });
+    assert.equal(await call('POST', '/api/setup/test-ssh', invalid.ctx), true);
+    assert.equal(invalid.sent[0].status, 400);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('testSshConnection : succès, diagnostic IP sans utilisateur et échec sudo', async () => {
+  const okRes = await testSshConnection('yunohost', {
+    runner: async (_cmd, args) => (args.includes('__AIM_SSH_OK__')
+      ? { status: 0, stdout: '__AIM_SSH_OK__\n', stderr: '' }
+      : { status: 0, stdout: 'yunohost 11.2.10\n', stderr: '' }),
+  });
+  assert.equal(okRes.ok, true);
+  assert.match(okRes.message, /11\.2\.10/);
+
+  const deniedIp = await testSshConnection('83.228.221.55', {
+    runner: async () => ({ status: 255, stdout: '', stderr: 'Permission denied (publickey).' }),
+  });
+  assert.equal(deniedIp.ok, false);
+  assert.equal(deniedIp.stage, 'ssh');
+  assert.match(deniedIp.message, /utilisateur@/);
+
+  const sudoFail = await testSshConnection('yunohost', {
+    runner: async (_cmd, args) => (args.includes('__AIM_SSH_OK__')
+      ? { status: 0, stdout: '__AIM_SSH_OK__\n', stderr: '' }
+      : { status: 1, stdout: '', stderr: 'sudo: a password is required' }),
+  });
+  assert.equal(sudoFail.ok, false);
+  assert.equal(sudoFail.stage, 'sudo');
+  assert.match(sudoFail.hint, /sudoers|root/);
 });

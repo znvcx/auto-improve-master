@@ -201,6 +201,59 @@ function field(label, control, help = '') {
   return `<label class="su-field"><span class="su-label">${label}</span>${control}${help ? `<small class="muted">${help}</small>` : ''}</label>`;
 }
 
+function renderSshTestResult(result) {
+  if (!result) return '';
+  if (result.ok) return `<div class="su-alert su-ok">${esc(result.message)}</div>`;
+  return `<div class="su-alert su-bad">
+    <strong>${esc(result.message)}</strong>
+    ${result.hint ? `<p>${esc(result.hint)}</p>` : ''}
+    ${result.detail ? `<small class="muted">Détail SSH : <code>${esc(result.detail)}</code></small>` : ''}
+  </div>`;
+}
+
+function yunohostSshGuide() {
+  const win = setupState.data?.platform === 'win32';
+  const sshDir = win ? '%USERPROFILE%\\.ssh' : '~/.ssh';
+  const pubCmd = win ? 'type %USERPROFILE%\\.ssh\\id_ed25519.pub' : 'cat ~/.ssh/id_ed25519.pub';
+  const sshConfigExample = `Host yunohost\n  HostName IP_DE_TON_SERVEUR\n  User admin\n  IdentityFile ~/.ssh/id_ed25519`;
+  const sudoCmd = 'echo "admin ALL=(root) NOPASSWD: /usr/bin/yunohost" | sudo tee /etc/sudoers.d/auto-improve-yunohost';
+  return `
+    <details class="su-faq">
+      <summary>Pas à pas : configurer la connexion SSH vers YunoHost</summary>
+      <div>
+        <p>Le déploiement automatique utilise <code>ssh -o BatchMode=yes</code> : il ne peut pas demander de mot de passe. Voici la procédure à suivre une seule fois pour ton serveur :</p>
+        <ol class="su-guide-steps">
+          <li>
+            <strong>Créer une clé SSH sur cet ordinateur (si tu n’en as pas déjà une)</strong><br>
+            Ouvre un terminal et lance cette commande (appuie sur Entrée à chaque question pour laisser la phrase secrète vide) :
+            ${copyBlock('ssh-keygen -t ed25519')}
+          </li>
+          <li>
+            <strong>Copier ta clé publique sur le serveur YunoHost</strong><br>
+            Affiche ta clé publique :
+            ${copyBlock(pubCmd)}
+            Connecte-toi au serveur YunoHost (en SSH ou depuis la console de ton hébergeur) et ajoute cette ligne dans <code>~/.ssh/authorized_keys</code> de ton utilisateur SSH (<code>admin</code> ou <code>root</code>).
+          </li>
+          <li>
+            <strong>Créer un alias dans <code>${esc(sshDir)}${win ? '\\config' : '/config'}</code></strong><br>
+            Crée ou complète le fichier <code>${esc(sshDir)}${win ? '\\config' : '/config'}</code> avec ce bloc (remplace <code>IP_DE_TON_SERVEUR</code> et <code>User</code> ; ajoute <code>Port 2222</code> si ton port SSH n’est pas 22) :
+            ${copyBlock(sshConfigExample)}
+            Tu pourras ensuite écrire simplement <code>yunohost</code> dans « Hôte SSH du serveur » (au lieu d’une adresse IP brute).
+          </li>
+          <li>
+            <strong>Autoriser <code>yunohost</code> sans mot de passe <code>sudo</code> (si <code>User</code> n’est pas <code>root</code>)</strong><br>
+            Sur le serveur YunoHost, exécute (remplace <code>admin</code> par ton utilisateur) :
+            ${copyBlock(sudoCmd)}
+          </li>
+          <li>
+            <strong>Approuver le serveur une première fois et tester</strong><br>
+            Dans un terminal, lance <code>ssh yunohost</code> et réponds <code>yes</code> si l’empreinte est demandée, puis clique sur <strong>Tester SSH</strong> ci-dessus.
+          </li>
+        </ol>
+      </div>
+    </details>`;
+}
+
 /* ---------- 1. Bienvenue ---------- */
 
 function viewWelcome() {
@@ -514,13 +567,26 @@ function projectFormBody() {
           <datalist id="su-workflows">${info.workflows.map((w) => `<option value="${esc(w)}">`).join('')}</datalist>`,
           info.workflows.length ? `Trouvés dans .github/workflows : ${info.workflows.map((w) => `<code>${esc(w)}</code>`).join(' ')}` : 'Aucun fichier dans .github/workflows pour l’instant.')}
       </div>
-      <div class="su-deploy su-grid" data-deploy="yunohost" ${v.deployType === 'yunohost' ? '' : 'hidden'}>
-        ${field('Nom de l’app YunoHost', `<input id="su-ynh-app" type="text" value="${esc(v.ynhAppName)}" placeholder="monapp">`)}
-        ${field('Dossier du paquet YunoHost (dépôt *_ynh)', `<input id="su-ynh-path" type="text" value="${esc(v.ynhPath)}" spellcheck="false">`)}
-        ${field('Hôte SSH du serveur', `<input id="su-ynh-host" type="text" value="${esc(v.ynhSshHost)}" placeholder="mon-serveur">`, 'Nom défini dans ~/.ssh/config, avec une clé SSH. Vide : la commande de mise à jour est affichée, à lancer toi-même.')}
-        ${field('URL du paquet sur GitHub', `<input id="su-ynh-url" type="text" value="${esc(v.ynhRepoUrl)}" placeholder="https://github.com/toi/monapp_ynh">`)}
-        ${field('Dépôt GitHub de l’app', `<input id="su-gh-repo" type="text" value="${esc(v.githubRepo)}" placeholder="toi/monapp">`, 'Vide : déduit du dépôt du projet.')}
-        ${field('Branche du paquet', `<input id="su-ynh-branch" type="text" value="${esc(v.ynhBranch)}" placeholder="main">`)}
+      <div class="su-deploy" data-deploy="yunohost" ${v.deployType === 'yunohost' ? '' : 'hidden'}>
+        <div class="su-grid">
+          ${field('Nom de l’app YunoHost', `<input id="su-ynh-app" type="text" value="${esc(v.ynhAppName)}" placeholder="monapp">`,
+            'Identifiant de l’app sur le serveur (celui de <code>yunohost app upgrade &lt;nom&gt;</code> et du <code>manifest.toml</code>). Vide : reprend l’identifiant du projet.')}
+          ${field('Dossier local du paquet YunoHost (dépôt *_ynh)', `<input id="su-ynh-path" type="text" value="${esc(v.ynhPath)}" placeholder="${esc(setupState.data.platform === 'win32' ? 'C:\\Users\\toi\\Documents\\web\\monapp_ynh' : '~/code/monapp_ynh')}" spellcheck="false">`,
+            'Chemin complet sur cet ordinateur vers le dépôt git <code>*_ynh</code> qui contient <code>manifest.toml</code> (pas le dossier sur le serveur).')}
+          ${field('Hôte SSH du serveur', `<div class="su-path-row">
+              <input id="su-ynh-host" type="text" value="${esc(v.ynhSshHost)}" placeholder="yunohost" spellcheck="false">
+              <button type="button" class="btn btn-sm" data-act="test-ssh">Tester SSH</button>
+            </div>`,
+            'Alias défini dans <code>~/.ssh/config</code> (ex. <code>yunohost</code>) ou <code>utilisateur@ip</code>, avec clé SSH sans mot de passe. Vide : la commande de mise à jour est affichée pour la lancer toi-même.')}
+          ${field('URL du paquet sur GitHub', `<input id="su-ynh-url" type="text" value="${esc(v.ynhRepoUrl)}" placeholder="https://github.com/toi/monapp_ynh" spellcheck="false">`,
+            'Dépôt GitHub du paquet <code>*_ynh</code> (passé à <code>yunohost app upgrade -u …</code>). Facultatif si l’app est déjà installée depuis ce dépôt.')}
+          ${field('Dépôt GitHub de l’app', `<input id="su-gh-repo" type="text" value="${esc(v.githubRepo)}" placeholder="toi/monapp" spellcheck="false">`,
+            'Format <code>propriétaire/nom</code> du code de l’application (pas du dépôt <code>*_ynh</code>), pour télécharger l’archive de release. Vide : déduit du dépôt du projet.')}
+          ${field('Branche du paquet *_ynh', `<input id="su-ynh-branch" type="text" value="${esc(v.ynhBranch)}" placeholder="main" spellcheck="false">`,
+            'Branche du dépôt local <code>*_ynh</code> sur laquelle pousser <code>manifest.toml</code>. Vide : <code>main</code>.')}
+        </div>
+        <div id="su-ssh-result" role="status">${renderSshTestResult(f.sshTest)}</div>
+        ${yunohostSshGuide()}
       </div>
     </section>
 
@@ -740,6 +806,7 @@ function viewHelp() {
     ${qa('« run.mjs du projet trop ancien »', 'Le script de l’outil dans le projet date d’une version précédente. <a href="#" data-view="projects">Projets</a> › « Mettre à jour ».')}
     ${qa('« Verrouillé (run.lock) »', 'Un passage précédent a été interrompu brutalement. Vérifie qu’aucun cycle ne tourne, puis « Déverrouiller ».')}
     ${qa('« GitHub injoignable »', 'gh n’est pas installé ou pas connecté, ou le projet n’a pas de dépôt GitHub (remote origin). Les passes du catalogue fonctionnent quand même.')}
+    ${qa('« Connexion SSH impossible » / déploiement YunoHost', 'Le déploiement YunoHost lance <code>ssh -o BatchMode=yes</code> puis <code>sudo -n /usr/bin/yunohost app upgrade</code> : aucune fenêtre de mot de passe ne peut s’ouvrir. Il faut une clé SSH sans phrase secrète (ou chargée dans ssh-agent), un alias dans <code>~/.ssh/config</code> (ex. <code>yunohost</code>) et les droits <code>sudo NOPASSWD</code> pour <code>/usr/bin/yunohost</code>. Le guide pas à pas et le bouton « Tester SSH » sont dans <a href="#" data-view="projects">Projets › Modifier › Déploiement YunoHost</a>.')}
     ${qa('Rien n’est commité, « rien à faire »', 'Normal de temps en temps : le sous-agent n’a rien trouvé de sûr à corriger sur cet axe. La passe suivante appellera un autre sous-agent.')}
     ${qa('Je veux annuler ce que l’IA a fait', 'Chaque réussite est un commit séparé : <code>git revert &lt;commit&gt;</code>, ou <code>git reset --hard origin/&lt;branche&gt;</code> tant que rien n’est poussé.')}
 
@@ -835,6 +902,14 @@ setupBody.addEventListener('click', async (e) => {
     setupState.form.info = setupState.form.pendingInfo;
     setupState.form.initial = initialValues(setupState.form.info, null);
     renderSetup();
+  } else if (act === 'test-ssh') {
+    const host = $('su-ynh-host')?.value.trim() || '';
+    await withButtonLoading(btn, 'Test…', async () => {
+      const res = await postJson('/api/setup/test-ssh', { host });
+      setupState.form.sshTest = res.ok ? res.data : { ok: false, message: res.data.error || 'Test SSH impossible.' };
+      const box = $('su-ssh-result');
+      if (box) box.innerHTML = renderSshTestResult(setupState.form.sshTest);
+    });
   } else if (act === 'close') setupModal.close();
 });
 

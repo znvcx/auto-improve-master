@@ -784,6 +784,8 @@ a.btn-primary { color: var(--accent-ink); }
 .su-faq { border: 1px solid var(--line); border-radius: 10px; padding: .55rem .8rem; }
 .su-faq summary { cursor: pointer; font-weight: 600; }
 .su-faq > div { padding-top: .45rem; color: var(--muted); line-height: 1.55; }
+.su-deploy:not([hidden]) { display: grid; gap: .8rem; }
+.su-guide-steps { margin: .45rem 0 0; padding-left: 1.3rem; display: grid; gap: .65rem; }
 
 .su-browser { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: grid; }
 .su-browser-bar { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; padding: .5rem .6rem; background: var(--sunken); }
