@@ -1,8 +1,13 @@
 # Auto-Improve Master (AIM)
 
-Une IA (Claude, ChatGPT ou Gemini) qui améliore tes projets **par petites touches, une à la fois** : corriger un bug, combler une faille, ajouter un test, mettre la doc à jour… Chaque changement est vérifié par tes propres tests puis enregistré dans un commit sur ta machine. **Rien n'est envoyé sur GitHub sans ton clic.**
+Une IA (Claude, ChatGPT ou Gemini) qui entretient tes projets **en arrière-plan, par petites touches, une à la fois** : corriger un bug, combler une faille, ajouter un test, mettre la doc à jour… Chaque changement est vérifié par tes propres tests puis enregistré dans un commit sur ta machine. **Rien n'est envoyé sur GitHub sans ton clic.**
 
 Tout se pilote depuis une page web locale (`http://127.0.0.1:4100`) et tout se configure dans un assistant : aucun fichier à modifier à la main.
+
+> **Positionnement — Maintenance en arrière-plan uniquement**
+>
+> Cet outil n'est **pas destiné au développement actif de nouvelles fonctionnalités** : le développement de nouvelles fonctionnalités ne doit pas passer par Auto-Improve Master.
+> Il sert uniquement à la **maintenance en arrière-plan**, lorsque tu as été occupé ailleurs et qu'il te reste des tokens. Cela évite la perte de tokens inutilisés, permet de les réinvestir dans tes projets et d'améliorer passivement tes dépôts sur des tâches simples.
 
 ---
 
@@ -106,6 +111,8 @@ Les réglages propres à ton poste ne sont **jamais commités** dans le dépôt 
 Les clés ne sont jamais réaffichées dans l'interface (seulement leurs 4 derniers caractères). Le serveur n'écoute que ta machine (`127.0.0.1`).
 
 ## Questions fréquentes
+
+**Puis-je utiliser cet outil pour développer de nouvelles fonctionnalités ?** Non. Auto-Improve Master n'est pas destiné au développement actif de nouvelles fonctionnalités, qui ne doit pas passer par cet outil. Il sert uniquement à la maintenance en arrière-plan lorsque tu as été occupé ailleurs et qu'il te reste des tokens : cela évite de les perdre, permet de les réinvestir dans tes projets et de les améliorer passivement sur des tâches simples.
 
 **Combien ça coûte ?** L'outil est gratuit. L'IA utilise ton abonnement (son quota s'affiche dans « Avec quelle IA ? ») ou ta clé d'API, facturée à l'usage.
 

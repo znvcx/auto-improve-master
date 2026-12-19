@@ -776,6 +776,10 @@ function viewHelp() {
   const qa = (q, a) => `<details class="su-faq"><summary>${q}</summary><div>${a}</div></details>`;
   return `
     <h3>Comment ça marche</h3>
+    <h4>À quoi ça sert (et à quoi ça ne sert pas)</h4>
+    <p>Auto-Improve Master n’est <strong>pas destiné au développement actif de nouvelles fonctionnalités</strong> (qui ne doit pas passer par cet outil).
+      Il sert uniquement à la <strong>maintenance en arrière-plan</strong>, lorsque tu as été occupé ailleurs et qu’il te reste des tokens :
+      cela évite la perte de tokens, permet de les réinvestir dans tes projets et de les améliorer passivement sur des tâches simples.</p>
     <h4>Le principe</h4>
     <p>Chaque projet a un <strong>catalogue de sous-agents</strong> (sécurité, bugs, performance, tests, documentation…).
       Une <strong>passe</strong> = l’IA choisie appelle le sous-agent suivant du catalogue, avec une consigne simple : corriger <em>un</em> problème réel et vérifié, avec le minimum de changements.</p>
