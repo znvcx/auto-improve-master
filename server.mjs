@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deployGithubWorkflow, deployYnh } from './lib/deploy.mjs';
+import { checkDeployment, deployGithubWorkflow, deployYnh } from './lib/deploy.mjs';
 import { getAgyUsage, getAvailableModels } from './lib/agy-usage.mjs';
 import { getClaudeUsage } from './lib/claude-usage.mjs';
 import { getCodexUsage } from './lib/codex.mjs';
@@ -67,6 +67,7 @@ const appConfig = createAppConfigStore({
   configFile: APP_CONFIG_FILE,
   historyFile: APP_CONFIG_HISTORY_FILE,
 });
+const deployConfig = { getConfig: (key) => appConfig.get(key) };
 const pilotIntervalMs = () => Number(appConfig.get('performance.pilotIntervalSec') || 300) * 1000;
 const saveIntervalMs = () => Number(appConfig.get('performance.saveIntervalSec') || 15) * 1000;
 const maxMemLogChars = () => Number(appConfig.get('performance.maxMemLogChars') || 500_000);
@@ -151,7 +152,8 @@ function scheduleSseHeartbeat() {
 }
 
 appConfig.onChange((_snapshot, diff) => {
-  broadcast('config_updated', { values: appConfig.getPublic() });
+  const deploymentChanged = diff.some(({ key }) => key === 'features.requireNewDeployCommit' || key.startsWith('content.deploy'));
+  broadcast('config_updated', { values: appConfig.getPublic(), deploymentChanged });
   if (diff.some((d) => d.key === 'performance.pilotIntervalSec') && pilotTimer) {
     schedulePilotTimer();
   }
@@ -639,49 +641,85 @@ async function executeQueue(run) {
   }
 }
 
-async function executeDeploy(project, version) {
-  const step = {
-    id: 'step-deploy-1',
-    projectId: project.id,
-    projectName: project.name,
-    projectPath: project.path,
-    kind: 'deploy',
-    label: project.deployType === 'yunohost' ? `Release & YunoHost v${version}` : `Déploiement prod (${project.workflow})`,
-    status: 'running',
-    outcome: null,
-    detail: '',
-    durationMs: 0,
-  };
-  state.queue = [step];
+async function executeDeployBatch(items) {
+  state.queue = items.map(({ project, version, deployment }, i) => {
+    const tag = version ? `v${version}` : deployment?.record?.published?.tag;
+    return {
+      id: `step-deploy-${i + 1}`,
+      projectId: project.id,
+      projectName: project.name,
+      projectPath: project.path,
+      kind: 'deploy',
+      label: project.deployType === 'yunohost' ? `YunoHost ${tag || ''}`.trim() : `Déploiement prod (${project.workflow})`,
+      status: 'pending',
+      outcome: null,
+      detail: '',
+      durationMs: 0,
+    };
+  });
   state.stopReason = null;
-  state.logsByStep = { [step.id]: '' };
+  state.logsByStep = Object.fromEntries(state.queue.map((s) => [s.id, '']));
   state.tokenUsageByModel = {};
   beginRun();
-  state.activeStepIndex = 0;
   broadcast('queue', { queue: state.queue, running: true });
-  broadcast('step_start', { index: 0, step });
 
-  const t0 = Date.now();
-  let res;
+  const stopOnFailure = () => Boolean(appConfig.get('features.stopBatchDeployOnFailure'));
+  let abortedReason = null;
+
   try {
-    if (project.deployType === 'yunohost') {
-      res = await deployYnh(project, version, step.id, { appendLog, setActiveChild });
-    } else {
-      res = await deployGithubWorkflow(project, step.id, { appendLog, setActiveChild });
+    for (let i = 0; i < items.length; i++) {
+      const step = state.queue[i];
+      const { project, version, deployment: initialDeployment } = items[i];
+      if (state.stopRequested || abortedReason) {
+        step.status = 'skipped';
+        step.outcome = 'annulé';
+        step.detail = abortedReason || 'Arrêt demandé';
+        broadcast('step_end', { index: i, step });
+        continue;
+      }
+
+      step.status = 'running';
+      state.activeStepIndex = i;
+      broadcast('step_start', { index: i, step });
+
+      const t0 = Date.now();
+      let res;
+      try {
+        // Pour un lot de plusieurs projets, on revalide chaque projet juste avant son tour.
+        const currentDeployment = items.length === 1 ? initialDeployment : await checkDeployment(project, deployConfig);
+        if (!currentDeployment.state.eligible) {
+          res = { outcome: 'sauté', detail: currentDeployment.state.message };
+        } else {
+          const ctx = { ...deployConfig, deployment: currentDeployment, appendLog, setActiveChild };
+          if (project.deployType === 'yunohost') {
+            res = await deployYnh(project, version, step.id, ctx);
+          } else {
+            res = await deployGithubWorkflow(project, step.id, ctx);
+          }
+        }
+      } catch (err) {
+        appendLog(step.id, `\nErreur : ${err instanceof Error ? err.message : String(err)}\n`);
+        res = { outcome: 'échec', detail: err instanceof Error ? err.message : String(err) };
+      }
+
+      step.durationMs = Date.now() - t0;
+      step.outcome = res.outcome;
+      step.detail = res.detail;
+      step.status = res.outcome === 'échec' ? 'failed' : 'done';
+      broadcast('step_end', { index: i, step });
+
+      if (res.outcome === 'échec' && stopOnFailure() && i < items.length - 1) {
+        abortedReason = `Interrompu après l’échec de ${project.name}`;
+      }
     }
-  } catch (err) {
-    appendLog(step.id, `\nErreur : ${err instanceof Error ? err.message : String(err)}\n`);
-    res = { outcome: 'échec', detail: err instanceof Error ? err.message : String(err) };
+  } finally {
+    state.activeStepIndex = -1;
+    await finishRun();
   }
+}
 
-  step.durationMs = Date.now() - t0;
-  step.outcome = res.outcome;
-  step.detail = res.detail;
-  step.status = res.outcome === 'échec' ? 'failed' : 'done';
-  broadcast('step_end', { index: 0, step });
-
-  state.activeStepIndex = -1;
-  await finishRun();
+async function executeDeploy(project, version, deployment) {
+  return executeDeployBatch([{ project, version, deployment }]);
 }
 
 /** Fin de journée : un projet après l'autre ; un échec n'arrête que son projet. */
@@ -717,6 +755,7 @@ async function executeWrapup(items) {
       let res;
       try {
         res = await runWrapupProject(HERE, items[i].project, items[i].choice, step.id, {
+          ...deployConfig,
           appendLog,
           setActiveChild,
           shouldStop: () => state.stopRequested,
@@ -921,7 +960,7 @@ async function handleRequest(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/api/status') {
     const projectsList = getProjects();
-    const projects = await Promise.all(projectsList.map(getProjectStatus));
+    const projects = await Promise.all(projectsList.map((project) => getProjectStatus(project, deployConfig)));
     return sendJson(res, 200, {
       running: state.running,
       shutdownOnFinish: state.shutdownOnFinish,
@@ -1588,6 +1627,38 @@ async function handleRequest(req, res) {
     }
   }
 
+  async function prepareDeployItem(rawItem) {
+    const project = getProjects().find((p) => p.id === rawItem?.projectId);
+    if (!project) return { status: 404, error: 'Projet introuvable.' };
+    if (!project.deployType || project.deployType === 'none') {
+      return { status: 400, error: `${project.name} n’a pas de déploiement configuré.` };
+    }
+    const branchCheck = await ensureWorkBranch(project.path, { autoCheckout: true, branch: workBranch(project) });
+    if (!branchCheck.ok) {
+      return { status: 400, error: `${project.name} : ${branchCheck.error}` };
+    }
+    if (project.deployType === 'yunohost' && project.ynhPath && fs.existsSync(project.ynhPath)) {
+      const ynhCheck = await ensureWorkBranch(project.ynhPath, { autoCheckout: true, branch: project.ynhBranch || 'main' });
+      if (!ynhCheck.ok) {
+        return { status: 400, error: `${project.name} (dépôt YunoHost) : ${ynhCheck.error}` };
+      }
+    }
+    const statusRes = await runAsync('git', ['status', '--porcelain'], project.path);
+    if (statusRes.status !== 0 || statusRes.stdout.trim()) {
+      return { status: 400, error: `${project.name} : des modifications non commitées existent, commite-les d'abord.` };
+    }
+    const deployment = await checkDeployment(project, deployConfig);
+    if (!deployment.state.eligible) return { status: 409, error: `${project.name} : ${deployment.state.message}` };
+    let version = null;
+    if (project.deployType === 'yunohost' && deployment.state.code !== 'retry') {
+      version = String(rawItem?.version || '').trim().replace(/^v/, '');
+      if (!/^\d+\.\d+\.\d+$/.test(version)) {
+        return { status: 400, error: `${project.name} : version invalide (format attendu : X.Y.Z, ex. 0.3.1).` };
+      }
+    }
+    return { item: { project, version, deployment } };
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/deploy') {
     if (state.running || state.starting || state.maintenance) {
       return sendJson(res, 409, { error: 'Une opération est déjà en cours.' });
@@ -1596,33 +1667,10 @@ async function handleRequest(req, res) {
     try {
       const body = await readJsonBody(req, res);
       if (!body) return;
-      const project = getProjects().find((p) => p.id === body.projectId);
-      if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
-      if (!project.deployType || project.deployType === 'none') {
-        return sendJson(res, 400, { error: 'Ce projet n’a pas de déploiement configuré.' });
-      }
-      const branchCheck = await ensureWorkBranch(project.path, { autoCheckout: true, branch: workBranch(project) });
-      if (!branchCheck.ok) {
-        return sendJson(res, 400, { error: branchCheck.error });
-      }
-      if (project.deployType === 'yunohost' && project.ynhPath && fs.existsSync(project.ynhPath)) {
-        const ynhCheck = await ensureWorkBranch(project.ynhPath, { autoCheckout: true, branch: project.ynhBranch || 'main' });
-        if (!ynhCheck.ok) {
-          return sendJson(res, 400, { error: `dépôt YunoHost : ${ynhCheck.error}` });
-        }
-      }
-      const statusRes = await runAsync('git', ['status', '--porcelain'], project.path);
-      if (statusRes.status !== 0 || statusRes.stdout.trim()) {
-        return sendJson(res, 400, { error: "Des modifications non commitées existent : commite-les d'abord." });
-      }
-      let version = null;
-      if (project.deployType === 'yunohost') {
-        version = String(body.version || '').trim().replace(/^v/, '');
-        if (!/^\d+\.\d+\.\d+$/.test(version)) {
-          return sendJson(res, 400, { error: 'Version invalide (format attendu : X.Y.Z, ex. 0.3.1).' });
-        }
-      }
-      executeDeploy(project, version).catch((err) => {
+      const prepared = await prepareDeployItem(body);
+      if (prepared.error) return sendJson(res, prepared.status, { error: prepared.error });
+      const { project, version, deployment } = prepared.item;
+      executeDeploy(project, version, deployment).catch((err) => {
         console.error('Erreur lors du déploiement :', err);
       });
       return sendJson(res, 200, { ok: true });
@@ -1631,9 +1679,45 @@ async function handleRequest(req, res) {
     }
   }
 
+  if (req.method === 'POST' && url.pathname === '/api/deploy-batch') {
+    if (appConfig.get('features.allowBatchDeploy') === false) {
+      return sendJson(res, 403, { error: 'Le déploiement groupé est désactivé dans les paramètres.' });
+    }
+    if (state.running || state.starting || state.maintenance) {
+      return sendJson(res, 409, { error: 'Une opération est déjà en cours.' });
+    }
+    state.starting = true;
+    try {
+      const body = await readJsonBody(req, res);
+      if (!body) return;
+      const rawItems = Array.isArray(body.items) ? body.items : [];
+      if (!rawItems.length) {
+        return sendJson(res, 400, { error: 'Aucun projet sélectionné pour le déploiement.' });
+      }
+      const seen = new Set();
+      const items = [];
+      for (const rawItem of rawItems) {
+        const id = String(rawItem?.projectId || '');
+        if (!id || seen.has(id)) {
+          return sendJson(res, 400, { error: 'Liste de projets invalide ou contenant des doublons.' });
+        }
+        seen.add(id);
+        const prepared = await prepareDeployItem(rawItem);
+        if (prepared.error) return sendJson(res, prepared.status, { error: prepared.error });
+        items.push(prepared.item);
+      }
+      executeDeployBatch(items).catch((err) => {
+        console.error('Erreur lors du déploiement groupé :', err);
+      });
+      return sendJson(res, 200, { ok: true, count: items.length });
+    } finally {
+      state.starting = false;
+    }
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/wrapup') {
     try {
-      const plans = await planWrapup(HERE, getProjects());
+      const plans = await planWrapup(HERE, getProjects(), deployConfig);
       return sendJson(res, 200, { plans, busy: state.running || state.starting || state.maintenance });
     } catch (err) {
       return sendJson(res, 500, { error: err.message });

@@ -569,7 +569,7 @@ function projectFormBody() {
   const v = f.draft || f.initial;
   const branchOptions = [...new Set([v.branch, ...info.branches, 'main'])].filter(Boolean);
   const contextOptions = [...new Set([v.contextFile, ...info.contextFiles])];
-  const deploy = (type, label, desc) => `<label class="su-radio"><input type="radio" name="su-deploy" value="${type}" ${v.deployType === type ? 'checked' : ''}><span><strong>${label}</strong><small class="muted">${desc}</small></span></label>`;
+  const deploy = (type, label, desc) => `<label class="su-radio"><input type="radio" name="su-deploy" value="${type}" ${v.deployType === type ? 'checked' : ''}><span><strong>${label}</strong><small class="muted" ${type === 'github-workflow' ? 'data-deploy-github-help' : ''}>${esc(desc)}</small></span></label>`;
   const runnerNote = info.runner === 'ancien'
     ? tip('Le script de l’outil dans ce projet est d’une version plus ancienne : il sera conservé. Utilise « Mettre à jour » dans la liste des projets pour le remplacer.')
     : '';
@@ -629,7 +629,7 @@ function projectFormBody() {
       <h4>7. Déploiement <span class="muted">(facultatif)</span></h4>
       <div class="su-radios">
         ${deploy('none', 'Aucun', 'Tu publies toi-même. Le plus courant.')}
-        ${deploy('github-workflow', 'GitHub Actions', 'Un bouton « Déployer en prod » pousse la branche puis lance ton workflow.')}
+        ${deploy('github-workflow', 'GitHub Actions', window.__deployGithubHelp || 'Lance ton workflow GitHub Actions sur les commits déjà poussés.')}
         ${deploy('yunohost', 'YunoHost', 'Publie une version et met à jour l’app sur ton serveur YunoHost.')}
       </div>
       <div class="su-deploy" data-deploy="github-workflow" ${v.deployType === 'github-workflow' ? '' : 'hidden'}>

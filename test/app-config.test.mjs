@@ -85,28 +85,41 @@ test('app-config : validation, persistance, rechargement à chaud et historique/
     const store = createAppConfigStore({ configFile, historyFile });
 
     let notified = 0;
+    assert.equal(store.get('features.requireNewDeployCommit'), true);
+    assert.equal(store.getPublic()['features.requireNewDeployCommit'], undefined);
+    assert.equal(store.get('features.allowBatchDeploy'), true);
+    assert.equal(store.getPublic()['features.allowBatchDeploy'], true);
+    assert.equal(store.get('features.stopBatchDeployOnFailure'), false);
+    assert.equal(store.getPublic()['features.stopBatchDeployOnFailure'], undefined);
+    assert.equal(store.get('content.deploySelectedLabel'), 'Déployer la sélection');
+    assert.equal(store.getPublic()['content.deploySelectedLabel'], 'Déployer la sélection');
     const unsubscribe = store.onChange(() => { notified += 1; });
 
     // Validation stricte
     const bad = store.update({
       'appearance.accentColor': 'blue',
       'performance.saveIntervalSec': 1,
+      'content.deployCurrent': 'a'.repeat(241),
       'unknown.key': 42,
     });
     assert.equal(bad.ok, false);
-    assert.equal(bad.errors.length, 3);
+    assert.equal(bad.errors.length, 4);
     assert.equal(notified, 0);
 
     // Mise à jour valide
     const ok1 = store.update({
       'appearance.accentColor': '#112233',
       'features.showNativeTerminals': false,
+      'features.requireNewDeployCommit': false,
+      'content.deployCurrent': 'Version déjà installée',
       'performance.pilotIntervalSec': 120,
     }, { actor: 'admin-test' });
     assert.equal(ok1.ok, true);
     assert.equal(ok1.changed, true);
     assert.equal(ok1.version, 1);
     assert.equal(notified, 1);
+    assert.equal(store.get('features.requireNewDeployCommit'), false);
+    assert.equal(store.get('content.deployCurrent'), 'Version déjà installée');
 
     // Rechargement depuis le disque
     const reloaded = createAppConfigStore({ configFile, historyFile });

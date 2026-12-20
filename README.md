@@ -76,7 +76,7 @@ Le bouton **Fin de journée**, en haut à droite, remet tous tes projets d'aplom
 3. commiter tes modifications avec le message que tu as choisi (la liste des fichiers est affichée ; décoche si ton travail n'est pas prêt) ;
 4. lancer les vérifications du projet (lint, tests) : si l'une échoue, rien n'est poussé ni déployé ;
 5. pousser sur ta branche de travail ;
-6. mettre en production, si tu l'as coché. La case est cochée d'office quand la production n'a pas le dernier code. Pour YunoHost, la version est proposée et modifiable.
+6. mettre en production, si tu l'as coché. La case est cochée d'office quand un déploiement ou un push est prévu. AIM vérifie la branche distante après le push et indique dans le suivi pourquoi un déploiement est sauté. Pour une nouvelle publication YunoHost, la version est proposée et modifiable.
 
 Un problème sur un projet n'arrête que ce projet. Le bouton ne force jamais rien : pas de push forcé ni de fusion, et pas de changement de branche. Si ta branche a divergé de GitHub ou si tu n'es pas sur la bonne branche, il te le dit et te laisse faire. Coche « Éteindre le PC à la fin » si tu pars.
 
@@ -97,7 +97,7 @@ Un problème sur un projet n'arrête que ce projet. Le bouton ne force jamais ri
 - Un changement trop gros, qui touche un **fichier protégé** ou qui fait échouer **tes vérifications** est entièrement annulé. Il reste consultable dans « Correctifs refusés ».
 - Option **Contre-expertise** : une seconde IA relit le changement avant le commit. Si elle le refuse (ou si tes vérifications échouent), l'auteur reprend **une fois** son travail en connaissant la raison du refus.
 - Quota d'un moteur épuisé : la tâche est arrêtée **sans compter comme un échec**, et les étapes suivantes de ce moteur sont sautées au lieu d'échouer une à une.
-- Rien n'est poussé sur GitHub sans ton clic sur **Pousser** (ou **Déployer**).
+- **Pousser** et **Fin de journée** envoient les commits locaux. Un déploiement GitHub Actions utilise le code déjà poussé. Une publication YunoHost ajoute le commit de version et son tag.
 
 ## Tes données restent chez toi
 
@@ -150,6 +150,10 @@ Puis relance. Si le script d'un projet est d'une ancienne version, Configuration
 
 Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployType` vaut `none`, `github-workflow` (avec `workflow`) ou `yunohost` (avec `ynhAppName`, `ynhPath`, `ynhSshHost`, `ynhRepoUrl`, `githubRepo`, `ynhBranch`). L'assistant règle tout ça à l'étape « Déploiement ».
 
+**Déployer en prod** compare la tête d’`origin` sur la branche de travail (`main` par défaut) au dernier commit confirmé pour la cible. Utilise **Pousser** pour les commits locaux et **Actualiser** après un push externe. Le motif et le SHA connu figurent dans **Détails**. AIM conserve ses confirmations dans le dossier `aim-deployments` des métadonnées Git locales. L’option d’administration **Exiger un nouveau commit pour déployer** est active par défaut. Le bouton **Déployer la sélection** permet de déployer à la suite tous les projets cochés, propres, sur leur branche de travail et éligibles (configurable via **Autoriser le déploiement groupé** et **Arrêter le déploiement groupé au premier échec**).
+
+- **GitHub Actions** utilise le dernier succès du workflow sur cette branche comme référence initiale. AIM lit ensuite le SHA du run attribué au lancement et le conserve après sa réussite. Utilise une version de GitHub CLI qui rend l’URL du run. Sans cette URL, AIM affiche un résultat indéterminé et conserve la référence précédente. Le workflow reste responsable du code effectivement installé.
+- **YunoHost** enregistre le SHA du tag applicatif dès la publication du paquet. En SSH, AIM cible la révision publiée du paquet et lit `current_revision` avec `sudo -n /usr/bin/yunohost app setting <app> current_revision` après la mise à jour. Un échec permet de reprendre l’installation du paquet publié si la branche applicative est toujours sur le même commit. Sans SSH, le suivi affiche « Publié, installation manuelle ».
 
 ## Référence des options
 

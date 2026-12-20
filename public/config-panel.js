@@ -149,6 +149,17 @@
         if (!btn.dataset.loading) btn.textContent = deployLabel;
       });
     }
+    if (typeof values['content.deploySelectedLabel'] === 'string' && values['content.deploySelectedLabel'].trim()) {
+      window.__deploySelectedLabel = values['content.deploySelectedLabel'].trim();
+    }
+    if (typeof values['features.allowBatchDeploy'] === 'boolean') {
+      window.__allowBatchDeploy = values['features.allowBatchDeploy'];
+    }
+    if (typeof values['content.deployGithubHelp'] === 'string') {
+      window.__deployGithubHelp = values['content.deployGithubHelp'];
+      const help = document.querySelector('[data-deploy-github-help]');
+      if (help) help.textContent = window.__deployGithubHelp;
+    }
     if (cfgInfoBanner && cfgInfoBannerText) {
       const bannerMsg = String(values['content.infoBannerText'] || '').trim();
       cfgInfoBanner.hidden = !bannerMsg;

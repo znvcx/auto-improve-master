@@ -236,7 +236,7 @@ async function postJson(url, body) {
       body: JSON.stringify(body || {}),
     });
     const data = await res.json().catch(() => ({}));
-    return { ok: res.ok, data };
+    return { ok: res.ok, status: res.status, data };
   } catch {
     return { ok: false, data: { error: 'Serveur injoignable.' } };
   }
@@ -775,8 +775,11 @@ function renderDeployButton(p) {
   const defaultTitle = p.deployType === 'github-workflow'
     ? `Lance le workflow ${p.workflow || 'deploy.yml'} sur GitHub Actions (${p.workBranch})`
     : `Publie une nouvelle version et met à jour YunoHost`;
-  const title = !onMain ? `Impossible hors de la branche ${p.workBranch}` : (p.dirty ? 'Commite tes modifications avant de déployer' : defaultTitle);
-  return `<button type="button" class="btn btn-sm" data-act="deploy" title="${esc(title)}" ${isRunning || p.dirty || !onMain ? 'disabled' : ''}>${esc(label)}</button>`;
+  const deployment = p.deployment;
+  const sha = deployment?.lastDeploy?.sha || deployment?.published?.sha;
+  const reason = deployment?.message ? `${deployment.message}${sha ? ` (${sha.slice(0, 7)})` : ''}` : defaultTitle;
+  const title = !onMain ? `Impossible hors de la branche ${p.workBranch}` : (p.dirty ? 'Commite tes modifications avant de déployer' : reason);
+  return `<button type="button" class="btn btn-sm" data-act="deploy" title="${esc(title)}" ${isRunning || p.dirty || !onMain || !deployment?.eligible ? 'disabled' : ''}>${esc(label)}</button>`;
 }
 
 function renderDetails(p, idx) {
@@ -784,8 +787,10 @@ function renderDetails(p, idx) {
   // Si le bouton est déjà sur la ligne du projet, inutile de le dupliquer dans « Détails ».
   const canDeploy = p.deployType && p.deployType !== 'none' && p.deployButton === false;
   const next = p.nextTask ? `${p.nextTask.title} (${p.nextTask.area})` : 'aucune';
+  const deploySha = p.deployment?.lastDeploy?.sha || p.deployment?.published?.sha;
   return `<div class="details">
     <p><span class="muted">Prochain sous-agent :</span> ${esc(next)}</p>
+    ${p.deployment ? `<p class="muted">${esc(p.deployment.message)}${deploySha ? ` · <code>${esc(deploySha)}</code>` : ''}</p>` : ''}
     <div class="override">
       <span class="muted">Réglage propre à ce projet</span>
       <label>Passes <input type="number" min="0" max="20" data-ov="catalogIterations" value="${ov.catalogIterations ?? ''}" placeholder="${esc(catalogInput.value)}"></label>
@@ -878,10 +883,25 @@ function renderProjects() {
 
 const commitAllBtn = $('btn-commit-all');
 const pushAllBtn = $('btn-push-all');
+const deploySelectedBtn = $('btn-deploy-selected');
 
 /** Projets sur leur branche de travail, concernés par un commit ou un push groupé. */
 function bulkTargets(kind) {
   return projectsData.filter((p) => p.exists && p.branch === p.workBranch && (kind === 'commit' ? p.dirty : p.ahead > 0));
+}
+
+/** Projets sélectionnés prêts à être déployés les uns après les autres. */
+function deployBatchTargets() {
+  return projectOrder
+    .map((id) => projectsData.find((p) => p.id === id))
+    .filter((p) => p
+      && !excluded.has(p.id)
+      && p.exists
+      && p.deployType
+      && p.deployType !== 'none'
+      && p.branch === p.workBranch
+      && !p.dirty
+      && p.deployment?.eligible);
 }
 
 function updateBulkGit() {
@@ -891,6 +911,17 @@ function updateBulkGit() {
   pushAllBtn.disabled = isRunning || u === 0;
   commitAllBtn.textContent = c ? `Tout commiter (${c})` : 'Tout commiter';
   pushAllBtn.textContent = u ? `Tout pousser (${u})` : 'Tout pousser';
+  if (deploySelectedBtn) {
+    const allowed = window.__allowBatchDeploy !== false;
+    deploySelectedBtn.hidden = !allowed;
+    const targets = deployBatchTargets();
+    const label = window.__deploySelectedLabel || 'Déployer la sélection';
+    deploySelectedBtn.disabled = !allowed || isRunning || targets.length === 0;
+    deploySelectedBtn.textContent = targets.length ? `${label} (${targets.length})` : label;
+    deploySelectedBtn.title = targets.length
+      ? `Déployer successivement : ${targets.map((p) => p.name).join(', ')}`
+      : 'Coche des projets configurés, propres, sur leur branche de travail et ayant un nouveau commit prêt à déployer.';
+  }
 }
 
 async function bulkGit(kind, btn) {
@@ -919,6 +950,43 @@ async function bulkGit(kind, btn) {
 
 commitAllBtn.addEventListener('click', () => bulkGit('commit', commitAllBtn));
 pushAllBtn.addEventListener('click', () => bulkGit('push', pushAllBtn));
+
+async function deploySelectedProjects(btn) {
+  const targets = deployBatchTargets();
+  if (!targets.length) return;
+  const items = [];
+  const summary = [];
+  for (const p of targets) {
+    let version = null;
+    if (p.deployType === 'yunohost' && p.deployment?.code !== 'retry') {
+      const parts = (p.currentVersion || '0.3.0').split('.').map(Number);
+      const suggested = parts.length === 3 ? `${parts[0]}.${parts[1]}.${parts[2] + 1}` : '0.3.1';
+      version = window.prompt(
+        `Version à publier pour ${p.name} (YunoHost, actuelle : ${p.currentVersion || '?'}) :`,
+        suggested,
+      );
+      if (version === null) return;
+    }
+    items.push({ projectId: p.id, version });
+    summary.push(version ? `${p.name} (v${version.replace(/^v/, '')})` : p.name);
+  }
+  const ok = window.confirm(
+    `Déployer ${items.length} projet(s) en production les uns après les autres ?\n\n${summary.map((s, i) => `${i + 1}. ${s}`).join('\n')}`,
+  );
+  if (!ok) return;
+  showError('');
+  await withButtonLoading(btn, 'Déploiement…', async () => {
+    const res = await postJson('/api/deploy-batch', { items });
+    if (!res.ok) {
+      showError(res.data.error || 'Échec du lancement du déploiement groupé.');
+      if (res.status === 409) await refreshStatus();
+    }
+  });
+}
+
+if (deploySelectedBtn) {
+  deploySelectedBtn.addEventListener('click', () => deploySelectedProjects(deploySelectedBtn));
+}
 
 async function commitProject(p, btn) {
   const message = window.prompt('Message de commit :', 'chore: sauvegarde locale avant auto-improve');
@@ -956,7 +1024,9 @@ async function mergePrProject(p, number, btn) {
 
 async function deployProject(p, btn) {
   let version = null;
-  if (p.deployType === 'yunohost') {
+  if (p.deployment?.code === 'retry') {
+    if (!window.confirm(p.deployment.message)) return;
+  } else if (p.deployType === 'yunohost') {
     const parts = (p.currentVersion || '0.3.0').split('.').map(Number);
     const suggested = parts.length === 3 ? `${parts[0]}.${parts[1]}.${parts[2] + 1}` : '0.3.1';
     version = window.prompt(
@@ -964,13 +1034,16 @@ async function deployProject(p, btn) {
       suggested,
     );
     if (version === null) return;
-  } else if (!window.confirm(`Déployer ${p.name} en production ?\n\nCela va pousser ${p.workBranch} (si besoin), lancer « gh workflow run ${p.workflow} --ref ${p.workBranch} » sur GitHub Actions et le suivre.`)) {
+  } else if (!window.confirm(`Déployer ${p.name} en production ?\n\n${window.__deployGithubHelp || 'Lance ton workflow GitHub Actions sur les commits déjà poussés.'}`)) {
     return;
   }
   showError('');
   await withButtonLoading(btn, 'Déploiement…', async () => {
     const res = await postJson('/api/deploy', { projectId: p.id, version });
-    if (!res.ok) showError(res.data.error || 'Échec du lancement du déploiement.');
+    if (!res.ok) {
+      showError(res.data.error || 'Échec du lancement du déploiement.');
+      if (res.status === 409) await refreshStatus();
+    }
   });
 }
 
@@ -1038,6 +1111,7 @@ projectsEl.addEventListener('change', (e) => {
     row.classList.toggle('is-off', !el.checked);
     savePrefs();
     updateSelectionButtons();
+    updateBulkGit();
     renderLaunch();
   } else if (el.dataset.ov) {
     const key = el.dataset.ov;
@@ -2139,6 +2213,7 @@ function connectEvents() {
     renderTokenUsage();
     if (data.appConfig) {
       window.dispatchEvent(new CustomEvent('aim:config', { detail: data.appConfig }));
+      updateBulkGit();
     }
   });
 
@@ -2182,7 +2257,9 @@ function connectEvents() {
       const data = JSON.parse(e.data);
       if (data.values) {
         window.dispatchEvent(new CustomEvent('aim:config', { detail: data.values }));
+        updateBulkGit();
       }
+      if (data.deploymentChanged) refreshStatus();
     } catch { /* ignore */ }
   });
 

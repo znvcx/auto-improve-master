@@ -12,21 +12,6 @@
     push: 'Jamais de push forcé.',
   };
 
-  function prodText(a) {
-    const p = a.prod || {};
-    if (p.type === 'yunohost') {
-      if (!p.lastRelease) return 'Aucune release publiée pour l’instant.';
-      return p.pendingCommits
-        ? `Dernière release ${p.lastRelease}, ${p.pendingCommits} commit${p.pendingCommits > 1 ? 's' : ''} depuis.`
-        : `Production à jour (${p.lastRelease}).`;
-    }
-    if (p.unknown) return p.note || 'État de la production inconnu.';
-    if (p.upToDate) return 'La production a déjà ce code.';
-    return p.lastDeployAt
-      ? `Dernier déploiement réussi le ${new Date(p.lastDeployAt).toLocaleString('fr-FR')}, avec un code plus ancien.`
-      : 'Aucun déploiement réussi trouvé.';
-  }
-
   function renderAction(plan, a) {
     const key = `${plan.id}-${a.id}`;
     if (a.id === 'commit') {
@@ -39,12 +24,12 @@
       </li>`;
     }
     if (a.id === 'deploy') {
-      const version = a.prod?.type === 'yunohost'
+      const version = a.version && a.recommended
         ? `<label class="su-inline">Version <input type="text" data-version="${esc(plan.id)}" value="${esc(a.version)}" pattern="\\d+\\.\\d+\\.\\d+" size="9" aria-label="Version à publier"></label>`
         : '';
       return `<li>
-        <label class="su-inline"><input type="checkbox" data-deploy="${esc(plan.id)}" ${a.recommended ? 'checked' : ''}> <b>${esc(a.label)}</b></label>
-        <small class="muted">${esc(prodText(a))}${a.recommended ? '' : ' Coché seulement si tu le veux quand même.'}</small>
+        <label class="su-inline"><input type="checkbox" data-deploy="${esc(plan.id)}" ${a.recommended ? 'checked' : 'disabled'}> <b>${esc(a.label)}</b></label>
+        <small class="muted">${esc(a.prod.message)}</small>
         ${version}
       </li>`;
     }

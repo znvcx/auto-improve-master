@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import childProcess, { execFileSync, spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { bumpVersion, deployGithubWorkflow, deployYnh, fetchWithRetry, hasYnhManifestFields, selectWorkflowRun, updateYnhManifest } from '../lib/deploy.mjs';
+import { bumpVersion, deploymentStatus, deployGithubWorkflow, deployYnh, fetchWithRetry, hasYnhManifestFields, updateYnhManifest } from '../lib/deploy.mjs';
 import { ensureMainBranch, getGitStatus, getHeadSha } from '../lib/git.mjs';
 import { githubRepoUrl, parseGithubStatusResults } from '../lib/github.mjs';
 import { getRun, listRuns, recoverRuns, saveRun, truncateLog } from '../lib/history.mjs';
@@ -124,18 +124,6 @@ sha256 = "keepme"
   assert.match(updated, /version = "0\.3\.1~ynh1"/);
   assert.match(updated, /\[resources\.sources\.main\]\nurl = "https:\/\/github\.com\/znvcx\/solocial\/archive\/refs\/tags\/v0\.3\.1\.tar\.gz"\nsha256 = "newsha"/);
   assert.match(updated, /\[resources\.sources\.assets\]\nurl = "https:\/\/example\.com\/assets\.tar\.gz"\nsha256 = "keepme"/);
-});
-
-test('selectWorkflowRun ignores pre-existing runs with the same headSha', () => {
-  const runs = [
-    { databaseId: 202, headSha: 'abc1234', status: 'queued' },
-    { databaseId: 201, headSha: 'abc1234', status: 'completed' },
-    { databaseId: 200, headSha: 'def5678', status: 'completed' },
-  ];
-  assert.equal(selectWorkflowRun(runs, 'abc1234', new Set([201]))?.databaseId, 202);
-  assert.equal(selectWorkflowRun([runs[1], runs[2]], 'abc1234', new Set([201])), null);
-  assert.equal(selectWorkflowRun(runs, null, new Set([202]))?.databaseId, 201);
-  assert.equal(selectWorkflowRun([], 'abc1234'), null);
 });
 
 test('history saveRun, listRuns, getRun, and truncateLog work safely', async () => {
@@ -891,8 +879,8 @@ sha256 = "old"
       'step-1',
       ctx,
     );
-    assert.equal(noRemote.outcome, 'échec');
-    assert.match(noRemote.detail, /Comptage des commits en avance impossible/);
+    assert.equal(noRemote.outcome, 'sauté');
+    assert.match(noRemote.detail, /Impossible de vérifier la branche distante/);
 
     const ynhWrongBranch = await deployYnh(
       { id: 'solocial', name: 'Solocial', path: appDir, ynhPath: ynhDir },
@@ -924,6 +912,9 @@ sha256 = "old"
     assert.deepEqual(appDirty, { outcome: 'échec', detail: 'Dépôt projet non propre' });
 
     execFileSync('git', ['checkout', '--', 'README.md'], { cwd: appDir, stdio: 'ignore' });
+    for (const cwd of [appDir, ynhDir]) {
+      execFileSync('git', ['remote', 'add', 'origin', cwd], { cwd, stdio: 'ignore' });
+    }
     execFileSync('git', ['tag', 'v1.0.0'], { cwd: appDir, stdio: 'ignore' });
     const existingTag = await deployYnh(
       { id: 'solocial', name: 'Solocial', path: appDir, ynhPath: ynhDir },
@@ -969,56 +960,103 @@ test('deployYnh relit et revalide manifest.toml juste avant écriture', async ()
   const origExecFile = childProcess.execFile;
   const origSpawn = childProcess.spawn;
   const origFetch = globalThis.fetch;
+  const gitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-paquet-'));
+  const appSha = 'a'.repeat(40);
+  const firstRelease = 'b'.repeat(40);
+  const secondRelease = 'c'.repeat(40);
+  const packageSha = 'd'.repeat(40);
+  let remote = appSha;
+  let failSsh = true;
+  let releases = 0;
+  let installations = 0;
 
   let manifest = 'version = "1.0.0~ynh1"\ndescription = "Ancienne"\n[resources.sources.main]\nurl = "old"\nsha256 = "old"\n';
   fs.existsSync = (file) => !String(file).endsWith('package-lock.json') && !String(file).endsWith('changelog.mjs');
-  fs.readFileSync = (file) => (String(file).endsWith('manifest.toml') ? manifest : '{"version":"1.0.0"}');
-  fs.writeFileSync = (file, content) => {
-    if (String(file).endsWith('manifest.toml')) manifest = content;
+  fs.readFileSync = (file, ...args) => {
+    if (String(file).endsWith('manifest.toml')) return manifest;
+    if (String(file).endsWith('package.json')) return '{"version":"1.0.0"}';
+    return origRead(file, ...args);
   };
-  childProcess.execFile = (_cmd, args, _options, cb) => {
+  fs.writeFileSync = (file, content, ...args) => {
+    if (String(file).endsWith('manifest.toml')) manifest = content;
+    else if (!String(file).endsWith('package.json')) origWrite(file, content, ...args);
+  };
+  childProcess.execFile = (cmd, args, { cwd }, cb) => {
+    const ref = args.at(-1);
     if (args.includes('--abbrev-ref')) cb(null, 'main\n');
-    else if (args.includes('--verify') || args.includes('--error-unmatch')) cb({ code: 1 });
+    else if (args.includes('--git-common-dir')) cb(null, gitDir);
+    else if (args[0] === 'remote') cb(null, cwd === 'app' ? 'https://github.com/org/app' : 'https://github.com/org/app_ynh');
+    else if (args[0] === 'ls-remote' && args.includes('--exit-code')) cb(null, `${remote}\t${ref}\n`);
+    else if (args.includes('-q') || args.includes('--error-unmatch')) cb({ code: 1 });
+    else if (args[0] === 'rev-parse') cb(null, cwd === 'ynh' ? packageSha : remote);
+    else if (cmd === 'ssh' && args.at(-1).includes('current_revision')) cb(null, packageSha);
     else cb(null, '');
   };
-  childProcess.spawn = () => {
+  childProcess.spawn = (cmd, args, { cwd }) => {
     const child = Object.assign(new EventEmitter(), {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       stdin: new PassThrough(),
     });
-    queueMicrotask(() => child.emit('close', 0));
+    queueMicrotask(() => {
+      if (cmd === 'git' && args[0] === 'push' && cwd === 'app') remote = releases ? secondRelease : firstRelease;
+      if (cmd === 'gh' && args[0] === 'release') releases += 1;
+      if (cmd === 'ssh') {
+        installations += 1;
+        assert.match(args.at(-1), new RegExp('/tree/' + packageSha));
+      }
+      child.emit('close', cmd === 'ssh' && failSsh ? 1 : 0);
+    });
     return child;
   };
   syncBuiltinESMExports();
 
   try {
+    const project = { id: 'app', name: 'App', path: 'app', ynhPath: 'ynh', githubRepo: 'org/app', deployType: 'yunohost' };
+    const ctx = { appendLog() {}, setActiveChild() {} };
     globalThis.fetch = async () => {
       manifest = manifest.replace('Ancienne', 'Modifiée pendant release');
       return { ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer };
     };
     const res = await deployYnh(
-      { id: 'app', name: 'App', path: 'app', ynhPath: 'ynh', githubRepo: 'org/app' },
+      project,
       '1.0.1',
       'step-1',
-      { appendLog() {}, setActiveChild() {} },
+      ctx,
     );
-    assert.equal(res.outcome, 'déployé');
+    assert.equal(res.outcome, 'publié');
     assert.match(manifest, /version = "1\.0\.1~ynh1"/);
     assert.ok(manifest.includes('Modifiée pendant release'));
+    const manual = await deploymentStatus(project);
+    assert.equal(manual.published.sha, firstRelease);
+    assert.equal(manual.lastDeploy, null);
+    assert.equal(manual.eligible, false);
+    assert.equal((await deployYnh(project, '1.0.2', 'step-1', ctx)).outcome, 'sauté');
 
+    const sshProject = { ...project, ynhSshHost: 'deploy@example.test' };
+    assert.equal((await deploymentStatus(sshProject)).code, 'retry');
+    assert.equal((await deployYnh(sshProject, null, 'step-1', ctx)).outcome, 'échec');
+    assert.equal((await deploymentStatus(sshProject)).lastDeploy, null);
+    failSsh = false;
+    assert.equal((await deployYnh(sshProject, null, 'step-1', ctx)).outcome, 'déployé');
+    assert.equal((await deploymentStatus(sshProject)).lastDeploy.sha, firstRelease);
+    assert.equal(installations, 2);
+    assert.equal(releases, 1);
+
+    remote = 'e'.repeat(40);
     manifest = 'version = "1.0.0~ynh1"\n[resources.sources.main]\nurl = "old"\nsha256 = "old"\n';
     globalThis.fetch = async () => {
       manifest = 'version = "1.0.0~ynh1"\n';
       return { ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer };
     };
     const invalidated = await deployYnh(
-      { id: 'app', name: 'App', path: 'app', ynhPath: 'ynh', githubRepo: 'org/app' },
+      sshProject,
       '1.0.2',
       'step-1',
-      { appendLog() {}, setActiveChild() {} },
+      ctx,
     );
     assert.deepEqual(invalidated, { outcome: 'échec', detail: 'manifest.toml invalide dans le dépôt YunoHost' });
+    assert.equal((await deploymentStatus(sshProject)).lastDeploy.sha, firstRelease);
   } finally {
     fs.existsSync = origExists;
     fs.readFileSync = origRead;
@@ -1027,6 +1065,7 @@ test('deployYnh relit et revalide manifest.toml juste avant écriture', async ()
     childProcess.spawn = origSpawn;
     syncBuiltinESMExports();
     globalThis.fetch = origFetch;
+    fs.rmSync(gitDir, { recursive: true, force: true });
   }
 });
 

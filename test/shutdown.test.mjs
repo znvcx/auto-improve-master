@@ -54,7 +54,7 @@ test('arrêt du PC : planification, annulation et remontée des erreurs', (t) =>
   }
 });
 
-test('routes /api/shutdown, /api/shutdown-cancel et blocage pendant extinction en attente', async (t) => {
+test('routes /api/shutdown, /api/shutdown-cancel et blocage pendant extinction en attente', { timeout: 5000 }, async (t) => {
   const racine = fileURLToPath(new URL('../', import.meta.url));
   const projet = path.join(racine, 'public');
   const fichierProjets = path.join(racine, 'projects.json');
@@ -125,20 +125,21 @@ test('routes /api/shutdown, /api/shutdown-cancel et blocage pendant extinction e
 
   // 3. SSE init restaure shutdownPending et shutdownNotice
   const sseRes = new EventEmitter();
-  const sseChunks = [];
+  let recevoirInit;
+  const init = new Promise((resolve) => { recevoirInit = resolve; });
   sseRes.setHeader = () => {};
   sseRes.writeHead = () => {};
-  sseRes.write = (chunk) => { sseChunks.push(String(chunk)); return true; };
+  sseRes.write = (chunk) => { recevoirInit(String(chunk)); return true; };
   sseRes.end = () => {};
   const sseReq = new EventEmitter();
   sseReq.method = 'GET';
   sseReq.url = '/api/events';
   sseReq.headers = { host: `127.0.0.1:${port}` };
-  await handler(sseReq, sseRes);
-  const initPayload = JSON.parse(sseChunks.join('').replace(/^event: init\ndata: /, '').trim());
+  handler(sseReq, sseRes);
+  const initPayload = JSON.parse((await init).replace(/^event: init\ndata: /, '').trim());
   assert.equal(initPayload.shutdownPending, true);
   assert.ok(initPayload.shutdownNotice);
-  sseReq.emit('close');
+  sseRes.emit('close');
 
   // 4. Annulation via POST /api/shutdown-cancel
   const resCancel = await request('POST', '/api/shutdown-cancel', {});
