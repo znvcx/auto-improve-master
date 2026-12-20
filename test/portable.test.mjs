@@ -140,11 +140,15 @@ test('writeEnvValues met à jour .env sans renvoyer les secrets', (t) => {
 test('upsertProjectEntry modifie un projet en gardant son chemin', (t) => {
   const dir = tmpDir(t);
   const file = path.join(dir, 'projects.json');
-  upsertProjectEntry(file, { id: 'a', path: dir, name: 'A', deployType: 'github-workflow', workflow: 'd.yml' });
+  upsertProjectEntry(file, { id: 'a', path: dir, name: 'A', deployType: 'github-workflow', workflow: 'd.yml', deployButton: true });
   const { entry } = upsertProjectEntry(file, { id: 'a', path: '/ailleurs', name: 'B', branch: 'develop', deployType: 'none' }, { update: true });
   assert.equal(entry.path, dir);
   assert.equal(entry.branch, 'develop');
   assert.equal(entry.workflow, undefined);
+  assert.equal(entry.deployButton, undefined);
+  assert.equal(cleanEntry({ deployType: 'github-workflow', workflow: 'deploy.yml', deployButton: false }).deployButton, false);
+  assert.equal(cleanEntry({ deployType: 'github-workflow', workflow: 'deploy.yml', deployButton: 'true' }).deployButton, true);
+  assert.throws(() => cleanEntry({ deployButton: 'oui' }), /booléen/);
   assert.throws(() => cleanEntry({ branch: 'a..b' }), /branche/);
   assert.throws(() => cleanEntry({ deployType: 'github-workflow' }), /workflow/);
   assert.throws(() => cleanEntry({ color: 'red' }), /Couleur/);

@@ -268,3 +268,31 @@ test('config-panel.css : .cfg-body défile sans compresser ni tronquer les secti
   const groupRule = css.match(/\.cfg-group\s*\{([^}]*)\}/)?.[1] || '';
   assert.match(groupRule, /overflow:\s*visible/);
 });
+
+test('app-config : paramètres du bouton Déployer en prod validés et exposés au client', () => {
+  const dir = makeTmpDir();
+  try {
+    const store = createAppConfigStore({
+      configFile: path.join(dir, 'app-config.json'),
+      historyFile: path.join(dir, 'app-config-history.json'),
+    });
+
+    assert.equal(store.get('content.deployButtonLabel'), 'Déployer en prod');
+    assert.equal(store.get('features.showDeployButton'), true);
+
+    const updated = store.update({
+      'content.deployButtonLabel': 'Publier prod',
+      'features.showDeployButton': false,
+    });
+    assert.equal(updated.ok, true);
+
+    const pub = store.getPublic();
+    assert.equal(pub['content.deployButtonLabel'], 'Publier prod');
+    assert.equal(pub['features.showDeployButton'], false);
+
+    const tooLong = store.update({ 'content.deployButtonLabel': 'x'.repeat(45) });
+    assert.equal(tooLong.ok, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

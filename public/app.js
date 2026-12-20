@@ -722,14 +722,18 @@ function renderOpenItems(p) {
 
 function renderDeployButton(p) {
   const onMain = p.branch === p.workBranch;
-  const title = !onMain ? `Impossible hors de la branche ${p.workBranch}` : (p.dirty ? 'Commite tes modifications avant de déployer' : '');
-  return `<button type="button" class="btn btn-sm" data-act="deploy" title="${esc(title)}" ${isRunning || p.dirty || !onMain ? 'disabled' : ''}>Déployer en production</button>`;
+  const label = window.__deployButtonLabel || 'Déployer en prod';
+  const defaultTitle = p.deployType === 'github-workflow'
+    ? `Lance le workflow ${p.workflow || 'deploy.yml'} sur GitHub Actions (${p.workBranch})`
+    : `Publie une nouvelle version et met à jour YunoHost`;
+  const title = !onMain ? `Impossible hors de la branche ${p.workBranch}` : (p.dirty ? 'Commite tes modifications avant de déployer' : defaultTitle);
+  return `<button type="button" class="btn btn-sm" data-act="deploy" title="${esc(title)}" ${isRunning || p.dirty || !onMain ? 'disabled' : ''}>${esc(label)}</button>`;
 }
 
 function renderDetails(p, idx) {
   const ov = perProjectOverrides[p.id] || {};
-  // Les projets YunoHost ont leur bouton de déploiement sur la ligne du projet.
-  const canDeploy = p.deployType && p.deployType !== 'none' && p.deployType !== 'yunohost';
+  // Si le bouton est déjà sur la ligne du projet, inutile de le dupliquer dans « Détails ».
+  const canDeploy = p.deployType && p.deployType !== 'none' && p.deployButton === false;
   const next = p.nextTask ? `${p.nextTask.title} (${p.nextTask.area})` : 'aucune';
   return `<div class="details">
     <p><span class="muted">Prochain sous-agent :</span> ${esc(next)}</p>
@@ -777,7 +781,7 @@ function renderProject(p, idx) {
     p.patches?.length ? `<button type="button" class="btn btn-sm" data-act="patches">Correctifs refusés (${p.patches.length})</button>` : '',
     '<button type="button" class="btn btn-sm" data-act="idea">Idée</button>',
     p.ahead > 0 ? `<button type="button" class="btn btn-sm" data-act="push" ${off}>Pousser</button>` : '',
-    p.deployType === 'yunohost' ? renderDeployButton(p) : '',
+    p.deployType && p.deployType !== 'none' && p.deployButton !== false ? renderDeployButton(p) : '',
     `<button type="button" class="btn btn-sm more" data-act="more" aria-expanded="${expanded.has(p.id)}">Détails</button>`,
   ].join('');
 
@@ -911,7 +915,7 @@ async function deployProject(p, btn) {
       suggested,
     );
     if (version === null) return;
-  } else if (!window.confirm(`Déployer ${p.name} en production ?\n\nCela va pousser ${p.workBranch} (si besoin), lancer le workflow ${p.workflow} sur GitHub Actions et le suivre.`)) {
+  } else if (!window.confirm(`Déployer ${p.name} en production ?\n\nCela va pousser ${p.workBranch} (si besoin), lancer « gh workflow run ${p.workflow} --ref ${p.workBranch} » sur GitHub Actions et le suivre.`)) {
     return;
   }
   showError('');

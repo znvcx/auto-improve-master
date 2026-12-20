@@ -393,7 +393,7 @@ function viewProjects() {
     <li class="su-project" data-id="${esc(p.id)}">
       <span class="su-color" style="background:${esc(p.color)}"></span>
       <div class="su-item-main">
-        <strong>${esc(p.name)}</strong> <span class="muted">branche ${esc(p.branch)}${p.deployType !== 'none' ? ` · déploiement ${p.deployType === 'yunohost' ? 'YunoHost' : 'GitHub Actions'}` : ''}</span>
+        <strong>${esc(p.name)}</strong> <span class="muted">branche ${esc(p.branch)}${p.deployType !== 'none' ? ` · déploiement ${p.deployType === 'yunohost' ? 'YunoHost' : `GitHub Actions${p.workflow ? ` (${p.workflow})` : ''}`}` : ''}</span>
         <small class="muted su-path">${esc(p.path)}</small>
         <div>${runnerLine(p)}</div>
       </div>
@@ -469,6 +469,7 @@ function initialValues(info, entry) {
     commands: checks.filter((c) => c.command).map((c) => c.command).join('\n'),
     protectedPaths: protectedPaths.join('\n'),
     deployType: entry?.deployType || 'none',
+    deployButton: entry?.deployButton !== false,
     workflow: entry?.workflow || info.workflows[0] || '',
     githubRepo: entry?.githubRepo || '',
     ynhAppName: entry?.ynhAppName || '',
@@ -628,13 +629,17 @@ function projectFormBody() {
       <h4>7. Déploiement <span class="muted">(facultatif)</span></h4>
       <div class="su-radios">
         ${deploy('none', 'Aucun', 'Tu publies toi-même. Le plus courant.')}
-        ${deploy('github-workflow', 'GitHub Actions', 'Un bouton « Déployer » pousse la branche puis lance ton workflow.')}
+        ${deploy('github-workflow', 'GitHub Actions', 'Un bouton « Déployer en prod » pousse la branche puis lance ton workflow.')}
         ${deploy('yunohost', 'YunoHost', 'Publie une version et met à jour l’app sur ton serveur YunoHost.')}
       </div>
       <div class="su-deploy" data-deploy="github-workflow" ${v.deployType === 'github-workflow' ? '' : 'hidden'}>
         ${field('Fichier du workflow', `<input id="su-workflow" type="text" list="su-workflows" value="${esc(v.workflow)}" placeholder="deploy.yml" spellcheck="false">
           <datalist id="su-workflows">${info.workflows.map((w) => `<option value="${esc(w)}">`).join('')}</datalist>`,
           info.workflows.length ? `Trouvés dans .github/workflows : ${info.workflows.map((w) => `<code>${esc(w)}</code>`).join(' ')}` : 'Aucun fichier dans .github/workflows pour l’instant.')}
+        <div class="su-cmd-preview" id="su-workflow-preview">
+          <span class="muted">Commande GitHub exécutée par le bouton :</span>
+          <code id="su-workflow-cmd">gh workflow run ${esc(v.workflow || 'deploy.yml')} --ref ${esc(v.branch || 'main')}</code>
+        </div>
       </div>
       <div class="su-deploy" data-deploy="yunohost" ${v.deployType === 'yunohost' ? '' : 'hidden'}>
         <div class="su-grid">
@@ -656,6 +661,10 @@ function projectFormBody() {
         </div>
         <div id="su-ssh-result" role="status">${renderSshTestResult(f.sshTest)}</div>
         ${yunohostSshGuide()}
+      </div>
+      <div class="su-deploy-common" id="su-deploy-common" ${v.deployType === 'none' ? 'hidden' : ''}>
+        <label class="su-inline"><input id="su-deploy-button" type="checkbox" ${v.deployButton !== false ? 'checked' : ''}> Afficher le bouton « Déployer en prod » directement sur la ligne du projet</label>
+        <small class="muted">Si décoché, le bouton reste accessible dans « Détails » du projet.</small>
       </div>
     </section>
 
@@ -686,6 +695,7 @@ function readProjectForm() {
     deployType,
   };
   const entry = { name: current.name, color: current.color, branch: current.branch, deployType };
+  if (deployType !== 'none') entry.deployButton = Boolean($('su-deploy-button')?.checked ?? true);
   if (deployType === 'github-workflow') entry.workflow = val('su-workflow').trim();
   if (deployType === 'yunohost') {
     Object.assign(entry, {
@@ -745,6 +755,7 @@ function flattenForm() {
     projectRule: val('su-rule'), jsLint: $('su-jslint')?.checked, phpLint: $('su-phplint')?.checked, commands: val('su-commands'),
     protectedPaths: val('su-protected'),
     deployType: setupBody.querySelector('input[name="su-deploy"]:checked')?.value || 'none',
+    deployButton: $('su-deploy-button')?.checked ?? true,
     workflow: val('su-workflow'), ynhAppName: val('su-ynh-app'), ynhPath: val('su-ynh-path'), ynhSshHost: val('su-ynh-host'),
     ynhRepoUrl: val('su-ynh-url'), githubRepo: val('su-gh-repo'), ynhBranch: val('su-ynh-branch'),
   };
@@ -1024,11 +1035,21 @@ setupBody.addEventListener('keydown', (e) => {
 
 setupBody.addEventListener('input', (e) => {
   if (e.target.id === 'su-color' && setupState.form) setupState.form.colorAuto = false;
+  if (e.target.id === 'su-workflow' || e.target.id === 'su-branch') {
+    const cmd = $('su-workflow-cmd');
+    if (cmd) {
+      const wf = ($('su-workflow')?.value || '').trim() || 'deploy.yml';
+      const br = ($('su-branch')?.value || '').trim() || 'main';
+      cmd.textContent = `gh workflow run ${wf} --ref ${br}`;
+    }
+  }
 });
 
 setupBody.addEventListener('change', (e) => {
   if (e.target.name === 'su-deploy') {
     setupBody.querySelectorAll('[data-deploy]').forEach((el) => { el.hidden = el.dataset.deploy !== e.target.value; });
+    const common = $('su-deploy-common');
+    if (common) common.hidden = e.target.value === 'none';
   }
 });
 

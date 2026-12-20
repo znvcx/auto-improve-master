@@ -142,6 +142,13 @@
     if (launchLabel && values['content.launchButtonLabel']) {
       launchLabel.textContent = values['content.launchButtonLabel'];
     }
+    if (typeof values['content.deployButtonLabel'] === 'string' && values['content.deployButtonLabel'].trim()) {
+      const deployLabel = values['content.deployButtonLabel'].trim();
+      window.__deployButtonLabel = deployLabel;
+      document.querySelectorAll('[data-act="deploy"]').forEach((btn) => {
+        if (!btn.dataset.loading) btn.textContent = deployLabel;
+      });
+    }
     if (cfgInfoBanner && cfgInfoBannerText) {
       const bannerMsg = String(values['content.infoBannerText'] || '').trim();
       cfgInfoBanner.hidden = !bannerMsg;
@@ -161,6 +168,9 @@
     const shutdownBtn = $('btn-shutdown-pc');
     if (shutdownBtn && typeof values['features.showShutdownPcButton'] === 'boolean') {
       shutdownBtn.hidden = !values['features.showShutdownPcButton'];
+    }
+    if (typeof values['features.showDeployButton'] === 'boolean') {
+      document.body.classList.toggle('hide-deploy-buttons', !values['features.showDeployButton']);
     }
 
     // 6. Lien de documentation personnalisée
