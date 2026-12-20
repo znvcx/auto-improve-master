@@ -255,3 +255,16 @@ test('app-config-routes : contrôle d’accès admin (loopback + AIM_ADMIN_TOKEN
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('config-panel.css : .cfg-body défile sans compresser ni tronquer les sections', () => {
+  const css = fs.readFileSync(new URL('../public/config-panel.css', import.meta.url), 'utf8');
+  const layoutRule = css.match(/\.cfg-layout\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(layoutRule, /grid-template-rows:\s*minmax\(0,\s*1fr\)/);
+  assert.match(layoutRule, /min-height:\s*0/);
+  const bodyRule = css.match(/\.cfg-body\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(bodyRule, /overflow-y:\s*auto/);
+  assert.match(bodyRule, /display:\s*block/);
+  assert.match(bodyRule, /min-height:\s*0/);
+  const groupRule = css.match(/\.cfg-group\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(groupRule, /overflow:\s*visible/);
+});
