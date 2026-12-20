@@ -2,7 +2,7 @@
   "name": "Auto Improve Master",
   "stack": "Node.js 22+ (ESM, zéro dépendance), serveur HTTP/SSE natif, interface web Vanilla JS/CSS",
   "contextFile": "README.md",
-  "projectRule": "Respecte l'architecture sans dépendance (Node.js natif + Vanilla JS/CSS), aucun build ni framework front, garde les routes /api/* sûres (validation des entrées, pas d'injection de commande, pas de traversée de chemin), échappement HTML dans public/*.js. Code, textes et commentaires en français.",
+  "projectRule": "Respecte l'architecture sans dépendance (Node.js natif + Vanilla JS/CSS), aucun build ni framework front, garde les routes /api/* sûres (validation des entrées, pas d'injection de commande, pas de traversée de chemin), échappement HTML dans public/*.js. Règle panneau admin (voir AGENTS.md) : chaque nouvelle fonctionnalité ou réglage paramétrable doit être ajouté à CONFIG_SCHEMA dans lib/app-config.mjs et lu dynamiquement (secrets marqués secret: true et public: false). Code, textes et commentaires en français.",
   "protectedText": "projects.json, .env, Auto-Improve Master.bat, .runs/",
   "protected": [
     "^projects\\.json$",
