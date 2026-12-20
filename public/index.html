@@ -26,19 +26,31 @@
 
     <div class="top-actions">
       <span id="sse-status" class="conn" hidden>Reconnexion au serveur…</span>
-      <a href="/about.html" class="btn btn-quiet">À propos</a>
-      <a id="app-docs-link" href="#" class="btn btn-quiet" target="_blank" rel="noopener noreferrer" hidden>Documentation</a>
-      <button id="btn-history" type="button" class="btn btn-quiet">Historique</button>
       <button id="btn-refresh" type="button" class="btn btn-quiet" title="Relire Git, GitHub et les quotas">Actualiser</button>
-      <button id="btn-tool-update" type="button" class="btn btn-quiet" title="Vérifier les mises à jour de Auto-Improve Master sur GitHub">Mises à jour</button>
-      <button id="btn-theme" type="button" class="btn btn-quiet">Thème</button>
+      <button id="btn-history" type="button" class="btn btn-quiet">Historique</button>
       <button id="btn-wrapup" type="button" class="btn btn-primary" title="Mettre à jour, commiter, pousser et déployer tous les projets, dans le bon ordre">Fin de journée</button>
-      <button id="btn-config" type="button" class="btn btn-quiet" title="Panneau de configuration temps réel de l’application">Paramètres</button>
-      <button id="btn-setup" type="button" class="btn btn-quiet btn-setup">Configuration</button>
-      <span class="top-sep" aria-hidden="true"></span>
-      <button id="btn-restart-server" type="button" class="btn btn-quiet" title="Redémarrer le serveur (comme Auto-Improve Master.bat) et recharger la page">Redémarrer</button>
-      <button id="btn-stop-server" type="button" class="btn btn-quiet btn-danger-quiet" title="Arrêter le serveur, le service et fermer l’onglet">Quitter</button>
-      <button id="btn-shutdown-pc" type="button" class="btn btn-quiet btn-danger-quiet" title="Éteindre le PC (avec délai d’annulation)">Éteindre le PC</button>
+      <details id="top-menu" class="top-menu">
+        <summary class="btn btn-quiet top-menu-trigger" aria-haspopup="menu">Menu</summary>
+        <div class="top-menu-panel" role="menu" aria-label="Menu principal">
+          <div class="top-menu-group" role="group" aria-labelledby="menu-group-settings">
+            <span id="menu-group-settings" class="top-menu-label">Réglages</span>
+            <button id="btn-config" type="button" class="top-menu-item" role="menuitem" title="Panneau de configuration temps réel de l’application">Paramètres</button>
+            <button id="btn-setup" type="button" class="top-menu-item btn-setup" role="menuitem">Configuration</button>
+            <button id="btn-theme" type="button" class="top-menu-item" role="menuitem">Thème</button>
+          </div>
+          <div class="top-menu-group" role="group" aria-labelledby="menu-group-app">
+            <span id="menu-group-app" class="top-menu-label">Application</span>
+            <button id="btn-tool-update" type="button" class="top-menu-item" role="menuitem" title="Vérifier les mises à jour de Auto-Improve Master sur GitHub">Mises à jour</button>
+            <a href="/about.html" class="top-menu-item" role="menuitem">À propos</a>
+          </div>
+          <div class="top-menu-group top-menu-group-danger" role="group" aria-labelledby="menu-group-system">
+            <span id="menu-group-system" class="top-menu-label">Système</span>
+            <button id="btn-restart-server" type="button" class="top-menu-item" role="menuitem" title="Redémarrer le serveur (comme Auto-Improve Master.bat) et recharger la page">Redémarrer</button>
+            <button id="btn-stop-server" type="button" class="top-menu-item is-danger" role="menuitem" title="Arrêter le serveur, le service et fermer l’onglet">Quitter</button>
+            <button id="btn-shutdown-pc" type="button" class="top-menu-item is-danger" role="menuitem" title="Éteindre le PC (avec délai d’annulation)">Éteindre le PC</button>
+          </div>
+        </div>
+      </details>
     </div>
   </header>
 
@@ -185,6 +197,14 @@
       </div>
     </section>
   </main>
+
+  <footer class="app-footer">
+    <span class="muted">Auto-Improve Master · Interface locale</span>
+    <nav class="app-footer-links" aria-label="Liens utiles">
+      <a id="app-about-link" href="/about.html">À propos</a>
+      <a id="app-docs-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Documentation</a>
+    </nav>
+  </footer>
 
   <dialog id="native-modal" class="modal" aria-labelledby="native-title">
     <div class="modal-head">

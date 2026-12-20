@@ -154,9 +154,9 @@
     if (nativeActions && typeof values['features.showNativeTerminals'] === 'boolean') {
       nativeActions.hidden = !values['features.showNativeTerminals'];
     }
-    const aboutLink = document.querySelector('.top-actions a[href="/about.html"]');
-    if (aboutLink && typeof values['features.showAboutLink'] === 'boolean') {
-      aboutLink.hidden = !values['features.showAboutLink'];
+    const aboutLinks = document.querySelectorAll('a[href="/about.html"]');
+    if (aboutLinks.length && typeof values['features.showAboutLink'] === 'boolean') {
+      aboutLinks.forEach((link) => { link.hidden = !values['features.showAboutLink']; });
     }
     const shutdownBtn = $('btn-shutdown-pc');
     if (shutdownBtn && typeof values['features.showShutdownPcButton'] === 'boolean') {
