@@ -150,9 +150,9 @@
     }
 
     // 5. Feature Flags (visibilité)
-    const nativeActions = $('native-actions');
-    if (nativeActions && typeof values['features.showNativeTerminals'] === 'boolean') {
-      nativeActions.hidden = !values['features.showNativeTerminals'];
+    const poolsEl = $('pools');
+    if (poolsEl && typeof values['features.showNativeTerminals'] === 'boolean') {
+      poolsEl.classList.toggle('hide-native-terminals', !values['features.showNativeTerminals']);
     }
     const aboutLinks = document.querySelectorAll('a[href="/about.html"]');
     if (aboutLinks.length && typeof values['features.showAboutLink'] === 'boolean') {

@@ -27,7 +27,13 @@ function actualiserModeNatif() {
   commandeNative.hidden = true;
 }
 
-$('native-actions').addEventListener('click', (e) => {
+const titresNatifs = {
+  claude: 'Terminal Claude',
+  agy: 'Terminal Gemini (AGY)',
+  codex: 'Terminal Codex',
+};
+
+$('pools').addEventListener('click', (e) => {
   const bouton = e.target.closest('[data-native]');
   if (!bouton) return;
   moteurNatif = bouton.dataset.native;
@@ -35,7 +41,7 @@ $('native-actions').addEventListener('click', (e) => {
   dossierNatif.value = choisis.length === 1 ? projectsData.find((p) => p.id === choisis[0]).path : '';
   $('native-projects').innerHTML = projectsData.map((p) =>
     `<option value="${esc(p.path)}" label="${esc(p.name)}"></option>`).join('');
-  $('native-title').textContent = bouton.textContent;
+  $('native-title').textContent = titresNatifs[moteurNatif] || bouton.textContent;
   modeNatif.value = moteurNatif === 'codex' ? 'local' : 'distant';
   navigateurNatif.hidden = true;
   actualiserModeNatif();

@@ -498,7 +498,9 @@ adviceEl.addEventListener('click', (e) => {
 
 function renderPools() {
   renderAdvice();
-  const focused = document.activeElement?.dataset?.pool;
+  const active = document.activeElement;
+  const focused = active?.dataset?.pool;
+  const focusedNative = active?.dataset?.native;
   poolsEl.innerHTML = POOLS.map((p) => {
     const w = poolWindows(p.key);
     const on = p.key === pool;
@@ -508,12 +510,16 @@ function renderPools() {
     const body = w.error
       ? `<span class="reset">${esc(w.error)}</span>`
       : `<span class="windows">${renderWindow('Sur 5 heures', w.short)}${renderWindow('Sur 7 jours', w.long)}</span>`;
-    return `<button type="button" class="pool" role="radio" aria-checked="${on}" data-pool="${p.key}">
-      <span class="pool-name"><strong>${esc(p.name)}</strong><small>${on ? 'Sélectionné' : `via ${p.via}`}</small></span>
+    return `<div class="pool" role="radio" aria-checked="${on}" tabindex="0" data-pool="${p.key}">
+      <span class="pool-name">
+        <span class="pool-title"><strong>${esc(p.name)}</strong><small>${on ? 'Sélectionné' : `via ${p.via}`}</small></span>
+        <button type="button" class="pool-terminal-btn" data-native="${p.provider}" aria-haspopup="dialog" aria-label="Ouvrir terminal ${esc(p.name)}" title="Ouvrir un terminal ${esc(p.name)}">Ouvrir terminal</button>
+      </span>
       ${scope}${body}
-    </button>`;
+    </div>`;
   }).join('');
   if (focused) poolsEl.querySelector(`[data-pool="${focused}"]`)?.focus();
+  else if (focusedNative) poolsEl.querySelector(`[data-native="${focusedNative}"]`)?.focus();
 }
 
 function renderPicker() {
@@ -594,12 +600,22 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideModelT
 window.addEventListener('scroll', hideModelTip, true);
 
 poolsEl.addEventListener('click', (e) => {
+  if (e.target.closest('[data-native]')) return;
   const card = e.target.closest('[data-pool]');
   if (!card) return;
   pool = card.dataset.pool;
   savePrefs();
   renderPools();
   renderPicker();
+});
+
+poolsEl.addEventListener('keydown', (e) => {
+  if (e.target.closest('[data-native]')) return;
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const card = e.target.closest('[data-pool]');
+  if (!card) return;
+  e.preventDefault();
+  card.click();
 });
 
 pickerEl.addEventListener('click', (e) => {
