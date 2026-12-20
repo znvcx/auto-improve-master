@@ -444,6 +444,8 @@ a.btn-primary { color: var(--accent-ink); }
 .model-tip dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .2rem .7rem; margin: 0; }
 .model-tip dt { color: var(--muted); }
 .model-tip dd { margin: 0; }
+.model-tip-desc { margin: 0 0 .45rem; line-height: 1.38; }
+.model-tip-source { margin: .45rem 0 0; padding-top: .35rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .74rem; }
 
 /* ---------- Projets ---------- */
 .projects { list-style: none; margin: 0; padding: 0; }

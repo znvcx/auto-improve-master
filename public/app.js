@@ -567,14 +567,63 @@ function hideModelTip() {
   tipEl.hidden = true;
 }
 
+function modelBaseKey(id) {
+  return String(id || '')
+    .trim()
+    .toLowerCase()
+    .replace(/:[a-z0-9._-]+$/i, '')
+    .replace(/-(low|medium|high|xhigh|max|ultra|persistent)$/i, '');
+}
+
+function modelDescription(id) {
+  const map = availableModels.descriptions;
+  if (!map || typeof map !== 'object') return null;
+  const key = modelBaseKey(id);
+  return Object.hasOwn(map, key) ? map[key] : null;
+}
+
+function formatSpecRows(specs) {
+  if (!specs || typeof specs !== 'object') return [];
+  const rows = [];
+  if (specs.context) rows.push(['Contexte', specs.context]);
+  if (specs.modalities) rows.push(['Modalités', specs.modalities]);
+  if (specs.price) rows.push(['Tarif', specs.price]);
+  return rows;
+}
+
 function showModelTip(chip) {
   if (chip === tipTarget) return;
   hideModelTip();
-  const info = modelInfo(chip.dataset.model);
-  const rows = info
-    ? `<dl>${MODEL_INFO_LABELS.map(([key, label]) => `<dt>${label}</dt><dd>${esc(info[key])}</dd>`).join('')}</dl>`
-    : '<p>Pas encore de fiche pour ce modèle.</p>';
-  tipEl.innerHTML = `<strong>${esc(chip.textContent)}</strong>${rows}`;
+  const id = chip.dataset.model;
+  const live = modelDescription(id);
+  const local = modelInfo(id);
+  const specsRows = formatSpecRows(live?.specs);
+  let body = '';
+  let source = '';
+
+  if (live?.card) {
+    const cardRows = MODEL_INFO_LABELS.map(([key, label]) => [label, live.card[key]]).filter(([, v]) => v);
+    body = `<dl>${[...cardRows, ...specsRows].map(([label, val]) => `<dt>${esc(label)}</dt><dd>${esc(val)}</dd>`).join('')}</dl>`;
+    source = live.sourceLabel || '';
+  } else if (local) {
+    const localRows = MODEL_INFO_LABELS.map(([key, label]) => [label, local[key]]).filter(([, v]) => v);
+    body = `<dl>${[...localRows, ...specsRows].map(([label, val]) => `<dt>${esc(label)}</dt><dd>${esc(val)}</dd>`).join('')}</dl>`;
+    source = live?.sourceLabel ? `Fiche locale · ${live.sourceLabel}` : 'Fiche locale';
+  } else if (live?.rawDescription) {
+    const autoRows = [];
+    if (live.specs?.size) autoRows.push(['Taille', live.specs.size]);
+    if (typeof live.specs?.reasoning === 'boolean') autoRows.push(['Réflexion', live.specs.reasoning ? 'Oui' : 'Non']);
+    body = `<p class="model-tip-desc">${esc(live.rawDescription)}</p>`
+      + (autoRows.length + specsRows.length > 0
+        ? `<dl>${[...autoRows, ...specsRows].map(([label, val]) => `<dt>${esc(label)}</dt><dd>${esc(val)}</dd>`).join('')}</dl>`
+        : '');
+    source = live.sourceLabel || '';
+  } else {
+    body = '<p>Pas encore de fiche pour ce modèle.</p>';
+  }
+
+  const footer = source ? `<p class="model-tip-source">${esc(source)}</p>` : '';
+  tipEl.innerHTML = `<strong>${esc(chip.textContent)}</strong>${body}${footer}`;
   tipEl.hidden = false;
   tipTarget = chip;
   chip.setAttribute('aria-describedby', tipEl.id);

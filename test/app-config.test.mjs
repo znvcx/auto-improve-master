@@ -269,6 +269,39 @@ test('config-panel.css : .cfg-body défile sans compresser ni tronquer les secti
   assert.match(groupRule, /overflow:\s*visible/);
 });
 
+test('app-config : paramètres des fiches de modèles IA validés et exposés', () => {
+  const dir = makeTmpDir();
+  try {
+    const store = createAppConfigStore({
+      configFile: path.join(dir, 'app-config.json'),
+      historyFile: path.join(dir, 'app-config-history.json'),
+    });
+
+    assert.equal(store.get('integrations.modelCatalogEnabled'), true);
+    assert.equal(store.get('integrations.modelCatalogUrl'), 'https://openrouter.ai/api/v1/models');
+    assert.equal(store.get('integrations.modelCatalogTtlHours'), 24);
+    assert.equal(store.get('integrations.modelCardAiEnrich'), true);
+    assert.equal(store.get('integrations.modelCardAiProvider'), 'claude');
+
+    const badUrl = store.update({ 'integrations.modelCatalogUrl': 'ftp://bad.example' });
+    assert.equal(badUrl.ok, false);
+
+    const badTtl = store.update({ 'integrations.modelCatalogTtlHours': 999 });
+    assert.equal(badTtl.ok, false);
+
+    const badProvider = store.update({ 'integrations.modelCardAiProvider': 'inconnu' });
+    assert.equal(badProvider.ok, false);
+
+    const pub = store.getPublic();
+    assert.equal(pub['integrations.modelCatalogEnabled'], true);
+    assert.equal(pub['integrations.modelCardAiEnrich'], true);
+    assert.equal('integrations.modelCatalogUrl' in pub, false);
+    assert.equal('integrations.modelCardAiProvider' in pub, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('app-config : paramètres du bouton Déployer en prod validés et exposés au client', () => {
   const dir = makeTmpDir();
   try {

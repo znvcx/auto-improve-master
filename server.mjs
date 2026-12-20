@@ -27,6 +27,13 @@ import { getProjectStatus, loadProjects, removeRunLock } from './lib/projects.mj
 import { buildQueue, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
 import { createAppConfigStore } from './lib/app-config.mjs';
 import { handleAppConfigRoute } from './lib/app-config-routes.mjs';
+import {
+  buildModelDescriptions,
+  generateAndSaveModelCard,
+  loadModelCatalog,
+  loadSavedModelCards,
+  normalizeModelKey,
+} from './lib/model-descriptions.mjs';
 import { handleSetupRoute } from './lib/setup-routes.mjs';
 import { fetchIssueThread, fetchIssueUrl, postIssueReply } from './lib/issues.mjs';
 import { shutdownServer, spawnDetachedServer } from './lib/server-control.mjs';
@@ -54,6 +61,8 @@ const RUNS_DIR = path.join(HERE, '.runs');
 const PILOT_FILE = path.join(HERE, '.auto-improve', 'pilot.json');
 const APP_CONFIG_FILE = path.join(HERE, '.auto-improve', 'app-config.json');
 const APP_CONFIG_HISTORY_FILE = path.join(HERE, '.auto-improve', 'app-config-history.json');
+const MODEL_CATALOG_CACHE_FILE = path.join(HERE, '.auto-improve', 'model-catalog-cache.json');
+const MODEL_CARDS_CACHE_FILE = path.join(HERE, '.auto-improve', 'model-cards-cache.json');
 const appConfig = createAppConfigStore({
   configFile: APP_CONFIG_FILE,
   historyFile: APP_CONFIG_HISTORY_FILE,
@@ -944,7 +953,75 @@ async function handleRequest(req, res) {
   if (req.method === 'GET' && url.pathname === '/api/models') {
     const force = url.searchParams.get('force') === '1';
     const models = await getAvailableModels({ force });
-    return sendJson(res, 200, models);
+    const catalogEnabled = Boolean(appConfig.get('integrations.modelCatalogEnabled'));
+    const catalog = catalogEnabled
+      ? await loadModelCatalog({
+          url: String(appConfig.get('integrations.modelCatalogUrl') || ''),
+          ttlHours: Number(appConfig.get('integrations.modelCatalogTtlHours') || 24),
+          cacheFile: MODEL_CATALOG_CACHE_FILE,
+          force,
+        })
+      : { entries: [], source: 'disabled', fetchedAt: null };
+    const savedCards = loadSavedModelCards(MODEL_CARDS_CACHE_FILE);
+    const descriptions = buildModelDescriptions({
+      models: models.providers,
+      nativeMeta: models.meta,
+      catalogEntries: catalog.entries,
+      savedCards,
+    });
+    return sendJson(res, 200, {
+      ...models,
+      descriptions,
+      catalog: { source: catalog.source, fetchedAt: catalog.fetchedAt, count: catalog.entries.length },
+    });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/models/describe') {
+    if (!appConfig.get('integrations.modelCardAiEnrich')) {
+      return sendJson(res, 403, { error: 'L’enrichissement IA des fiches est désactivé dans les paramètres.' });
+    }
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const id = String(body.id || '').trim();
+    const key = normalizeModelKey(id);
+    if (!key || key.length > 120 || !/^[a-z0-9][a-z0-9._:/-]*$/i.test(key)) {
+      return sendJson(res, 400, { error: 'Identifiant de modèle invalide.' });
+    }
+    const label = String(body.label || id).trim().slice(0, 120);
+    const models = await getAvailableModels();
+    const catalog = appConfig.get('integrations.modelCatalogEnabled')
+      ? await loadModelCatalog({
+          url: String(appConfig.get('integrations.modelCatalogUrl') || ''),
+          ttlHours: Number(appConfig.get('integrations.modelCatalogTtlHours') || 24),
+          cacheFile: MODEL_CATALOG_CACHE_FILE,
+        })
+      : { entries: [] };
+    const savedCards = loadSavedModelCards(MODEL_CARDS_CACHE_FILE);
+    const descriptions = buildModelDescriptions({
+      models: models.providers,
+      nativeMeta: models.meta,
+      catalogEntries: catalog.entries,
+      savedCards,
+    });
+    const descriptionEntry = descriptions[key] || {
+      key,
+      source: 'none',
+      sourceLabel: 'Sans source externe',
+      rawDescription: '',
+      specs: {},
+    };
+    try {
+      const generated = await generateAndSaveModelCard({
+        id: key,
+        label,
+        provider: String(appConfig.get('integrations.modelCardAiProvider') || 'claude'),
+        descriptionEntry,
+        cacheFile: MODEL_CARDS_CACHE_FILE,
+      });
+      return sendJson(res, 200, { ok: true, key, entry: { ...descriptionEntry, ...generated } });
+    } catch (err) {
+      return sendJson(res, 502, { error: `Impossible de générer la fiche : ${err?.message || err}` });
+    }
   }
 
   if (req.method === 'GET' && url.pathname === '/api/history') {
