@@ -25,6 +25,8 @@ import {
 } from './lib/pilot.mjs';
 import { getProjectStatus, loadProjects, removeRunLock } from './lib/projects.mjs';
 import { buildQueue, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
+import { createAppConfigStore } from './lib/app-config.mjs';
+import { handleAppConfigRoute } from './lib/app-config-routes.mjs';
 import { handleSetupRoute } from './lib/setup-routes.mjs';
 import { fetchIssueThread, fetchIssueUrl, postIssueReply } from './lib/issues.mjs';
 import { shutdownServer, spawnDetachedServer } from './lib/server-control.mjs';
@@ -50,14 +52,25 @@ const PUBLIC_DIR = path.join(HERE, 'public');
 const PROJECTS_FILE = path.join(HERE, 'projects.json');
 const RUNS_DIR = path.join(HERE, '.runs');
 const PILOT_FILE = path.join(HERE, '.auto-improve', 'pilot.json');
-const PILOT_INTERVAL_MS = 5 * 60_000;
-const SAVE_INTERVAL_MS = 15_000;
+const APP_CONFIG_FILE = path.join(HERE, '.auto-improve', 'app-config.json');
+const APP_CONFIG_HISTORY_FILE = path.join(HERE, '.auto-improve', 'app-config-history.json');
+const appConfig = createAppConfigStore({
+  configFile: APP_CONFIG_FILE,
+  historyFile: APP_CONFIG_HISTORY_FILE,
+});
+const pilotIntervalMs = () => Number(appConfig.get('performance.pilotIntervalSec') || 300) * 1000;
+const saveIntervalMs = () => Number(appConfig.get('performance.saveIntervalSec') || 15) * 1000;
+const maxMemLogChars = () => Number(appConfig.get('performance.maxMemLogChars') || 500_000);
+const sseHeartbeatMs = () => Number(appConfig.get('performance.sseHeartbeatSec') || 25) * 1000;
 const PORT = Number(process.env.PORT || 4100);
 const ALLOWED_HOSTS = (process.env.ALLOWED_HOSTS || '')
   .split(',')
   .map((h) => h.trim())
   .filter(Boolean);
-const MAX_MEM_LOG_CHARS = 500_000;
+const effectiveAllowedHosts = () => {
+  const extra = appConfig.get('integrations.extraAllowedHosts') || [];
+  return [...ALLOWED_HOSTS, ...extra];
+};
 const MAX_BODY_BYTES = 1024 * 1024;
 
 const MIME = {
@@ -106,8 +119,41 @@ let pilotOffer = null; // suggestion en attente d'une réponse
 let saveChain = Promise.resolve();
 let saveTimer = null;
 let pilotTimer = null;
+let sseHeartbeatTimer = null;
 let shuttingDown = false;
 const SERVER_BOOT_ID = randomUUID();
+
+function schedulePilotTimer() {
+  if (pilotTimer) clearInterval(pilotTimer);
+  pilotTimer = setInterval(() => pilotTick().catch((err) => console.error('Pilote :', err)), pilotIntervalMs());
+}
+
+function scheduleSseHeartbeat() {
+  if (sseHeartbeatTimer) clearInterval(sseHeartbeatTimer);
+  sseHeartbeatTimer = setInterval(() => {
+    for (const res of clients) {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clients.delete(res);
+      }
+    }
+  }, sseHeartbeatMs());
+}
+
+appConfig.onChange((_snapshot, diff) => {
+  broadcast('config_updated', { values: appConfig.getPublic() });
+  if (diff.some((d) => d.key === 'performance.pilotIntervalSec') && pilotTimer) {
+    schedulePilotTimer();
+  }
+  if (diff.some((d) => d.key === 'performance.sseHeartbeatSec') && sseHeartbeatTimer) {
+    scheduleSseHeartbeat();
+  }
+  if (diff.some((d) => d.key === 'performance.saveIntervalSec') && saveTimer && state.running) {
+    clearInterval(saveTimer);
+    saveTimer = setInterval(persistRun, saveIntervalMs());
+  }
+});
 
 // L'historique est écrit au fil du cycle, pour survivre à une coupure.
 function persistRun(complete = false) {
@@ -134,7 +180,7 @@ function beginRun() {
   state.runId = `run-${state.startedAt.replace(/[:.]/g, '-').slice(0, 23)}`;
   keepAwake();
   persistRun();
-  saveTimer = setInterval(persistRun, SAVE_INTERVAL_MS);
+  saveTimer = setInterval(persistRun, saveIntervalMs());
 }
 
 async function allUsages(force = false) {
@@ -295,9 +341,10 @@ function broadcast(event, data) {
 
 function appendLog(stepId, chunk) {
   const text = chunk.toString('utf8');
+  const limit = maxMemLogChars();
   const next = (state.logsByStep[stepId] || '') + text;
-  state.logsByStep[stepId] = next.length > MAX_MEM_LOG_CHARS
-    ? `[... tronqué ...]\n${next.slice(-MAX_MEM_LOG_CHARS)}`
+  state.logsByStep[stepId] = next.length > limit
+    ? `[... tronqué ...]\n${next.slice(-limit)}`
     : next;
   broadcast('log', { stepId, text });
 }
@@ -799,11 +846,17 @@ async function addCommitSummaries(projectPath, attempts) {
 }
 
 async function handleRequest(req, res) {
-  const securityError = validateRequestSecurity(req, PORT, ALLOWED_HOSTS);
+  const securityError = validateRequestSecurity(req, PORT, effectiveAllowedHosts());
   if (securityError) {
     return sendJson(res, securityError.status, { error: securityError.error });
   }
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+
+  if (await handleAppConfigRoute(req, res, url, {
+    configStore: appConfig,
+    readJsonBody,
+    sendJson,
+  })) return;
 
   if (req.method === 'POST' && url.pathname === '/api/native-launch') {
     return handleNativeLaunch(req, res, {
@@ -845,6 +898,7 @@ async function handleRequest(req, res) {
       shutdownNotice: state.shutdownNotice,
       waiting: state.waiting,
       stopReason: state.stopReason,
+      appConfig: appConfig.getPublic(),
     })}\n\n`);
     clients.add(res);
     res.on('close', () => clients.delete(res));
@@ -1581,7 +1635,8 @@ server.listen(PORT, '127.0.0.1', () => {
   recoverRuns(RUNS_DIR)
     .then((n) => { if (n) console.log(`${n} cycle(s) interrompu(s) récupéré(s) dans l'historique.`); })
     .catch((err) => console.error('Récupération de l’historique impossible :', err));
-  pilotTimer = setInterval(() => pilotTick().catch((err) => console.error('Pilote :', err)), PILOT_INTERVAL_MS);
+  schedulePilotTimer();
+  scheduleSseHeartbeat();
   const url = `http://127.0.0.1:${PORT}`;
   console.log(`Auto-Improve Master prêt sur ${url}`);
   if (!process.argv.includes('--no-open') && process.env.AIM_NO_OPEN !== '1') {

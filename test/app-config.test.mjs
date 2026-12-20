@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import test from 'node:test';
+import {
+  createAppConfigStore,
+  DEFAULT_CONFIG,
+  SECRET_MASK,
+} from '../lib/app-config.mjs';
+import { checkAdminAccess, handleAppConfigRoute } from '../lib/app-config-routes.mjs';
+import { validateRequestSecurity } from '../lib/http-security.mjs';
+
+function makeTmpDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'aim-config-test-'));
+}
+
+function makeMockRes() {
+  const res = {
+    statusCode: 200,
+    headers: {},
+    body: '',
+    headersSent: false,
+    writeHead(status, headers = {}) {
+      this.statusCode = status;
+      this.headers = headers;
+      this.headersSent = true;
+    },
+    end(chunk = '') {
+      this.body += chunk;
+    },
+  };
+  return res;
+}
+
+function makeMockReq({ method = 'GET', url = '/api/config', headers = {}, remoteAddress = '127.0.0.1', body = null } = {}) {
+  const stream = Readable.from(body ? [JSON.stringify(body)] : []);
+  stream.method = method;
+  stream.url = url;
+  stream.headers = headers;
+  stream.socket = { remoteAddress };
+  return stream;
+}
+
+test('app-config : fallback sur DEFAULT_CONFIG si fichier absent ou corrompu', () => {
+  const dir = makeTmpDir();
+  try {
+    const configFile = path.join(dir, 'app-config.json');
+    const historyFile = path.join(dir, 'app-config-history.json');
+
+    // Fichier absent
+    const store1 = createAppConfigStore({ configFile, historyFile });
+    assert.equal(store1.get('appearance.accentColor'), DEFAULT_CONFIG['appearance.accentColor']);
+    assert.equal(store1.get('performance.pilotIntervalSec'), 300);
+
+    // Fichier JSON corrompu
+    fs.writeFileSync(configFile, '{invalid json', 'utf8');
+    const store2 = createAppConfigStore({ configFile, historyFile });
+    assert.equal(store2.get('appearance.accentColor'), DEFAULT_CONFIG['appearance.accentColor']);
+    assert.ok(store2.getAdminPayload().warnings.length > 0);
+
+    // Champ invalide dans un JSON syntaxiquement valide
+    fs.writeFileSync(configFile, JSON.stringify({
+      values: {
+        'appearance.accentColor': 'not-a-color',
+        'performance.pilotIntervalSec': 999999,
+        'content.idleHeadline': 'Prêt !',
+      },
+    }), 'utf8');
+    const store3 = createAppConfigStore({ configFile, historyFile });
+    assert.equal(store3.get('appearance.accentColor'), DEFAULT_CONFIG['appearance.accentColor']);
+    assert.equal(store3.get('performance.pilotIntervalSec'), 300);
+    assert.equal(store3.get('content.idleHeadline'), 'Prêt !');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('app-config : validation, persistance, rechargement à chaud et historique/restauration', () => {
+  const dir = makeTmpDir();
+  try {
+    const configFile = path.join(dir, 'app-config.json');
+    const historyFile = path.join(dir, 'app-config-history.json');
+    const store = createAppConfigStore({ configFile, historyFile });
+
+    let notified = 0;
+    const unsubscribe = store.onChange(() => { notified += 1; });
+
+    // Validation stricte
+    const bad = store.update({
+      'appearance.accentColor': 'blue',
+      'performance.saveIntervalSec': 1,
+      'unknown.key': 42,
+    });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.errors.length, 3);
+    assert.equal(notified, 0);
+
+    // Mise à jour valide
+    const ok1 = store.update({
+      'appearance.accentColor': '#112233',
+      'features.showNativeTerminals': false,
+      'performance.pilotIntervalSec': 120,
+    }, { actor: 'admin-test' });
+    assert.equal(ok1.ok, true);
+    assert.equal(ok1.changed, true);
+    assert.equal(ok1.version, 1);
+    assert.equal(notified, 1);
+
+    // Rechargement depuis le disque
+    const reloaded = createAppConfigStore({ configFile, historyFile });
+    assert.equal(reloaded.get('appearance.accentColor'), '#112233');
+    assert.equal(reloaded.get('features.showNativeTerminals'), false);
+    assert.equal(reloaded.get('performance.pilotIntervalSec'), 120);
+
+    // Seconde modification puis restauration de la v1
+    const ok2 = store.update({ 'appearance.accentColor': '#445566' });
+    assert.equal(ok2.version, 2);
+    const rev1 = store.getAdminPayload().history.find((h) => h.version === 1);
+    assert.ok(rev1);
+
+    const restored = store.restoreRevision(rev1.id);
+    assert.equal(restored.ok, true);
+    assert.equal(store.get('appearance.accentColor'), '#112233');
+    assert.equal(store.getAdminPayload().version, 3);
+
+    // Réinitialisation par section
+    const resetSec = store.reset({ section: 'appearance' });
+    assert.equal(resetSec.ok, true);
+    assert.equal(store.get('appearance.accentColor'), DEFAULT_CONFIG['appearance.accentColor']);
+    assert.equal(store.get('performance.pilotIntervalSec'), 120);
+
+    unsubscribe();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('app-config : masquage des secrets et import/export JSON', () => {
+  const dir = makeTmpDir();
+  try {
+    const configFile = path.join(dir, 'app-config.json');
+    const historyFile = path.join(dir, 'app-config-history.json');
+    const store = createAppConfigStore({ configFile, historyFile });
+
+    const secret = 'super-secret-hmac-value-9876';
+    const res = store.update({
+      'integrations.apiWebhookSecret': secret,
+      'integrations.apiWebhookUrl': 'https://hooks.exemple.fr/aim',
+      'content.appTitle': 'Mon AIM',
+    });
+    assert.equal(res.ok, true);
+
+    // Aucun secret en clair dans admin payload, public payload, historique ou export
+    const admin = store.getAdminPayload();
+    assert.equal(admin.values['integrations.apiWebhookSecret'], SECRET_MASK);
+    assert.equal(admin.secrets['integrations.apiWebhookSecret'].set, true);
+    assert.equal(admin.secrets['integrations.apiWebhookSecret'].hint, '…9876');
+    assert.ok(!JSON.stringify(admin).includes(secret));
+
+    const pub = store.getPublic();
+    assert.equal(pub['integrations.apiWebhookSecret'], undefined);
+    assert.equal(pub['integrations.apiWebhookUrl'], undefined);
+    assert.equal(pub['content.appTitle'], 'Mon AIM');
+
+    const exported = store.exportJson();
+    assert.equal(exported.values['integrations.apiWebhookSecret'], SECRET_MASK);
+    assert.ok(!JSON.stringify(exported).includes(secret));
+
+    // Import dry-run + import réel préservant le secret existant
+    const incoming = {
+      ...exported,
+      values: { ...exported.values, 'content.appTitle': 'AIM Importé', 'extra.unknown': true },
+    };
+    const dry = store.importJson(incoming, { dryRun: true });
+    assert.equal(dry.ok, true);
+    assert.equal(dry.dryRun, true);
+    assert.deepEqual(dry.unknownKeys, ['extra.unknown']);
+    assert.equal(store.get('content.appTitle'), 'Mon AIM');
+
+    const applied = store.importJson(incoming, { dryRun: false });
+    assert.equal(applied.ok, true);
+    assert.equal(store.get('content.appTitle'), 'AIM Importé');
+    assert.equal(store.get('integrations.apiWebhookSecret'), secret);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('app-config-routes : contrôle d’accès admin (loopback + AIM_ADMIN_TOKEN)', async () => {
+  const dir = makeTmpDir();
+  try {
+    const store = createAppConfigStore({
+      configFile: path.join(dir, 'app-config.json'),
+      historyFile: path.join(dir, 'app-config-history.json'),
+    });
+
+    const sendJson = (res, status, payload) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(payload));
+    };
+    const readJsonBody = async (req) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      return JSON.parse(raw || '{}');
+    };
+
+    // Adresse non-loopback refusée
+    assert.equal(checkAdminAccess(makeMockReq({ remoteAddress: '192.168.1.42' })).ok, false);
+
+    // Avec AIM_ADMIN_TOKEN : lecture publique OK, admin refusé sans jeton
+    const env = { AIM_ADMIN_TOKEN: 'secret-token-123' };
+    const resPub = makeMockRes();
+    await handleAppConfigRoute(
+      makeMockReq({ method: 'GET', url: '/api/config/public' }),
+      resPub,
+      new URL('http://127.0.0.1:4100/api/config/public'),
+      { configStore: store, sendJson, readJsonBody, env },
+    );
+    assert.equal(resPub.statusCode, 200);
+
+    const resUnauth = makeMockRes();
+    await handleAppConfigRoute(
+      makeMockReq({ method: 'GET', url: '/api/config' }),
+      resUnauth,
+      new URL('http://127.0.0.1:4100/api/config'),
+      { configStore: store, sendJson, readJsonBody, env },
+    );
+    assert.equal(resUnauth.statusCode, 401);
+
+    // Avec jeton valide (X-Admin-Token) : PUT autorisé
+    const resPut = makeMockRes();
+    await handleAppConfigRoute(
+      makeMockReq({
+        method: 'PUT',
+        url: '/api/config',
+        headers: { 'x-admin-token': 'secret-token-123' },
+        body: { values: { 'content.idleHeadline': 'En ligne' } },
+      }),
+      resPut,
+      new URL('http://127.0.0.1:4100/api/config'),
+      { configStore: store, sendJson, readJsonBody, env },
+    );
+    assert.equal(resPut.statusCode, 200);
+    assert.equal(store.get('content.idleHeadline'), 'En ligne');
+
+    // validateRequestSecurity vérifie aussi PUT
+    const secErr = validateRequestSecurity(
+      { method: 'PUT', headers: { host: '127.0.0.1:4100', origin: 'https://evil.example', 'content-type': 'application/json' } },
+      4100,
+    );
+    assert.equal(secErr?.status, 403);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

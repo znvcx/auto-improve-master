@@ -2046,6 +2046,9 @@ function connectEvents() {
     renderSteps();
     renderLog();
     renderTokenUsage();
+    if (data.appConfig) {
+      window.dispatchEvent(new CustomEvent('aim:config', { detail: data.appConfig }));
+    }
   });
 
   es.addEventListener('queue', (e) => {
@@ -2081,6 +2084,15 @@ function connectEvents() {
     const data = JSON.parse(e.data);
     pilotState = { ...pilotState, mode: data.mode, offer: data.offer };
     renderPilot();
+  });
+
+  es.addEventListener('config_updated', (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      if (data.values) {
+        window.dispatchEvent(new CustomEvent('aim:config', { detail: data.values }));
+      }
+    } catch { /* ignore */ }
   });
 
   es.addEventListener('token_usage', (e) => {

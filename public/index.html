@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Auto-Improve Master (AIM)</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/config-panel.css">
   <script src="/theme-init.js"></script>
 </head>
 <body>
@@ -26,11 +27,13 @@
     <div class="top-actions">
       <span id="sse-status" class="conn" hidden>Reconnexion au serveur…</span>
       <a href="/about.html" class="btn btn-quiet">À propos</a>
+      <a id="app-docs-link" href="#" class="btn btn-quiet" target="_blank" rel="noopener noreferrer" hidden>Documentation</a>
       <button id="btn-history" type="button" class="btn btn-quiet">Historique</button>
       <button id="btn-refresh" type="button" class="btn btn-quiet" title="Relire Git, GitHub et les quotas">Actualiser</button>
       <button id="btn-tool-update" type="button" class="btn btn-quiet" title="Vérifier les mises à jour de Auto-Improve Master sur GitHub">Mises à jour</button>
       <button id="btn-theme" type="button" class="btn btn-quiet">Thème</button>
       <button id="btn-wrapup" type="button" class="btn btn-primary" title="Mettre à jour, commiter, pousser et déployer tous les projets, dans le bon ordre">Fin de journée</button>
+      <button id="btn-config" type="button" class="btn btn-quiet" title="Panneau de configuration temps réel de l’application">Paramètres</button>
       <button id="btn-setup" type="button" class="btn btn-quiet btn-setup">Configuration</button>
       <span class="top-sep" aria-hidden="true"></span>
       <button id="btn-restart-server" type="button" class="btn btn-quiet" title="Redémarrer le serveur (comme Auto-Improve Master.bat) et recharger la page">Redémarrer</button>
@@ -38,6 +41,10 @@
       <button id="btn-shutdown-pc" type="button" class="btn btn-quiet btn-danger-quiet" title="Éteindre le PC (avec délai d’annulation)">Éteindre le PC</button>
     </div>
   </header>
+
+  <div id="app-info-banner" class="app-info-banner" role="status" data-level="info" hidden>
+    <span id="app-info-banner-text"></span>
+  </div>
 
   <div id="update-banner" class="update-banner" role="status" hidden>
     <div class="update-banner-main">
@@ -358,6 +365,38 @@
     </div>
   </dialog>
 
+  <dialog id="config-modal" class="modal setup-modal config-modal" aria-labelledby="config-modal-title">
+    <div class="modal-head">
+      <div>
+        <h2 id="config-modal-title">Paramètres de l’application</h2>
+        <p class="muted">Pilotage en temps réel sans recompilation ni redémarrage</p>
+      </div>
+      <div class="cfg-head-actions">
+        <button id="cfg-btn-export" type="button" class="btn btn-sm" title="Exporter la configuration complète en JSON (secrets masqués)">Exporter JSON</button>
+        <button id="cfg-btn-import" type="button" class="btn btn-sm" title="Importer et valider une configuration JSON">Importer JSON</button>
+        <input id="cfg-import-file" type="file" accept="application/json,.json" hidden>
+        <button id="cfg-btn-reset-all" type="button" class="btn btn-sm btn-danger-quiet" title="Restaurer tous les paramètres à leurs valeurs par défaut">Tout réinitialiser</button>
+        <button type="button" class="btn btn-sm" data-close>Fermer</button>
+      </div>
+    </div>
+    <div class="cfg-toolbar">
+      <input id="cfg-search" class="cfg-search" type="search" placeholder="Rechercher un paramètre, une description ou une clé…" aria-label="Rechercher un paramètre">
+      <span id="cfg-status-pill" class="cfg-status-pill" role="status">À jour</span>
+      <button id="cfg-btn-preview" type="button" class="btn btn-sm" aria-pressed="false" title="Tester visuellement vos modifications avant enregistrement">Prévisualiser</button>
+    </div>
+    <div class="cfg-layout">
+      <nav id="cfg-nav" class="cfg-nav" aria-label="Domaines de configuration"></nav>
+      <div id="cfg-body" class="cfg-body" tabindex="-1"></div>
+    </div>
+    <div class="cfg-footer">
+      <span id="cfg-feedback" class="cfg-feedback" role="status" aria-live="polite"></span>
+      <div class="cfg-footer-group">
+        <button id="cfg-btn-discard" type="button" class="btn btn-sm" disabled>Annuler</button>
+        <button id="cfg-btn-save" type="button" class="btn btn-sm btn-primary" disabled>Enregistrer</button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog id="wrapup-modal" class="modal setup-modal wrapup-modal" aria-labelledby="wrapup-title">
     <div class="modal-head">
       <div>
@@ -377,6 +416,7 @@
   <script src="/features.js"></script>
   <script src="/mindmap.js"></script>
   <script src="/setup.js"></script>
+  <script src="/config-panel.js"></script>
   <script src="/wrapup.js"></script>
 </body>
 </html>
