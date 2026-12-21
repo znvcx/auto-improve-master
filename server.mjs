@@ -15,7 +15,7 @@ import { mergePr, runPrAudit } from './lib/github.mjs';
 import { runPrFix } from './lib/pr-fix.mjs';
 import { getRun, listRuns, recoverRuns, saveRun } from './lib/history.mjs';
 import { securityHeaders, validateRequestSecurity } from './lib/http-security.mjs';
-import { ideaTitle, validateIdeaText } from './lib/idea.mjs';
+import { ideaTitle, parseIssueNumberFromUrl, sanitizeIssueLabel, validateIdeaText } from './lib/idea.mjs';
 import { allowSleep, keepAwake } from './lib/keep-awake.mjs';
 import { buildMap } from './lib/mindmap.mjs';
 import { handleNativeLaunch } from './lib/native-launch.mjs';
@@ -1188,6 +1188,129 @@ async function handleRequest(req, res) {
     );
     if (created.status !== 0) return sendJson(res, 500, { error: (created.stderr || 'gh issue create en échec').trim() });
     return sendJson(res, 200, { ok: true, url: created.stdout.trim() });
+  }
+
+  // Action groupée : crée une issue GitHub identique dans chaque projet sélectionné
+  // et, si demandé, met immédiatement ces issues en file d'exécution isolée.
+  if (req.method === 'POST' && url.pathname === '/api/batch-issue') {
+    if (!appConfig.get('features.allowBatchIssue')) {
+      return sendJson(res, 403, { error: 'Les demandes multi-projets sont désactivées dans les paramètres.' });
+    }
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const rawIds = Array.isArray(body.projectIds) ? body.projectIds : [];
+    const uniqueIds = [...new Set(rawIds.map((id) => String(id ?? '').trim()).filter(Boolean))];
+    if (uniqueIds.length === 0) {
+      return sendJson(res, 400, { error: 'Sélectionne au moins un projet.' });
+    }
+    const maxProjects = Number(appConfig.get('behavior.batchIssueMaxProjects')) || 10;
+    if (uniqueIds.length > maxProjects) {
+      return sendJson(res, 400, { error: `Tu peux sélectionner au maximum ${maxProjects} projet(s) par lot.` });
+    }
+    if (!validateIdeaText(body.text)) {
+      return sendJson(res, 400, { error: 'Décris la correction en 1 à 4 000 caractères, sans caractère nul.' });
+    }
+    const runNow = Boolean(body.runNow);
+    if (runNow && (state.running || state.starting || state.maintenance)) {
+      return sendJson(res, 409, { error: 'Une opération est déjà en cours. Décoche « Lancer immédiatement » pour créer les issues seulement.' });
+    }
+    if (runNow && state.shutdownPending) {
+      return sendJson(res, 409, { error: 'Une extinction du PC est programmée. Annule-la d’abord.' });
+    }
+
+    const projects = getProjects();
+    const targets = uniqueIds.map((id) => projects.find((p) => p.id === id)).filter(Boolean);
+    if (targets.length === 0) {
+      return sendJson(res, 404, { error: 'Aucun projet sélectionné n’a été trouvé.' });
+    }
+
+    const rawTitle = typeof body.title === 'string' ? body.title.replace(/[\0\r\n\u0085\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+    const title = rawTitle || await ideaTitle({ project: targets[0], text: body.text, provider: body.provider, model: body.model });
+    const label = sanitizeIssueLabel(appConfig.get('behavior.batchIssueLabel'));
+    const batchId = randomUUID().slice(0, 8);
+    const issueBody = `${body.text.trim()}\n\n---\n_Lot Auto-Improve Master : \`${batchId}\`_`;
+
+    const results = [];
+    const okIds = [];
+    const perProject = {};
+
+    for (const project of targets) {
+      await runAsync('gh', ['label', 'create', label, '--color', 'EDEDED', '--force'], project.path);
+      const created = await runAsync(
+        'gh',
+        ['issue', 'create', `--title=${title}`, `--body=${issueBody}`, `--label=${label}`],
+        project.path,
+      );
+      if (created.status !== 0) {
+        results.push({
+          projectId: project.id,
+          projectName: project.name,
+          ok: false,
+          error: (created.stderr || created.stdout || 'gh issue create en échec').trim(),
+        });
+        continue;
+      }
+      const issueUrl = created.stdout.trim();
+      const issueNumber = parseIssueNumberFromUrl(issueUrl);
+      results.push({
+        projectId: project.id,
+        projectName: project.name,
+        ok: true,
+        url: issueUrl,
+        issueNumber,
+      });
+      if (issueNumber) {
+        okIds.push(project.id);
+        perProject[project.id] = { specificIssue: issueNumber };
+      }
+    }
+
+    const createdCount = results.filter((r) => r.ok).length;
+    let started = false;
+    let queuedCount = 0;
+    let queueError = '';
+
+    if (runNow && okIds.length > 0) {
+      if (state.running || state.starting || state.maintenance || state.shutdownPending) {
+        queueError = 'Une autre opération a démarré pendant la création des issues. Lance-les depuis le tableau de bord.';
+      } else {
+        state.starting = true;
+        try {
+          const queue = buildQueue({
+            projects: okIds,
+            perProject,
+            provider: body.provider,
+            model: body.model,
+            review: body.review,
+            reviewProvider: body.reviewProvider,
+            engines: body.engines,
+            dryRun: body.dryRun,
+          }, projects);
+          if (queue.length > 0) {
+            if (pilotOffer) setOffer(null);
+            startQueue(queue);
+            started = true;
+            queuedCount = queue.length;
+          }
+        } finally {
+          state.starting = false;
+        }
+      }
+    }
+
+    return sendJson(res, createdCount > 0 ? 200 : 502, {
+      ok: createdCount > 0,
+      batchId,
+      title,
+      label,
+      results,
+      createdCount,
+      started,
+      queuedCount,
+      error: createdCount === 0
+        ? 'Impossible de créer les issues GitHub sur les projets sélectionnés.'
+        : queueError,
+    });
   }
 
   // Interrupteur « Empêcher la veille » : bloque la mise en veille tant que l'outil tourne, même au repos.

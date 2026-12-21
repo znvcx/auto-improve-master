@@ -883,11 +883,19 @@ function renderProjects() {
 
 const commitAllBtn = $('btn-commit-all');
 const pushAllBtn = $('btn-push-all');
+const batchIssueBtn = $('btn-batch-issue');
 const deploySelectedBtn = $('btn-deploy-selected');
 
 /** Projets sur leur branche de travail, concernés par un commit ou un push groupé. */
 function bulkTargets(kind) {
   return projectsData.filter((p) => p.exists && p.branch === p.workBranch && (kind === 'commit' ? p.dirty : p.ahead > 0));
+}
+
+/** Projets actuellement cochés dans la liste. */
+function selectedProjects() {
+  return projectOrder
+    .map((id) => projectsData.find((p) => p.id === id))
+    .filter((p) => p && !excluded.has(p.id) && p.exists);
 }
 
 /** Projets sélectionnés prêts à être déployés les uns après les autres. */
@@ -911,6 +919,17 @@ function updateBulkGit() {
   pushAllBtn.disabled = isRunning || u === 0;
   commitAllBtn.textContent = c ? `Tout commiter (${c})` : 'Tout commiter';
   pushAllBtn.textContent = u ? `Tout pousser (${u})` : 'Tout pousser';
+  if (batchIssueBtn) {
+    const allowed = window.__allowBatchIssue !== false;
+    batchIssueBtn.hidden = !allowed;
+    const sel = selectedProjects();
+    const label = window.__batchIssueButtonLabel || 'Appliquer à la sélection';
+    batchIssueBtn.disabled = !allowed || sel.length === 0;
+    batchIssueBtn.textContent = sel.length ? `${label} (${sel.length})` : label;
+    batchIssueBtn.title = sel.length
+      ? `Créer une même issue GitHub sur : ${sel.map((p) => p.name).join(', ')}`
+      : 'Coche un ou plusieurs projets pour leur appliquer une même correction via une issue GitHub.';
+  }
   if (deploySelectedBtn) {
     const allowed = window.__allowBatchDeploy !== false;
     deploySelectedBtn.hidden = !allowed;
@@ -981,6 +1000,12 @@ async function deploySelectedProjects(btn) {
       showError(res.data.error || 'Échec du lancement du déploiement groupé.');
       if (res.status === 409) await refreshStatus();
     }
+  });
+}
+
+if (batchIssueBtn) {
+  batchIssueBtn.addEventListener('click', () => {
+    if (typeof openBatchIssueModal === 'function') openBatchIssueModal();
   });
 }
 

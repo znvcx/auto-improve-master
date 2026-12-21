@@ -103,6 +103,7 @@
       <div id="bulk-git" class="bulk-git" role="group" aria-label="Actions groupées sur les projets">
         <button id="btn-commit-all" type="button" class="btn btn-sm" disabled>Tout commiter</button>
         <button id="btn-push-all" type="button" class="btn btn-sm" disabled>Tout pousser</button>
+        <button id="btn-batch-issue" type="button" class="btn btn-sm" disabled>Appliquer à la sélection</button>
         <button id="btn-deploy-selected" type="button" class="btn btn-sm btn-primary" disabled>Déployer la sélection</button>
       </div>
 
@@ -321,6 +322,31 @@
       <textarea id="idea-text" rows="5" maxlength="4000" required></textarea>
       <p id="idea-feedback" class="flag-bad" role="alert"></p>
       <button id="idea-submit" type="submit" class="btn btn-primary">Créer l’issue GitHub</button>
+    </form>
+  </dialog>
+
+  <dialog id="batch-issue-modal" class="modal" aria-labelledby="batch-issue-modal-title">
+    <div class="modal-head">
+      <div>
+        <h2 id="batch-issue-modal-title">Correction multi-projets</h2>
+        <p id="batch-issue-modal-subtitle" class="muted"></p>
+      </div>
+      <button type="button" class="btn btn-sm" data-close>Fermer</button>
+    </div>
+    <form id="batch-issue-form" class="modal-body">
+      <label for="batch-issue-title">Titre de l’issue <span class="muted">(facultatif)</span></label>
+      <input id="batch-issue-title" type="text" maxlength="200" placeholder="Déduit automatiquement si laissé vide">
+      <label for="batch-issue-text">Instruction à appliquer</label>
+      <textarea id="batch-issue-text" rows="5" maxlength="4000" required placeholder="Décris la correction ou la tâche à appliquer à chaque projet sélectionné…"></textarea>
+      <label class="batch-issue-check" for="batch-issue-run">
+        <input id="batch-issue-run" type="checkbox" checked>
+        <span>Lancer la correction immédiatement après création des issues</span>
+      </label>
+      <p id="batch-issue-feedback" class="flag-bad" role="alert"></p>
+      <ul id="batch-issue-results" class="batch-issue-results" hidden></ul>
+      <div class="batch-issue-actions">
+        <button id="batch-issue-submit" type="submit" class="btn btn-primary">Créer les issues GitHub</button>
+      </div>
     </form>
   </dialog>
 

@@ -155,6 +155,19 @@
     if (typeof values['features.allowBatchDeploy'] === 'boolean') {
       window.__allowBatchDeploy = values['features.allowBatchDeploy'];
     }
+    if (typeof values['content.batchIssueButtonLabel'] === 'string' && values['content.batchIssueButtonLabel'].trim()) {
+      window.__batchIssueButtonLabel = values['content.batchIssueButtonLabel'].trim();
+    }
+    if (typeof values['features.allowBatchIssue'] === 'boolean') {
+      window.__allowBatchIssue = values['features.allowBatchIssue'];
+    }
+    if (typeof values['features.batchIssueRunByDefault'] === 'boolean') {
+      window.__batchIssueRunByDefault = values['features.batchIssueRunByDefault'];
+    }
+    if (Number.isFinite(Number(values['behavior.batchIssueMaxProjects']))) {
+      window.__batchIssueMaxProjects = Number(values['behavior.batchIssueMaxProjects']);
+    }
+    if (typeof window.updateBulkGit === 'function') window.updateBulkGit();
     if (typeof values['content.deployGithubHelp'] === 'string') {
       window.__deployGithubHelp = values['content.deployGithubHelp'];
       const help = document.querySelector('[data-deploy-github-help]');

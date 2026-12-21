@@ -94,6 +94,16 @@ test('app-config : validation, persistance, rechargement à chaud et historique/
     assert.equal(store.getPublic()['features.stopBatchDeployOnFailure'], undefined);
     assert.equal(store.get('content.deploySelectedLabel'), 'Déployer la sélection');
     assert.equal(store.getPublic()['content.deploySelectedLabel'], 'Déployer la sélection');
+    assert.equal(store.get('features.allowBatchIssue'), true);
+    assert.equal(store.getPublic()['features.allowBatchIssue'], true);
+    assert.equal(store.get('features.batchIssueRunByDefault'), true);
+    assert.equal(store.getPublic()['features.batchIssueRunByDefault'], true);
+    assert.equal(store.get('content.batchIssueButtonLabel'), 'Appliquer à la sélection');
+    assert.equal(store.getPublic()['content.batchIssueButtonLabel'], 'Appliquer à la sélection');
+    assert.equal(store.get('behavior.batchIssueLabel'), 'source:auto-improve');
+    assert.equal(store.getPublic()['behavior.batchIssueLabel'], undefined);
+    assert.equal(store.get('behavior.batchIssueMaxProjects'), 10);
+    assert.equal(store.getPublic()['behavior.batchIssueMaxProjects'], 10);
     const unsubscribe = store.onChange(() => { notified += 1; });
 
     // Validation stricte

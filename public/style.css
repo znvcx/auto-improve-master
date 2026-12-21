@@ -793,7 +793,15 @@ a.btn-primary { color: var(--accent-ink); }
 .engine-advice[hidden] { display: none; }
 .tried { display: block; overflow: hidden; text-overflow: ellipsis; }
 #review-provider { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: .1rem .4rem; }
-#idea-form textarea { font: inherit; color: inherit; background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; padding: .5rem .75rem; resize: vertical; }
+#idea-form textarea,
+#batch-issue-form textarea { font: inherit; color: inherit; background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; padding: .5rem .75rem; resize: vertical; }
+#batch-issue-form input[type="text"] { font: inherit; color: inherit; background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; padding: .45rem .7rem; }
+.batch-issue-check { display: flex; align-items: center; gap: .5rem; cursor: pointer; }
+.batch-issue-actions { display: flex; justify-content: flex-end; gap: .5rem; }
+.batch-issue-results { list-style: none; margin: 0; padding: .55rem .75rem; background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; gap: .3rem; font-size: .92rem; }
+.batch-issue-results[hidden] { display: none; }
+.batch-issue-results .batch-ok { color: var(--ok); }
+.batch-issue-results .batch-bad { color: var(--bad); }
 .patch-diff { height: auto; max-height: 320px; flex: none; white-space: pre; }
 
 /* ---------- Carte d'un projet ---------- */

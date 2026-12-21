@@ -7,6 +7,15 @@ const ideaForm = $('idea-form');
 const ideaText = $('idea-text');
 const ideaSubmit = $('idea-submit');
 const ideaClose = ideaModal.querySelector('[data-close]');
+const batchIssueModal = $('batch-issue-modal');
+const batchIssueForm = $('batch-issue-form');
+const batchIssueTitle = $('batch-issue-title');
+const batchIssueText = $('batch-issue-text');
+const batchIssueRun = $('batch-issue-run');
+const batchIssueSubmit = $('batch-issue-submit');
+const batchIssueFeedback = $('batch-issue-feedback');
+const batchIssueResults = $('batch-issue-results');
+const batchIssueClose = batchIssueModal ? batchIssueModal.querySelector('[data-close]') : null;
 const patchModal = $('patch-modal');
 const patchBody = $('patch-modal-body');
 let pilotState = { mode: 'off', offer: null, hint: null };
@@ -133,6 +142,115 @@ ideaForm.addEventListener('submit', async (e) => {
   ideaModal.close();
   await refreshStatus();
 });
+
+/* ---------- Correction multi-projets (issues GitHub) ---------- */
+
+function safeHttpUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''));
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function updateBatchSubmitLabel() {
+  if (!batchIssueSubmit || !batchIssueRun) return;
+  batchIssueSubmit.textContent = batchIssueRun.checked
+    ? 'Créer les issues et lancer'
+    : 'Créer les issues GitHub';
+}
+
+function openBatchIssueModal() {
+  if (!batchIssueModal) return;
+  const targets = typeof selectedProjects === 'function' ? selectedProjects() : [];
+  if (!targets.length) return;
+  const maxProjects = Number(window.__batchIssueMaxProjects) || 10;
+  batchIssueFeedback.textContent = targets.length > maxProjects
+    ? `Tu as coché ${targets.length} projets (maximum : ${maxProjects} par lot).`
+    : '';
+  batchIssueResults.hidden = true;
+  batchIssueResults.innerHTML = '';
+  batchIssueRun.checked = window.__batchIssueRunByDefault !== false;
+  batchIssueRun.disabled = isRunning;
+  if (isRunning) batchIssueRun.checked = false;
+  updateBatchSubmitLabel();
+  $('batch-issue-modal-subtitle').textContent = `${targets.length} projet(s) : ${targets.map((p) => p.name).join(', ')}`;
+  batchIssueModal.showModal();
+  batchIssueText.focus();
+}
+
+if (batchIssueModal && batchIssueForm) {
+  batchIssueRun.addEventListener('change', updateBatchSubmitLabel);
+  batchIssueModal.addEventListener('cancel', (e) => { if (batchIssueSubmit.disabled) e.preventDefault(); });
+  batchIssueForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (batchIssueSubmit.disabled) return;
+    const targets = typeof selectedProjects === 'function' ? selectedProjects() : [];
+    if (!targets.length) {
+      batchIssueFeedback.textContent = 'Sélectionne au moins un projet.';
+      return;
+    }
+    batchIssueFeedback.textContent = '';
+    batchIssueResults.hidden = true;
+    batchIssueResults.innerHTML = '';
+    batchIssueClose.disabled = true;
+    batchIssueTitle.readOnly = true;
+    batchIssueText.readOnly = true;
+    batchIssueRun.disabled = true;
+
+    let res;
+    try {
+      res = await withButtonLoading(batchIssueSubmit, 'Création…', () => postJson('/api/batch-issue', {
+        ...engineChoice(),
+        projectIds: targets.map((p) => p.id),
+        title: batchIssueTitle.value,
+        text: batchIssueText.value,
+        runNow: batchIssueRun.checked && !isRunning,
+        dryRun: dryRunInput.checked,
+      }));
+    } finally {
+      batchIssueClose.disabled = false;
+      batchIssueTitle.readOnly = false;
+      batchIssueText.readOnly = false;
+      batchIssueRun.disabled = isRunning;
+      updateBatchSubmitLabel();
+    }
+
+    const items = Array.isArray(res.data?.results) ? res.data.results : [];
+    const hasFailure = items.some((r) => !r.ok);
+    if (items.length > 0) {
+      batchIssueResults.innerHTML = items.map((r) => {
+        if (r.ok) {
+          const href = safeHttpUrl(r.url);
+          const ref = r.issueNumber ? `#${r.issueNumber}` : 'issue créée';
+          const link = href
+            ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(ref)}</a>`
+            : esc(ref);
+          return `<li class="batch-ok"><strong>${esc(r.projectName)}</strong> : ${link}</li>`;
+        }
+        return `<li class="batch-bad"><strong>${esc(r.projectName)}</strong> : ${esc(r.error || 'échec')}</li>`;
+      }).join('');
+      batchIssueResults.hidden = false;
+    }
+
+    if (!res.ok) {
+      batchIssueFeedback.textContent = res.data?.error || 'Impossible de créer les issues.';
+      return;
+    }
+
+    if (res.data?.error) {
+      batchIssueFeedback.textContent = res.data.error;
+    }
+
+    await refreshStatus();
+    if (!hasFailure && !res.data?.error) {
+      batchIssueForm.reset();
+      batchIssueResults.hidden = true;
+      batchIssueModal.close();
+    }
+  });
+}
 
 /* ---------- Correctifs refusés ---------- */
 
