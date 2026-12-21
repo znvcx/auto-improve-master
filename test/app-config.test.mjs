@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import {
+  CONFIG_SCHEMA,
   createAppConfigStore,
   DEFAULT_CONFIG,
   SECRET_MASK,
@@ -338,6 +339,125 @@ test('app-config : paramètres du bouton Déployer en prod validés et exposés 
 
     const tooLong = store.update({ 'content.deployButtonLabel': 'x'.repeat(45) });
     assert.equal(tooLong.ok, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CONFIG_SCHEMA : tout champ secret est non public et jamais exposé en clair', () => {
+  const dir = makeTmpDir();
+  try {
+    const store = createAppConfigStore({
+      configFile: path.join(dir, 'app-config.json'),
+      historyFile: path.join(dir, 'app-config-history.json'),
+    });
+
+    const secretSpecs = CONFIG_SCHEMA.filter((spec) => spec.secret === true);
+    assert.ok(secretSpecs.length > 0, 'CONFIG_SCHEMA doit déclarer au moins un champ secret');
+
+    const patch = {};
+    const values = [];
+    for (const spec of secretSpecs) {
+      assert.equal(spec.public, false, `Le champ secret « ${spec.key} » doit avoir public: false`);
+      const fake = `secret-invariants-${spec.key.replace(/[^a-z0-9]/gi, '-')}-987654`;
+      patch[spec.key] = fake;
+      values.push(fake);
+    }
+
+    const updated = store.update(patch, { actor: 'test-invariants' });
+    assert.equal(updated.ok, true);
+
+    const surfaces = [
+      JSON.stringify(store.getPublic()),
+      JSON.stringify(store.getAdminPayload()),
+      JSON.stringify(store.exportJson()),
+      JSON.stringify(updated.diff),
+    ];
+    for (const value of values) {
+      for (const surface of surfaces) {
+        assert.ok(!surface.includes(value), 'Aucun secret ne doit apparaître en clair dans les sorties');
+      }
+    }
+    const pub = store.getPublic();
+    for (const spec of secretSpecs) {
+      assert.equal(spec.key in pub, false, `Le champ secret « ${spec.key} » ne doit pas être dans getPublic()`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('app-config-routes : export, reset, restore et import', async () => {
+  const dir = makeTmpDir();
+  try {
+    const store = createAppConfigStore({
+      configFile: path.join(dir, 'app-config.json'),
+      historyFile: path.join(dir, 'app-config-history.json'),
+    });
+    const sendJson = (res, status, payload) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(payload));
+    };
+    const readJsonBody = async (req) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      return JSON.parse(raw || '{}');
+    };
+    const env = {};
+    const call = async (method, urlPath, body = null) => {
+      const res = makeMockRes();
+      await handleAppConfigRoute(
+        makeMockReq({ method, url: urlPath, body }),
+        res,
+        new URL(`http://127.0.0.1:4100${urlPath}`),
+        { configStore: store, sendJson, readJsonBody, env },
+      );
+      return { status: res.statusCode, headers: res.headers, body: res.body ? JSON.parse(res.body) : null };
+    };
+
+    const secret = 'route-secret-token-4321';
+    const put = await call('PUT', '/api/config', {
+      values: {
+        'content.appTitle': 'AIM Custom',
+        'integrations.apiWebhookSecret': secret,
+      },
+    });
+    assert.equal(put.status, 200);
+    const revId = store.getAdminPayload().history[0].id;
+
+    const exp = await call('GET', '/api/config/export');
+    assert.equal(exp.status, 200);
+    assert.equal(exp.headers['Content-Disposition'], 'attachment; filename="aim-config.json"');
+    assert.equal(exp.body.values['content.appTitle'], 'AIM Custom');
+    assert.equal(exp.body.values['integrations.apiWebhookSecret'], SECRET_MASK);
+    assert.ok(!JSON.stringify(exp.body).includes(secret));
+
+    const reset = await call('POST', '/api/config/reset', { section: 'content' });
+    assert.equal(reset.status, 200);
+    assert.equal(store.get('content.appTitle'), DEFAULT_CONFIG['content.appTitle']);
+
+    const restoreMissing = await call('POST', '/api/config/restore', { revisionId: 'inexistante' });
+    assert.equal(restoreMissing.status, 404);
+
+    const restore = await call('POST', '/api/config/restore', { revisionId: revId });
+    assert.equal(restore.status, 200);
+    assert.equal(store.get('content.appTitle'), 'AIM Custom');
+
+    const dryImport = await call('POST', '/api/config/import', {
+      dryRun: true,
+      config: { ...exp.body, values: { ...exp.body.values, 'content.appTitle': 'AIM Importé' } },
+    });
+    assert.equal(dryImport.status, 200);
+    assert.equal(dryImport.body.dryRun, true);
+    assert.equal(store.get('content.appTitle'), 'AIM Custom');
+
+    const realImport = await call('POST', '/api/config/import', {
+      dryRun: false,
+      config: { ...exp.body, values: { ...exp.body.values, 'content.appTitle': 'AIM Importé' } },
+    });
+    assert.equal(realImport.status, 200);
+    assert.equal(store.get('content.appTitle'), 'AIM Importé');
+    assert.equal(store.get('integrations.apiWebhookSecret'), secret);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -1063,6 +1063,102 @@ test('deployYnh relit et revalide manifest.toml juste avant écriture', async ()
     fs.writeFileSync = origWrite;
     childProcess.execFile = origExecFile;
     childProcess.spawn = origSpawn;
+    globalThis.fetch = origFetch;
+    syncBuiltinESMExports();
+    fs.rmSync(gitDir, { recursive: true, force: true });
+  }
+});
+
+test('deployYnh confirme la version via yunohost app info si current_revision est vide', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const origExists = fs.existsSync;
+  const origRead = fs.readFileSync;
+  const origWrite = fs.writeFileSync;
+  const origExecFile = childProcess.execFile;
+  const origSpawn = childProcess.spawn;
+  const origFetch = globalThis.fetch;
+  const gitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-paquet-info-'));
+  const appSha = 'a'.repeat(40);
+  const releaseSha = 'b'.repeat(40);
+  const packageSha = 'd'.repeat(40);
+  let remote = appSha;
+  let currentRevision = '';
+  let infoVersion = '1.0.1~ynh1';
+  const logs = [];
+
+  let manifest = 'version = "1.0.0~ynh1"\n[resources.sources.main]\nurl = "old"\nsha256 = "old"\n';
+  fs.existsSync = (file) => !String(file).endsWith('package-lock.json') && !String(file).endsWith('changelog.mjs');
+  fs.readFileSync = (file, ...args) => {
+    if (String(file).endsWith('manifest.toml')) return manifest;
+    if (String(file).endsWith('package.json')) return '{"version":"1.0.0"}';
+    return origRead(file, ...args);
+  };
+  fs.writeFileSync = (file, content, ...args) => {
+    if (String(file).endsWith('manifest.toml')) manifest = content;
+    else if (!String(file).endsWith('package.json')) origWrite(file, content, ...args);
+  };
+  childProcess.execFile = (cmd, args, { cwd }, cb) => {
+    const ref = args.at(-1);
+    if (args.includes('--abbrev-ref')) cb(null, 'main\n');
+    else if (args.includes('--git-common-dir')) cb(null, gitDir);
+    else if (args[0] === 'remote') cb(null, cwd === 'app' ? 'https://github.com/org/app' : 'https://github.com/org/app_ynh');
+    else if (args[0] === 'ls-remote' && args.includes('--exit-code')) cb(null, `${remote}\t${ref}\n`);
+    else if (args.includes('-q') || args.includes('--error-unmatch')) cb({ code: 1 });
+    else if (args[0] === 'rev-parse') cb(null, cwd === 'ynh' ? packageSha : remote);
+    else if (cmd === 'ssh' && args.at(-1).includes('current_revision')) cb(null, currentRevision);
+    else if (cmd === 'ssh' && args.at(-1).includes('app info')) cb(null, JSON.stringify({ id: 'app', version: infoVersion }));
+    else cb(null, '');
+  };
+  childProcess.spawn = (cmd, args, { cwd }) => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      stdin: new PassThrough(),
+    });
+    queueMicrotask(() => {
+      if (cmd === 'git' && args[0] === 'push' && cwd === 'app') remote = releaseSha;
+      child.emit('close', 0);
+    });
+    return child;
+  };
+  globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer });
+  syncBuiltinESMExports();
+
+  try {
+    const project = {
+      id: 'app', name: 'App', path: 'app', ynhPath: 'ynh',
+      githubRepo: 'org/app', deployType: 'yunohost', ynhSshHost: 'deploy@example.test',
+    };
+    const ctx = { appendLog: (_id, msg) => logs.push(msg), setActiveChild() {} };
+
+    // 1. current_revision vide + version différente -> échec non confirmé avec diagnostic
+    infoVersion = '1.0.0~ynh1';
+    const mismatch = await deployYnh(project, '1.0.1', 'step-1', ctx);
+    assert.equal(mismatch.outcome, 'échec');
+    assert.match(mismatch.detail, /Impossible de confirmer/);
+    assert.match(logs.join(''), /1\.0\.0~ynh1/);
+
+    // 2. Retry avec current_revision vide + version concordante -> confirmé
+    infoVersion = '1.0.1~ynh1';
+    const confirmed = await deployYnh(project, null, 'step-1', ctx);
+    assert.equal(confirmed.outcome, 'déployé');
+    const st = await deploymentStatus(project);
+    assert.equal(st.lastDeploy.sha, releaseSha);
+    assert.equal(st.lastDeploy.source, 'yunohost-ssh-version');
+
+    // 3. current_revision non vide et différente du packageSha -> échec sans repli sur app info
+    remote = 'e'.repeat(40);
+    currentRevision = 'f'.repeat(40);
+    const badRev = await deployYnh(project, '1.0.2', 'step-1', ctx);
+    assert.equal(badRev.outcome, 'échec');
+    assert.match(badRev.detail, /Impossible de confirmer/);
+  } finally {
+    fs.existsSync = origExists;
+    fs.readFileSync = origRead;
+    fs.writeFileSync = origWrite;
+    childProcess.execFile = origExecFile;
+    childProcess.spawn = origSpawn;
     syncBuiltinESMExports();
     globalThis.fetch = origFetch;
     fs.rmSync(gitDir, { recursive: true, force: true });

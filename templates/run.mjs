@@ -1351,7 +1351,7 @@ async function main() {
       } else {
         const bad = files.filter((f) => PROTECTED.some((re) => re.test(f)));
         git('add', '-A');
-        const stat = git('diff', '--cached', '--numstat').trim().split('\n').filter(Boolean);
+        const stat = git('diff', '--cached', '--numstat', '--', '.', ':(exclude).auto-improve').trim().split('\n').filter(Boolean);
         const lines = stat.reduce((n, l) => {
           const [a, d] = l.split('\t');
           return n + (Number(a) || 0) + (Number(d) || 0);
@@ -1413,6 +1413,9 @@ ${failOutput}`);
             const message = `${subject}\n\n${body ? `${body}\n\n` : ''}${task.issue ? `Fixes #${task.issue}\n\n` : ''}Sous-agent automatique : ${task.id}\n\nCo-Authored-By: ${coAuthor}`;
             CHANGELOG?.update((releases) => CHANGELOG.addEntry(releases, note || 'Petites améliorations en coulisses.'));
             git('add', '-A');
+            if (git('diff', '--cached', '--name-only', '--', '.auto-improve').trim()) {
+              git('reset', '-q', '--', '.auto-improve');
+            }
             git('commit', '-m', message);
             outcome = 'commit';
             detail = `${git('rev-parse', '--short', 'HEAD').trim()} ${subject} (${lines} lignes, ${files.length} fichier(s))`;

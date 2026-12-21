@@ -5,14 +5,14 @@
     "title": "Validation des entrées, chemins et sous-processus",
     "scope": "fix",
     "sensitive": true,
-    "focus": "Relis server.mjs, lib/http-security.mjs, lib/exec.mjs, lib/git.mjs, lib/github.mjs, lib/deploy.mjs, lib/history.mjs, lib/projects.mjs, lib/subagents.mjs, lib/updater.mjs, lib/wrapup.mjs, lib/server-control.mjs, lib/setup-routes.mjs, lib/setup.mjs, lib/pilot.mjs, lib/until.mjs et lib/onboard.mjs : vérifie la validation des paramètres (/api/run, /api/deploy, /api/commit, /api/runs/:id, /api/projects/*, /api/subagents/*, /api/setup/*, /api/wrapup/*), la protection contre la traversée de chemin et l'absence d'injection lors des appels git/gh/ssh."
+    "focus": "Relis server.mjs, lib/http-security.mjs, lib/exec.mjs, lib/git.mjs, lib/github.mjs, lib/deploy.mjs, lib/history.mjs, lib/projects.mjs, lib/subagents.mjs, lib/updater.mjs, lib/wrapup.mjs, lib/server-control.mjs, lib/setup-routes.mjs, lib/setup.mjs, lib/pilot.mjs, lib/until.mjs, lib/onboard.mjs, lib/app-config.mjs et lib/app-config-routes.mjs : vérifie la validation des paramètres (/api/run, /api/deploy, /api/commit, /api/runs/:id, /api/projects/*, /api/subagents/*, /api/setup/*, /api/wrapup/*, /api/config/*), la protection contre la traversée de chemin et l'absence d'injection lors des appels git/gh/ssh."
   },
   {
     "id": "secu-xss-ui",
     "area": "sécurité",
     "title": "Échappement HTML et XSS dans l'interface",
     "scope": "fix",
-    "focus": "Relis public/*.js (notamment public/app.js, public/setup.js, public/wrapup.js, public/mindmap.js, public/features.js, public/recommend.js, public/model-info.js) et public/index.html : vérifie que toutes les données dynamiques (noms de projets, titres/corps d'issues/PR, messages de commit, journaux, erreurs, usages, sous-agents) sont échappées avec esc() avant injection dans innerHTML."
+    "focus": "Relis public/*.js (notamment public/app.js, public/config-panel.js, public/setup.js, public/wrapup.js, public/mindmap.js, public/features.js, public/recommend.js, public/model-info.js) et public/index.html : vérifie que toutes les données dynamiques (noms de projets, titres/corps d'issues/PR, messages de commit, journaux, erreurs, usages, sous-agents, paramètres de configuration) sont échappées avec esc() avant injection dans innerHTML."
   },
   {
     "id": "bugs-queue-sse",
@@ -47,14 +47,14 @@
     "area": "tests",
     "title": "Tests manquants (node:test)",
     "scope": "fix",
-    "focus": "Lis test/unit.test.mjs pour suivre le style existant, puis ajoute des tests node:test pour des fonctions non ou peu couvertes dans lib/ (projects.mjs, git.mjs, github.mjs, deploy.mjs, shutdown.mjs, token-usage.mjs, subagents.mjs, updater.mjs, wrapup.mjs, setup-routes.mjs, pilot.mjs, until.mjs, mindmap.mjs, codex.mjs avec codexRequest, getCodexUsage et le repli de getCodexModels, keep-awake.mjs) et pour scripts/doctor.mjs (bilan et code de sortie). Ajoute uniquement des tests, sauf bug avéré."
+    "focus": "Lis test/unit.test.mjs pour suivre le style existant, puis ajoute des tests node:test pour des fonctions non ou peu couvertes dans lib/ (projects.mjs, git.mjs, github.mjs, deploy.mjs, shutdown.mjs, token-usage.mjs, subagents.mjs, updater.mjs, wrapup.mjs, setup-routes.mjs, pilot.mjs, until.mjs, mindmap.mjs, app-config.mjs, app-config-routes.mjs, codex.mjs avec codexRequest, getCodexUsage et le repli de getCodexModels, keep-awake.mjs) et pour scripts/doctor.mjs (bilan et code de sortie). Ajoute uniquement des tests, sauf bug avéré."
   },
   {
     "id": "ux-interface",
     "area": "interface",
     "title": "UX, accessibilité et états de chargement",
     "scope": "fix",
-    "focus": "Relis public/index.html, public/app.js, public/setup.js, public/wrapup.js, public/mindmap.js, public/features.js et public/style.css : repère les boutons sans état désactivé/retour visuel pendant les appels API, les modales sans fermeture Échap ou aria-label, les libellés peu clairs ou les problèmes de mise en page. Corrige un ensemble ciblé de défauts avérés."
+    "focus": "Relis public/index.html, public/app.js, public/config-panel.js, public/config-panel.css, public/setup.js, public/wrapup.js, public/mindmap.js, public/features.js et public/style.css : repère les boutons sans état désactivé/retour visuel pendant les appels API, les modales sans fermeture Échap ou aria-label, les libellés peu clairs ou les problèmes de mise en page. Corrige un ensemble ciblé de défauts avérés."
   },
   {
     "id": "docs",
@@ -62,6 +62,13 @@
     "title": "Documentation à jour",
     "scope": "fix",
     "focus": "Compare README.md et les commentaires importants au code réel : commandes d'installation, variables d'environnement, scripts, routes API et comportements décrits. Corrige ce qui est faux ou obsolète."
+  },
+  {
+    "id": "config-dynamique",
+    "area": "qualité",
+    "title": "Conformité au panneau de configuration dynamique",
+    "scope": "fix",
+    "focus": "Audit de conformité à AGENTS.md : relis lib/app-config.mjs, lib/app-config-routes.mjs, public/config-panel.js, server.mjs et les évolutions récentes. Repère les réglages raisonnablement paramétrables codés en dur (hors valeurs de repli et paramètres de démarrage), vérifie la lecture dynamique via appConfig.get() / applyPublicConfig() et vérifie que chaque champ secret de CONFIG_SCHEMA déclare à la fois secret: true et public: false."
   },
   {
     "id": "meta-auto-improve",
