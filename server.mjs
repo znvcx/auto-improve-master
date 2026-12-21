@@ -23,7 +23,7 @@ import { deletePatch, readPatch } from './lib/patches.mjs';
 import {
   expiringQuotas, loadPilot, nextExpiring, PILOT_MODES, PROVIDER_LABELS, quotaView, savePilot, stoppedByQuota, suggestSwitch,
 } from './lib/pilot.mjs';
-import { getProjectStatus, loadProjects, removeRunLock } from './lib/projects.mjs';
+import { getProjectStatus, invalidateProjectStatusCache, loadProjects, removeRunLock } from './lib/projects.mjs';
 import { buildQueue, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
 import { createAppConfigStore } from './lib/app-config.mjs';
 import { handleAppConfigRoute } from './lib/app-config-routes.mjs';
@@ -72,6 +72,7 @@ const pilotIntervalMs = () => Number(appConfig.get('performance.pilotIntervalSec
 const saveIntervalMs = () => Number(appConfig.get('performance.saveIntervalSec') || 15) * 1000;
 const maxMemLogChars = () => Number(appConfig.get('performance.maxMemLogChars') || 500_000);
 const sseHeartbeatMs = () => Number(appConfig.get('performance.sseHeartbeatSec') || 25) * 1000;
+const statusCacheMs = () => Math.max(0, Number(appConfig.get('performance.statusCacheSec') ?? 30)) * 1000;
 const PORT = Number(process.env.PORT || 4100);
 const ALLOWED_HOSTS = (process.env.ALLOWED_HOSTS || '')
   .split(',')
@@ -547,8 +548,16 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
         }
       };
 
+      const getCfg = typeof appConfig !== 'undefined' ? (k) => appConfig.get(k) : () => undefined;
       const code = await spawnStreaming('node', step.args, step.projectPath, {
-        env: { AIM_BRANCH: workBranch(project) },
+        env: {
+          AIM_BRANCH: workBranch(project),
+          AIM_KEEP_WORKTREE_ON_RETRY: getCfg('behavior.keepWorktreeOnRetry') === false ? '0' : '1',
+          AIM_MAX_RETRIES: String(getCfg('behavior.maxRetryAttempts') ?? 2),
+          AIM_MAX_CHANGED_LINES: String(getCfg('behavior.maxChangedLines') ?? 1200),
+          AIM_MAX_FILES: String(getCfg('behavior.maxChangedFiles') ?? 40),
+          AIM_STRICT_REVIEW: getCfg('behavior.strictReview') ? '1' : '0',
+        },
         onData: handleChunk,
         onChild: onStepChild,
       });
@@ -578,6 +587,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
 
     // Conserver l’URL même si le runner se termine avant la réponse de gh.
     await issueLookup;
+    if (typeof invalidateProjectStatusCache === 'function') invalidateProjectStatusCache(project.path);
     const idx = state.queue.indexOf(step);
     if (run) run.afterStep(step, await allUsages(true), state.logsByStep[step.id] || '');
     else await pilotRedo(step, idx).catch((err) => console.error('Pilote :', err));
@@ -959,8 +969,27 @@ async function handleRequest(req, res) {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/status') {
+    const fast = url.searchParams.get('fast') === '1';
+    const force = url.searchParams.get('force') === '1';
+    const projectId = url.searchParams.get('projectId');
+    const cacheTtlMs = statusCacheMs();
     const projectsList = getProjects();
-    const projects = await Promise.all(projectsList.map((project) => getProjectStatus(project, deployConfig)));
+    if (projectId) {
+      const target = projectsList.find((p) => p.id === projectId);
+      if (!target) return sendJson(res, 404, { error: 'Projet introuvable.' });
+      const project = await getProjectStatus(target, deployConfig, { fast, force, cacheTtlMs });
+      return sendJson(res, 200, {
+        running: state.running,
+        shutdownOnFinish: state.shutdownOnFinish,
+        shutdownPending: state.shutdownPending,
+        shutdownNotice: state.shutdownNotice,
+        keepAwake: pilot.keepAwake,
+        project,
+      });
+    }
+    const projects = await Promise.all(
+      projectsList.map((project) => getProjectStatus(project, deployConfig, { fast, force, cacheTtlMs })),
+    );
     return sendJson(res, 200, {
       running: state.running,
       shutdownOnFinish: state.shutdownOnFinish,
@@ -1160,6 +1189,7 @@ async function handleRequest(req, res) {
     const project = getProjects().find((p) => p.id === body.projectId);
     if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
     const result = await postIssueReply(project.path, body.number, body.text);
+    if (!result.error) invalidateProjectStatusCache(project.path);
     return result.error ? sendJson(res, 400, { error: result.error }) : sendJson(res, 200, { ok: true, url: result.url });
   }
 
@@ -1187,6 +1217,7 @@ async function handleRequest(req, res) {
       project.path,
     );
     if (created.status !== 0) return sendJson(res, 500, { error: (created.stderr || 'gh issue create en échec').trim() });
+    invalidateProjectStatusCache(project.path);
     return sendJson(res, 200, { ok: true, url: created.stdout.trim() });
   }
 
@@ -1252,6 +1283,7 @@ async function handleRequest(req, res) {
       }
       const issueUrl = created.stdout.trim();
       const issueNumber = parseIssueNumberFromUrl(issueUrl);
+      invalidateProjectStatusCache(project.path);
       results.push({
         projectId: project.id,
         projectName: project.name,
@@ -1276,6 +1308,7 @@ async function handleRequest(req, res) {
       } else {
         state.starting = true;
         try {
+          const defaultBypass = Boolean(appConfig.get('features.defaultBypassPipeline') ?? true);
           const queue = buildQueue({
             projects: okIds,
             perProject,
@@ -1283,6 +1316,7 @@ async function handleRequest(req, res) {
             model: body.model,
             review: body.review,
             reviewProvider: body.reviewProvider,
+            bypassPipeline: body.bypassPipeline !== undefined ? Boolean(body.bypassPipeline) : defaultBypass,
             engines: body.engines,
             dryRun: body.dryRun,
           }, projects);
@@ -1444,20 +1478,25 @@ async function handleRequest(req, res) {
     try {
       const body = await readJsonBody(req, res);
       if (!body) return;
+      const defaultBypass = Boolean(appConfig.get('features.defaultBypassPipeline') ?? true);
+      const runParams = {
+        ...body,
+        bypassPipeline: body.bypassPipeline !== undefined ? Boolean(body.bypassPipeline) : defaultBypass,
+      };
       const projects = getProjects();
       // La simulation et les lancements ciblés ne bouclent jamais.
-      const single = body.dryRun || body.fixPr || body.specificIssue || body.specificTask || body.retryPatch;
-      const stop = single ? null : parseUntil(body.until);
+      const single = runParams.dryRun || runParams.fixPr || runParams.specificIssue || runParams.specificTask || runParams.retryPatch;
+      const stop = single ? null : parseUntil(runParams.until);
       if (stop?.error) return sendJson(res, 400, { error: stop.error });
-      const run = stop && new UntilRun(stop.until, body, projects);
-      const queue = run ? run.start() : buildQueue(body, projects);
+      const run = stop && new UntilRun(stop.until, runParams, projects);
+      const queue = run ? run.start() : buildQueue(runParams, projects);
       if (queue.length === 0) return sendJson(res, 400, { error: 'Aucune étape sélectionnée.' });
       const unreadable = run && checkReadable(stop.until, queue, await allUsages(true));
       if (unreadable) return sendJson(res, 400, { error: unreadable });
       // Seul un cycle complet et réel sert de modèle au pilote.
-      if (!body.dryRun && !body.fixPr && !body.specificIssue && !body.specificTask && !body.retryPatch) {
+      if (!runParams.dryRun && !runParams.fixPr && !runParams.specificIssue && !runParams.specificTask && !runParams.retryPatch) {
         // Le pilote rejoue un seul tour : une date de fin passée n'aurait plus de sens.
-        const { until, ...replay } = body;
+        const { until, ...replay } = runParams;
         pilot.lastRun = replay;
         persistPilot();
       }
@@ -1719,6 +1758,7 @@ async function handleRequest(req, res) {
       const project = getProjects().find((p) => p.id === body.projectId);
       if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
       const result = await mergePr(project.path, body.number, body.method || 'merge');
+      if (result.ok) invalidateProjectStatusCache(project.path);
       return sendJson(res, result.ok ? 200 : 400, result);
     } finally {
       state.maintenance = false;

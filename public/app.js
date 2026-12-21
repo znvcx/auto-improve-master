@@ -9,6 +9,7 @@ const formError = $('form-error');
 const catalogInput = $('catalog-iterations');
 const maxIssuesInput = $('max-issues');
 const runIssuesInput = $('run-issues');
+const bypassPipelineInput = $('bypass-pipeline');
 const runPrsInput = $('run-prs');
 const dryRunInput = $('dry-run');
 const shutdownInput = $('shutdown');
@@ -136,6 +137,7 @@ let pool = POOLS.some((p) => p.key === prefs.pool) ? prefs.pool : (prefs.pool ? 
 if (prefs.catalog !== undefined) catalogInput.value = prefs.catalog;
 if (prefs.maxIssues !== undefined) maxIssuesInput.value = prefs.maxIssues;
 if (prefs.runIssues !== undefined) runIssuesInput.checked = prefs.runIssues;
+if (prefs.bypassPipeline !== undefined && bypassPipelineInput) bypassPipelineInput.checked = Boolean(prefs.bypassPipeline);
 if (prefs.runPrs !== undefined) runPrsInput.checked = prefs.runPrs;
 
 reviewInput.checked = Boolean(prefs.review);
@@ -196,6 +198,7 @@ function savePrefs() {
       catalog: catalogInput.value,
       maxIssues: maxIssuesInput.value,
       runIssues: runIssuesInput.checked,
+      bypassPipeline: bypassPipelineInput ? bypassPipelineInput.checked : true,
       runPrs: runPrsInput.checked,
       overrides: perProjectOverrides,
       review: reviewInput.checked,
@@ -420,6 +423,7 @@ function engineChoice() {
     ...(engines && { engines }),
     review: reviewInput.checked,
     reviewProvider: reviewProviderInput.value,
+    bypassPipeline: bypassPipelineInput ? bypassPipelineInput.checked : true,
   };
 }
 
@@ -825,9 +829,11 @@ function renderProject(p, idx) {
     p.hasLock ? '<span class="flag-bad" title="Fichier .auto-improve/run.lock présent">Verrouillé (run.lock)</span>' : '',
     p.ghError ? `<span class="flag-warn" title="${esc(p.ghError)}">GitHub injoignable</span>` : '',
   ].join('');
-  const count = (n, label) => (p.ghError
-    ? `<span class="count unknown"><b>?</b>${label}</span>`
-    : `<span class="count ${n ? 'has' : ''}"><b>${n}</b>${label}</span>`);
+  const count = (n, label) => (p.remotePending
+    ? `<span class="count unknown" title="Lecture de GitHub en arrière-plan…"><b>…</b>${label}</span>`
+    : p.ghError
+      ? `<span class="count unknown"><b>?</b>${label}</span>`
+      : `<span class="count ${n ? 'has' : ''}"><b>${n}</b>${label}</span>`);
   const off = isRunning || !onMain ? 'disabled' : '';
   const actions = [
     p.hasLock ? '<button type="button" class="btn btn-sm btn-danger" data-act="unlock">Déverrouiller</button>' : '',
@@ -1475,22 +1481,40 @@ function getCurrentLogText() {
 }
 
 function extractLogSummary(rawText) {
-  const lines = rawText.split('\n');
-  const title = lines.find((l) => /^=== .+ ===$/.test(l.trim()) && !l.includes('Résultat :'))?.replace(/^===|===$/g, '').trim() || '';
-  const areaLine = lines.find((l) => /^\[[^\]]+\]\s+.+/.test(l.trim()))?.trim() || '';
-  const objective = lines.find((l) => /^Objectif\s*:\s*/.test(l.trim()))?.replace(/^Objectif\s*:\s*/, '').trim() || '';
-  const resIdx = lines.findIndex((l) => /^=== Résultat\s*:/.test(l.trim()));
+  // Seules l'entête (début) et la conclusion (fin) contiennent les repères du résumé : inutile de découper 500 ko.
+  const headLines = rawText.slice(0, 2500).split('\n');
+  const tailLines = rawText.length > 4000 ? rawText.slice(-4000).split('\n') : headLines;
+  const title = headLines.find((l) => /^=== .+ ===$/.test(l.trim()) && !l.includes('Résultat :'))?.replace(/^===|===$/g, '').trim() || '';
+  const areaLine = headLines.find((l) => /^\[[^\]]+\]\s+.+/.test(l.trim()))?.trim() || '';
+  const objective = headLines.find((l) => /^Objectif\s*:\s*/.test(l.trim()))?.replace(/^Objectif\s*:\s*/, '').trim() || '';
+  const resIdx = tailLines.findIndex((l) => /^=== Résultat\s*:/.test(l.trim()));
   let outcome = '';
   let detail = '';
   if (resIdx >= 0) {
-    outcome = lines[resIdx].match(/=== Résultat\s*:\s*([^=]+)===/i)?.[1]?.trim() || '';
-    detail = lines.slice(resIdx + 1).map((l) => l.trim()).find((l) => l && !/^Journal\s*:/.test(l)) || '';
+    outcome = tailLines[resIdx].match(/=== Résultat\s*:\s*([^=]+)===/i)?.[1]?.trim() || '';
+    detail = tailLines.slice(resIdx + 1).map((l) => l.trim()).find((l) => l && !/^Journal\s*:/.test(l)) || '';
   }
-  const errorLine = [...lines].reverse().find((l) => /^(Erreur\s*:|Refusé par|.*en échec\s*:|.*retour arrière\.|⏱ Délai dépassé)/i.test(l.trim()))?.trim() || '';
+  const errorLine = [...tailLines].reverse().find((l) => /^(Erreur\s*:|Refusé par|.*en échec\s*:|.*retour arrière\.|⏱ Délai dépassé)/i.test(l.trim()))?.trim() || '';
   return { title, areaLine, objective, outcome, detail, errorLine };
 }
 
-function formatLogHtml(rawText) {
+function formatSingleLogLine(line) {
+  const safe = esc(line);
+  const t = line.trim();
+  if (line.startsWith('===== ') || /^=== .+ ===$/.test(t)) return `<span class="log-line-head">${safe}</span>`;
+  if (/^(Objectif|Vérification|Contre-expertise par|Nouvelle tentative)\s*:?/i.test(t)) return `<span class="log-line-phase">${safe}</span>`;
+  if (/^\[outil\]/i.test(t)) return `<span class="log-line-tool">${safe}</span>`;
+  if (/^(\[avertissement\]|⏱|Constats non publiés)/i.test(t)) return `<span class="log-line-warn">${safe}</span>`;
+  if (/^(Erreur|Error|FAIL|✖|❌|VERDICT\s*:\s*REJET)/i.test(t) || /en échec\s*:|retour arrière\.$/i.test(t)) return `<span class="log-line-err">${safe}</span>`;
+  if (/^(✔|✅|VERDICT\s*:\s*OK|Issue créée|Commit créé|Release |Bascule automatique|Constats à publier)/i.test(t)) return `<span class="log-line-ok">${safe}</span>`;
+  if (/^\+[^+]/.test(line)) return `<span class="log-line-diff-add">${safe}</span>`;
+  if (/^-[^-]/.test(line)) return `<span class="log-line-diff-del">${safe}</span>`;
+  return safe;
+}
+
+let logPrefixCache = { viewKey: '', prefixRaw: '', prefixHtml: '', prefixLines: 0 };
+
+function formatLogHtml(rawText, viewKey = '') {
   const summary = extractLogSummary(rawText);
   const banners = [];
   if (summary.title || summary.objective) {
@@ -1509,24 +1533,46 @@ function formatLogHtml(rawText) {
     banners.push(`<div class="log-banner log-banner-ok"><strong>${esc(summary.outcome)}</strong>${summary.detail ? ` — ${esc(summary.detail)}` : ''}</div>`);
   }
 
-  const lines = rawText.split('\n');
-  const rendered = lines.length > 4000
-    ? esc(rawText)
-    : lines.map((line) => {
-      const safe = esc(line);
-      const t = line.trim();
-      if (line.startsWith('===== ') || /^=== .+ ===$/.test(t)) return `<span class="log-line-head">${safe}</span>`;
-      if (/^(Objectif|Vérification|Contre-expertise par|Nouvelle tentative)\s*:?/i.test(t)) return `<span class="log-line-phase">${safe}</span>`;
-      if (/^\[outil\]/i.test(t)) return `<span class="log-line-tool">${safe}</span>`;
-      if (/^(\[avertissement\]|⏱|Constats non publiés)/i.test(t)) return `<span class="log-line-warn">${safe}</span>`;
-      if (/^(Erreur|Error|FAIL|✖|❌|VERDICT\s*:\s*REJET)/i.test(t) || /en échec\s*:|retour arrière\.$/i.test(t)) return `<span class="log-line-err">${safe}</span>`;
-      if (/^(✔|✅|VERDICT\s*:\s*OK|Issue créée|Commit créé|Release |Bascule automatique|Constats à publier)/i.test(t)) return `<span class="log-line-ok">${safe}</span>`;
-      if (/^\+[^+]/.test(line)) return `<span class="log-line-diff-add">${safe}</span>`;
-      if (/^-[^-]/.test(line)) return `<span class="log-line-diff-del">${safe}</span>`;
-      return safe;
-    }).join('\n');
+  // Au-delà de ~200 ko, on échappe directement pour garder un affichage fluide.
+  if (rawText.length > 200_000) {
+    return `${banners.join('')}${esc(rawText)}`;
+  }
 
-  return `${banners.join('')}${rendered}`;
+  let startOffset = 0;
+  let baseHtml = '';
+  let baseLines = 0;
+  if (
+    logPrefixCache.viewKey === viewKey
+    && logPrefixCache.prefixRaw.length > 0
+    && rawText.startsWith(logPrefixCache.prefixRaw)
+  ) {
+    startOffset = logPrefixCache.prefixRaw.length;
+    baseHtml = logPrefixCache.prefixHtml;
+    baseLines = logPrefixCache.prefixLines;
+  }
+
+  const tail = rawText.slice(startOffset);
+  const tailParts = tail.split('\n');
+  if (baseLines + tailParts.length > 4000) {
+    return `${banners.join('')}${esc(rawText)}`;
+  }
+
+  // On met en cache toutes les lignes complètes terminées par \n pour ne formater que le delta au prochain chunk SSE.
+  if (tailParts.length > 1) {
+    const completeLines = tailParts.slice(0, -1);
+    const completeHtml = completeLines.map(formatSingleLogLine).join('\n') + '\n';
+    logPrefixCache = {
+      viewKey,
+      prefixRaw: rawText.slice(0, rawText.length - tailParts[tailParts.length - 1].length),
+      prefixHtml: baseHtml + completeHtml,
+      prefixLines: baseLines + completeLines.length,
+    };
+    const lastHtml = formatSingleLogLine(tailParts[tailParts.length - 1]);
+    return `${banners.join('')}${logPrefixCache.prefixHtml}${lastHtml}`;
+  }
+
+  const lastHtml = formatSingleLogLine(tailParts[0] || '');
+  return `${banners.join('')}${baseHtml}${lastHtml}`;
 }
 
 function renderLogStreams() {
@@ -1572,7 +1618,7 @@ function renderLog() {
   }
 
   const text = getCurrentLogText() || 'En attente de sortie…';
-  logOutput.innerHTML = formatLogHtml(text);
+  logOutput.innerHTML = formatLogHtml(text, selectedStepId || '__all__');
   if (autoScroll) logOutput.scrollTop = logOutput.scrollHeight;
 }
 
@@ -1634,6 +1680,14 @@ async function refreshCodexUsage(force = false) {
   renderUsage();
 }
 
+function refreshEngineUsages(engines, force = false) {
+  const active = new Set((engines || []).filter(Boolean));
+  if (active.size === 0) return;
+  if (active.has('claude')) refreshClaudeUsage(force);
+  if (active.has('agy')) refreshAgyUsage(force);
+  if (active.has('codex')) refreshCodexUsage(force);
+}
+
 function fmtTokens(n) {
   const v = Number(n) || 0;
   if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
@@ -1667,21 +1721,36 @@ async function loadModels() {
   renderPicker();
 }
 
-async function refreshStatus() {
+let statusRequestSeq = 0;
+
+async function refreshStatus({ fast = false, force = false, projectId = null } = {}) {
+  const seq = projectId ? 0 : ++statusRequestSeq;
+  const params = new URLSearchParams();
+  if (fast) params.set('fast', '1');
+  if (force) params.set('force', '1');
+  if (projectId) params.set('projectId', projectId);
+  const qs = params.toString();
   try {
-    const res = await fetch('/api/status');
+    const res = await fetch(qs ? `/api/status?${qs}` : '/api/status');
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      showError(data.error || `Erreur serveur (${res.status}) lors du chargement du statut.`);
+      if (!fast) showError(data.error || `Erreur serveur (${res.status}) lors du chargement du statut.`);
       return;
     }
-    projectsData = data.projects || [];
+    if (projectId && data.project) {
+      const idx = projectsData.findIndex((p) => p.id === projectId);
+      if (idx >= 0) projectsData[idx] = data.project;
+      else projectsData.push(data.project);
+    } else {
+      if (seq < statusRequestSeq) return;
+      projectsData = data.projects || [];
+    }
     shutdownInput.checked = Boolean(data.shutdownOnFinish);
     keepAwakeInput.checked = Boolean(data.keepAwake);
     setRunningUi(Boolean(data.running));
     renderProjects();
   } catch {
-    showError('Serveur injoignable lors du chargement du statut.');
+    if (!fast) showError('Serveur injoignable lors du chargement du statut.');
   }
 }
 
@@ -1857,7 +1926,7 @@ btnRestartServer.addEventListener('click', async () => {
 
 btnRefresh.addEventListener('click', () => {
   withButtonLoading(btnRefresh, 'Actualisation…', () => Promise.all([
-    refreshStatus(),
+    refreshStatus({ force: true }),
     refreshClaudeUsage(true),
     refreshAgyUsage(true),
     refreshCodexUsage(true),
@@ -2328,10 +2397,9 @@ function connectEvents() {
     updateBanner();
     renderSteps();
     renderLog();
-    refreshStatus();
-    refreshClaudeUsage(true);
-    refreshAgyUsage(true);
-    refreshCodexUsage(true);
+    if (data.step?.projectId) refreshStatus({ projectId: data.step.projectId });
+    else refreshStatus();
+    if (typeof refreshEngineUsages === 'function') refreshEngineUsages([data.step?.provider, data.step?.review], true);
   });
 
   es.addEventListener('run_end', (e) => {
@@ -2341,9 +2409,8 @@ function connectEvents() {
     btnStop.disabled = false;
     btnKill.disabled = false;
     refreshStatus();
-    refreshClaudeUsage(true);
-    refreshAgyUsage(true);
-    refreshCodexUsage(true);
+    const usedEngines = queue.flatMap((s) => [s.provider, s.review]).filter(Boolean);
+    if (usedEngines.length) refreshEngineUsages(usedEngines, true);
     refreshRecent();
   });
 
@@ -2514,7 +2581,7 @@ if (btnToolUpdate) {
 renderPools();
 renderPicker();
 renderSteps();
-refreshStatus();
+refreshStatus({ fast: true }).then(() => refreshStatus());
 refreshRecent();
 refreshClaudeUsage();
 refreshAgyUsage();

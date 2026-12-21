@@ -148,6 +148,7 @@
 
         <div class="dock-options">
           <label class="switch"><input id="run-issues" type="checkbox" checked><span>Corriger les issues</span></label>
+          <label class="switch" title="Activé par défaut : corrige les issues directement en une passe rapide (~2 min). Décoche uniquement pour lancer le pipeline complet (cadrage + enquête + plan) sur un problème lourd et conséquent."><input id="bypass-pipeline" type="checkbox" checked><span id="bypass-pipeline-label">Mode direct (sans pipeline)</span></label>
           <label class="switch"><input id="run-prs" type="checkbox" checked><span>Analyser les PR</span></label>
           <label class="switch" title="Prévisualise sans modifier le code"><input id="dry-run" type="checkbox"><span>Simulation</span></label>
           <label class="switch" title="Un autre moteur relit le diff avant le commit (consomme des tokens en plus)"><input id="review" type="checkbox"><span>Contre-expertise</span></label>

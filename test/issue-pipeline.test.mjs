@@ -91,7 +91,7 @@ cp.spawn = (cmd, args, opts) => cmd === 'claude' ? spawn(process.execPath, ['-e'
 require('node:module').syncBuiltinESMExports();`);
 
   const issue = (extra = {}) => ({ number: 7, title: 'Texte faux', body: 'Le texte affiché est faux.', labels: [], comments: [], ...extra });
-  const run = (scenario, issues, extraArgs = []) => spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', '--issues', ...extraArgs], {
+  const run = (scenario, issues, extraArgs = ['--pipeline']) => spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', '--issues', ...extraArgs], {
     cwd: dir,
     encoding: 'utf8',
     timeout: 30_000,
@@ -169,10 +169,10 @@ test('pipeline : « interaction: none » ne pose jamais de question hors risque 
   const s = setup(t);
   const cfgFile = path.join(s.dir, 'scripts', 'auto-improve', 'config.json');
   const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
-  fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, issuePipeline: { interaction: 'none' } }));
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, issuePipeline: { enabled: true, interaction: 'none' } }));
   s.git('add', '-A');
   s.git('commit', '-m', 'config');
-  const res = s.run('wait', [s.issue()]);
+  const res = s.run('wait', [s.issue()], []);
   assert.match(res.stdout, /Résultat : commit/, res.stdout + res.stderr);
   assert.ok(!s.comments().some((c) => c.includes('Question pour toi')));
 });
@@ -198,13 +198,29 @@ test('pipeline : une issue trop vaste est découpée en sous-issues', (t) => {
   assert.ok(s.ghCalls().some((c) => c.args.includes('ai:split')));
 });
 
-test('pipeline : --no-pipeline corrige directement, sans commentaire', (t) => {
+test('pipeline : mode direct activé par défaut (sans flag) et forcé par --no-pipeline même si config active', (t) => {
+  // 1) Par défaut (aucun flag), run.mjs --issues corrige directement sans cadrage ni enquête, en transmettant les commentaires humains.
   const s = setup(t);
-  const res = s.run('fix', [s.issue()], ['--no-pipeline']);
+  const resDefault = s.run('fix', [s.issue({ comments: [{ author: { login: 'alice' }, body: 'Précision utile en commentaire.' }] })], []);
+  assert.equal(resDefault.status, 0, resDefault.stdout + resDefault.stderr);
+  assert.match(resDefault.stdout, /Résultat : commit/);
+  assert.deepEqual(s.comments(), []);
+  const directPrompt = fs.readFileSync(path.join(s.dir, '.auto-improve', 'fix-prompt.txt'), 'utf8');
+  assert.ok(!directPrompt.includes('DOSSIER D\'ANALYSE'));
+  assert.match(directPrompt, /Précision utile en commentaire\./);
+
+  // 2) Même si issuePipeline: true dans config.json, --no-pipeline force la correction directe.
+  const s2 = setup(t);
+  const cfgFile = path.join(s2.dir, 'scripts', 'auto-improve', 'config.json');
+  const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, issuePipeline: true }));
+  s2.git('add', '-A');
+  s2.git('commit', '-m', 'active pipeline');
+  const res = s2.run('fix', [s2.issue()], ['--no-pipeline']);
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.match(res.stdout, /Résultat : commit/);
-  assert.deepEqual(s.comments(), []);
-  assert.ok(!fs.readFileSync(path.join(s.dir, '.auto-improve', 'fix-prompt.txt'), 'utf8').includes('DOSSIER D\'ANALYSE'));
+  assert.deepEqual(s2.comments(), []);
+  assert.ok(!fs.readFileSync(path.join(s2.dir, '.auto-improve', 'fix-prompt.txt'), 'utf8').includes('DOSSIER D\'ANALYSE'));
 });
 
 test('pipeline : la contre-expertise reçoit le contexte de l\'issue, du dossier et du refus précédent', (t) => {
@@ -265,7 +281,7 @@ cp.spawn = (cmd, args, opts) => {
 };
 require('node:module').syncBuiltinESMExports();`);
 
-  const res = spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', '--issues', '--provider', 'agy', '--review', 'codex'], {
+  const res = spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', '--issues', '--pipeline', '--provider', 'agy', '--review', 'codex'], {
     cwd: s.dir,
     encoding: 'utf8',
     timeout: 30_000,

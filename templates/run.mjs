@@ -7,9 +7,10 @@
 //   node scripts/auto-improve/run.mjs --task <id> exécute un sous-agent précis
 //   node scripts/auto-improve/run.mjs --dry       affiche le sous-agent prévu sans rien lancer
 //   node scripts/auto-improve/run.mjs --reset     repart du premier sous-agent
-//   node scripts/auto-improve/run.mjs --issues    corrige la plus ancienne issue auto-improve ouverte (commit local avec Fixes #N)
+//   node scripts/auto-improve/run.mjs --issues    corrige la plus ancienne issue auto-improve ouverte (en direct par défaut, commit local avec Fixes #N)
 //   node scripts/auto-improve/run.mjs --issue <n> corrige l'issue n, même si elle a déjà été tentée
-//   … --no-pipeline                                  corrige l'issue directement, sans cadrage ni plan (voir issuePipeline dans config.json)
+//   … --pipeline                                     active le pipeline complet (cadrage + enquête + plan) pour une issue lourde
+//   … --no-pipeline                                  force la correction directe sans cadrage ni plan (comportement par défaut)
 //   node scripts/auto-improve/run.mjs --import-constats  publie constats.md en issues GitHub
 //   node scripts/auto-improve/run.mjs --retry <id> retente un correctif refusé (.auto-improve/patches)
 //   … --review <moteur> [--review-model <m>]       contre-expertise du diff avant le commit
@@ -56,13 +57,23 @@ const CLAUDE_TIMEOUT_MS = 45 * 60 * 1000;
 // Délai d'une vérification (lint ou commande) : config.json › checkTimeoutMs, ou « timeoutMs » sur la vérification.
 const CHECK_TIMEOUT_MS = CONFIG.checkTimeoutMs ?? 10 * 60 * 1000;
 const CHECK_MAX_OUTPUT = 64 * 1024 * 1024;
-const MAX_CHANGED_LINES = CONFIG.maxChangedLines ?? 400;
-const MAX_FILES = CONFIG.maxFiles ?? 25;
+const MAX_CHANGED_LINES = CONFIG.maxChangedLines ?? (process.env.AIM_MAX_CHANGED_LINES !== undefined ? Number(process.env.AIM_MAX_CHANGED_LINES) : 1200);
+const MAX_FILES = CONFIG.maxFiles ?? (process.env.AIM_MAX_FILES !== undefined ? Number(process.env.AIM_MAX_FILES) : 40);
+const KEEP_WORKTREE_ON_RETRY = process.env.AIM_KEEP_WORKTREE_ON_RETRY !== undefined
+  ? process.env.AIM_KEEP_WORKTREE_ON_RETRY !== '0'
+  : CONFIG.keepWorktreeOnRetry !== false;
+const MAX_RETRIES = process.env.AIM_MAX_RETRIES !== undefined && Number.isFinite(Number(process.env.AIM_MAX_RETRIES))
+  ? Math.max(0, Math.min(4, Math.round(Number(process.env.AIM_MAX_RETRIES))))
+  : (CONFIG.maxRetries ?? 1);
+const STRICT_REVIEW = process.env.AIM_STRICT_REVIEW === '1' || CONFIG.strictReview === true;
 const BRANCH = process.env.AIM_BRANCH || CONFIG.branch || 'main';
 
 // Commandes shell que Claude peut lancer en plus des commandes du projet (config.json › allowedBash).
-// En mode « -p » une commande hors liste est refusée sans pouvoir demander : mieux vaut lister ce qui sert à lire.
-const DEFAULT_BASH = ['git diff:*', 'git status:*', 'git log:*', 'git show:*', 'git ls-files:*', 'git grep:*', 'rg:*', 'wc:*', 'node --check:*'];
+// En mode « -p » une commande hors liste est refusée sans pouvoir demander : mieux vaut lister ce qui sert à lire et tester un fichier ciblé.
+const DEFAULT_BASH = [
+  'git diff:*', 'git status:*', 'git log:*', 'git show:*', 'git ls-files:*', 'git grep:*',
+  'rg:*', 'wc:*', 'node --check:*', 'node --test:*', 'npm test:*', 'npx vitest:*',
+];
 const SHELL_ALLOWED = [...new Set([...DEFAULT_BASH, ...(CONFIG.allowedBash ?? [])])];
 // Le relecteur Claude ne peut que lire : fichiers, recherche et historique git.
 const REVIEW_TOOLS = ['Read', 'Grep', 'Glob', 'Bash(git diff:*)', 'Bash(git show:*)', 'Bash(git status:*)', 'Bash(git log:*)', 'Bash(git ls-files:*)'];
@@ -194,6 +205,16 @@ function buildPrompt(task, known = []) {
 - Liste les fichiers suivis (git ls-files) et les commits récents (git log -n 20 --stat) pour repérer les nouveaux modules, routes, scripts ou dossiers.
 - Vérifie chaque tâche de scripts/auto-improve/tasks.json et les champs checks/projectRule/contextFile de scripts/auto-improve/config.json : tout angle mort structurel (fichier non mentionné, test absent, règle obsolète) doit faire l'objet d'un constat précis.`
     : '';
+  const sizeRule = task.issue
+    ? 'Garde des changements ciblés et proportionnés à l’issue.'
+    : (MAX_CHANGED_LINES > 0 && MAX_FILES > 0
+      ? `Au plus ${MAX_CHANGED_LINES} lignes modifiées et ${MAX_FILES} fichiers.`
+      : (MAX_CHANGED_LINES > 0
+        ? `Au plus ${MAX_CHANGED_LINES} lignes modifiées.`
+        : (MAX_FILES > 0 ? `Au plus ${MAX_FILES} fichiers modifiés.` : 'Garde des changements ciblés et limités à l’essentiel.')));
+  const speedHint = task.issue
+    ? 'Va droit au but : localise rapidement les fichiers concernés par recherche ciblée (Grep/Glob/rg) sans lire tout le dépôt, applique la correction la plus directe et lance d’abord le seul test ciblé avant la vérification finale.'
+    : 'Cherche sérieusement sur cet axe par recherche ciblée : un résultat « rien à faire » n\'est valable qu\'après une vraie vérification. Évite de relire tout le dépôt ou ce que tu as déjà lu.';
   return `Tu améliores de façon ciblée le projet ${CONFIG.name} (${CONFIG.stack}). Lis ${CONFIG.contextFile} en premier : il décrit l'architecture, les commandes et les règles de travail.
 
 Sous-agent du jour : [${task.area}] ${task.title}
@@ -203,7 +224,7 @@ L'axe indique où chercher, pas une obligation de trouver quelque chose. ${scope
 
 Règles :
 1. Chaque constat doit être vérifié dans le code (fichier:ligne). N'invente rien, ne devine pas : si tu n'es pas sûr, ne modifie pas.
-2. ${task.issue ? 'Garde des changements ciblés et proportionnés à l’issue.' : `Au plus ${MAX_CHANGED_LINES} lignes modifiées et ${MAX_FILES} fichiers.`} Pas de refactoring large, pas de reformatage, pas de changement de style.
+2. ${sizeRule} Pas de refactoring large, pas de reformatage, pas de changement de style.
 3. Ne modifie jamais : ${CONFIG.protectedText}, ni scripts/auto-improve/ (script, catalogue et réglages de l'outil). Le dossier .auto-improve/ est réservé : tu n'y écris que le résumé (règle 9)${task.issue ? '' : ' et les constats (règle 10)'}, aucun autre fichier. Si une correction exige l'un d'eux, ${task.issue ? 'explique-le dans le résumé (règle 9)' : 'consigne-la dans les constats (règle 10)'}.
 4. Ne supprime rien sans avoir vérifié par recherche dans tout le projet (imports dynamiques et lazy compris) que c'est inutilisé.
 5. ${CONFIG.projectRule}
@@ -214,7 +235,7 @@ Règles :
    - première ligne : le message de commit, au format « type(scope): message » (type parmi fix, feat, refactor, perf, test, docs, chore ; moins de 72 caractères). Si tu n'as rien modifié, écris « aucun changement ».
    - ensuite, au plus huit lignes : le problème, la correction, comment le vérifier.${CHANGELOG ? '\n   - dernière ligne : « Changelog : » suivi d\'une phrase non technique, assez vague, disant ce qui s\'améliore pour la personne qui utilise l\'application (au tutoiement, sans nom de fichier ni détail de faille). Ne modifie pas toi-même public/changelog.json.' : ''}
 ${rule10}${knownRule}${task.sensitive ? `\n11. Zone SENSIBLE (sécurité, paiement ou chiffrement) : ne modifie que ce que tu peux prouver faux ou dangereux, par le plus petit changement possible. Au moindre doute, ${task.issue ? 'explique' : 'consigne'} au lieu de modifier.` : ''}
-${task.sensitive ? '12' : '11'}. Cherche sérieusement sur cet axe : un résultat « rien à faire » n'est valable qu'après une vraie recherche. Évite seulement de relire inutilement ce que tu as déjà lu.`;
+${task.sensitive ? '12' : '11'}. ${speedHint}`;
 }
 
 function emitUsage(entries) {
@@ -559,6 +580,13 @@ function removePatch(id) {
 
 // Ajoute à la consigne ce qui a fait échouer la tentative précédente (tailles bornées : agy passe tout en argument).
 function retryContext(patch) {
+  if (patch.inPlace) {
+    return `\n\nRÉPARATION RAPIDE SUR PLACE : tes modifications précédentes sont DÉJÀ présentes dans les fichiers du dépôt. Ne recommence PAS tout depuis zéro !
+La tentative précédente a été refusée : ${patch.reason}
+${patch.output ? `Sortie de la vérification ou de la relecture (fin) :\n${patch.output.slice(-3500)}\n` : ''}Corrige uniquement la cause précise de ce refus directement dans les fichiers déjà modifiés, mets à jour ${path.relative(ROOT, SUMMARY_FILE).replaceAll('\\', '/')}, puis termine sans élargir le périmètre.
+Diff actuellement appliqué dans le dépôt (pour repère immédiat) :
+${patch.diff.slice(0, 14000)}`;
+  }
   return `\n\nUne tentative précédente a été refusée : ${patch.reason}
 ${patch.output ? `Sortie de la vérification ou de la relecture (fin) :\n${patch.output.slice(-3000)}\n` : ''}Diff refusé (il n'est PAS appliqué ; reprends ce qui est juste et corrige la cause du refus) :
 ${patch.diff.slice(0, 14000)}`;
@@ -568,24 +596,30 @@ ${patch.diff.slice(0, 14000)}`;
 async function reviewDiff(task, logPath, previous = null) {
   const before = workingDiff();
   const author = { provider: PROVIDER, model: MODEL };
+  const checksDone = CONFIG.checks?.length
+    ? ` Les vérifications automatiques du projet (${CONFIG.checks.map((c) => c.label).join(', ')}) ont DÉJÀ réussi hors bac à sable.`
+    : '';
   // agy sans interface refuse toute commande et s'arrête alors sans réponse : pas de verdict.
   const noShell = REVIEWER === 'agy'
-    ? "\nN'exécute AUCUNE commande (ni git, ni tests, ni shell) : elle serait refusée et ta relecture perdue. Les vérifications du projet ont déjà réussi. Utilise uniquement tes outils de lecture et de recherche. Ne rédige pas de plan et ne demande pas de confirmation."
+    ? `\nN'exécute AUCUNE commande (ni git, ni tests, ni shell) : elle serait refusée et ta relecture perdue.${checksDone} Utilise uniquement tes outils de lecture et de recherche. Ne rédige pas de plan et ne demande pas de confirmation.`
     : '';
   const tools = REVIEWER === 'claude'
-    ? "\nTu peux lire les fichiers, chercher, et consulter git (diff, show, log, status). Aucune autre commande n'est autorisée."
+    ? `\n${checksDone.trim()} Lis uniquement le diff et les fichiers concernés (Read, Grep, Glob, git show/log) sans relancer les tests.`
     : REVIEWER === 'codex'
-      ? "\nTu peux lire les fichiers et lancer des commandes de lecture ou de vérification ponctuelles (rg, git diff, node --check, un script d'essai) : le bac à sable est en lecture seule, rien ne peut être écrit."
+      ? `\n${checksDone.trim()} Ne relance PAS la suite de tests et n'écris pas de scripts de simulation (node -e, python) : ton bac à sable en lecture seule interdit les écritures temporaires (EPERM) et produirait de faux échecs. Contente-toi de lire le diff et les fichiers concernés (rg, Get-Content, git show).`
       : '';
   const details = clip(task.focus, 3500);
   const retryNote = previous?.reason
-    ? `\nCeci est une NOUVELLE TENTATIVE après un refus précédent : ${previous.reason}${previous.output ? `\nMotif du refus précédent :\n${clip(previous.output, 1200)}` : ''}\nVérifie d'abord si le problème signalé est corrigé. N'ajoute pas de nouvelles exigences mineures ou hors périmètre si ce problème est résolu.`
+    ? `\nCeci est une NOUVELLE TENTATIVE après un refus précédent : ${previous.reason}${previous.output ? `\nMotif du refus précédent :\n${clip(previous.output, 1200)}` : ''}\nVérifie d'abord si le problème signalé est corrigé. S'il est résolu et qu'aucun bug grave ou faille de sécurité n'a été introduit, réponds « VERDICT: OK » sans ajouter de nouvelles exigences.`
     : '';
+  const policy = STRICT_REVIEW
+    ? "Refuse seulement pour un problème réel et vérifié introduit par le diff : bug, régression, faille de sécurité, perte de données, ou changement contraire à l'objectif. Ne refuse pas pour du style, des espaces, un cas préexistant hors périmètre (sauf si l'objectif demande de le corriger), ni une hypothèse purement théorique sans impact concret."
+    : "Sois pragmatique et rapide : n'émets « VERDICT: REJET » QUE pour un bug avéré, une régression certaine, une faille de sécurité concrète ou une perte de données introduits par ce diff. N'émets JAMAIS de rejet pour : couverture de tests jugée partielle, cas supplémentaires dans d'autres modules, style, nommage, micro-optimisation, cas préexistant hors des lignes modifiées, ou erreur liée au bac à sable en lecture seule.";
   const prompt = `Tu relis un changement proposé par un autre modèle sur ${CONFIG.name}, avant son commit. Ne modifie aucun fichier.${noShell}${tools}
 Objectif annoncé : ${task.title}${details ? `\nContexte et consignes de la tâche :\n${details}` : ''}${retryNote}
-Refuse seulement pour un problème réel et vérifié introduit par le diff : bug, régression, faille de sécurité, perte de données, ou changement contraire à l'objectif. Ne refuse pas pour du style, des espaces, un cas préexistant hors périmètre (sauf si l'objectif demande de le corriger), ni une hypothèse purement théorique sans impact concret.
+${policy}
 Ta RÉPONSE FINALE (ton dernier message) commence par une ligne exactement « VERDICT: OK » ou « VERDICT: REJET », puis au plus cinq lignes d'explication. N'écris aucun autre message de verdict avant elle.
-En cas de rejet, propose une correction concrète du problème vérifié.
+En cas de rejet, propose une correction concrète et minimale du seul problème vérifié.
 
 ${before.slice(0, 20000)}${before.length > 20000 ? '\n[diff tronqué : lis les fichiers concernés pour le reste]' : ''}`;
   PROVIDER = REVIEWER;
@@ -781,6 +815,8 @@ async function pickIssue(number, state) {
   if (!issue) return null;
   const failureCount = failures.get(`issue-${issue.number}`) ?? 0;
   const lastFailure = failureCount ? [...state.history].reverse().find((h) => h.id === `issue-${issue.number}` && h.outcome === 'échec') : null;
+  const labelNames = (issue.labels ?? []).map((l) => l.name).join(' ');
+  const isSensitive = /\b(s[ée]curit[ée]|security|xss|csrf|auth|chiffrement|crypto|secret|paiement|payment|injection)\b/i.test(`${issue.title} ${labelNames}`);
   return {
     failures: failureCount,
     id: `issue-${issue.number}`,
@@ -789,13 +825,14 @@ async function pickIssue(number, state) {
     title: `#${issue.number} ${issue.title}`,
     focus: `Issue GitHub #${issue.number} : corrige le problème qu'elle décrit. Si le problème n'existe pas ou ne peut pas être corrigé sans risque, ne modifie rien et explique-le.${failureCount ? `\n\nATTENTION : ${failureCount} tentative(s) précédente(s) ont échoué${lastFailure?.detail ? ` (dernier motif : ${lastFailure.detail})` : ''}. Ne refais pas la même erreur : avance par étapes, en livrant d'abord la plus petite partie utile, complète et vérifiée par les tests.` : ''}\n\n${issue.body || ''}`,
     scope: 'fix',
-    sensitive: true,
+    sensitive: isSensitive,
     ctx: { body: issue.body || '', comments: issue.comments ?? [] },
   };
 }
 
-// ─── Pipeline d'une issue : cadrage, enquête et plan, puis correction ────────────────────────────
-// Plutôt que de jeter l'issue telle quelle au modèle qui corrige :
+// ─── Pipeline d'une issue : cadrage, enquête et plan, puis correction (optionnel, désactivé par défaut) ───
+// Par défaut, les issues sont corrigées directement en une passe rapide (comme en session interactive).
+// Lorsque l'utilisateur active le pipeline (--pipeline ou issuePipeline: true dans config.json) pour un sujet lourd :
 //   1. un QUESTIONNEUR cherche les bonnes questions à se poser (aucune liste prédéfinie, il ne répond pas) ;
 //   2. un ENQUÊTEUR y répond dans le code, tranche (corriger, déjà corrigé, doublon, ne pas faire, découper) et écrit un plan ;
 //   3. seule une décision importante, impossible à déduire du code, est posée à l'humain : l'issue est alors mise de côté
@@ -803,7 +840,9 @@ async function pickIssue(number, state) {
 //   4. le modèle corrige avec ce dossier en main.
 // Chaque étape publie un commentaire lisible sur l'issue : le raisonnement est visible. Réglages : « issuePipeline » (config.json).
 const PIPELINE_CFG = CONFIG.issuePipeline && typeof CONFIG.issuePipeline === 'object' ? CONFIG.issuePipeline : {};
-const PIPELINE = !flag('no-pipeline') && CONFIG.issuePipeline !== false;
+const CFG_PIPELINE_ENABLED = CONFIG.issuePipeline === true || PIPELINE_CFG.enabled === true;
+const ENV_PIPELINE = process.env.AIM_ISSUE_PIPELINE === '1' ? true : (process.env.AIM_ISSUE_PIPELINE === '0' ? false : undefined);
+const PIPELINE = flag('no-pipeline') ? false : (flag('pipeline') ? true : (ENV_PIPELINE ?? CFG_PIPELINE_ENABLED));
 // « critical » : une question n'est posée que si la réponse change fortement le résultat. « none » : jamais, sauf risque élevé.
 const INTERACTION = PIPELINE_CFG.interaction === 'none' ? 'none' : 'critical';
 // « auto » : le modèle suit la difficulté estimée (sauf si tu as choisi un modèle précis). « suggest » : recommandation seulement.
@@ -1315,17 +1354,22 @@ async function main() {
   let detail = '';
   let interrupted = false;
 
-  const attempt = async (previous, canRetry) => {
+  const createdPatchIds = [];
+
+  const attempt = async (previous, canRetry, isFirstAttempt = false) => {
     fs.rmSync(SUMMARY_FILE, { force: true });
     const prompt = buildPrompt(task, issueMode ? [] : knownFindings()) + (previous ? retryContext(previous) : '');
-    const code = await runClaude(prompt, logPath, { appendLog: !canRetry });
+    const code = await runClaude(prompt, logPath, { appendLog: !isFirstAttempt });
     say('');
-    // Garde le travail refusé, revient en arrière, et renvoie le correctif à l'auteur pour une seconde tentative (une seule).
-    const refuse = (reason, output = '') => {
+    // Garde le travail refusé. Si une nouvelle tentative est permise, conserve les fichiers en place (réparation rapide)
+    // sauf si des fichiers protégés ont été touchés ou si la réparation sur place est désactivée.
+    const refuse = (reason, output = '', { forceRollback = false } = {}) => {
       detail = `${reason} : retour arrière.`;
       const id = savePatch(task, detail, output);
-      rollback(startHead);
-      return canRetry && id ? loadPatch(id) : undefined;
+      if (id) createdPatchIds.push(id);
+      const keepInPlace = Boolean(canRetry && id && !forceRollback && KEEP_WORKTREE_ON_RETRY);
+      if (!keepInPlace) rollback(startHead);
+      return canRetry && id ? { ...loadPatch(id), inPlace: keepInPlace } : undefined;
     };
 
     if (code !== 0) {
@@ -1335,7 +1379,8 @@ async function main() {
         quotaHit = { provider: PROVIDER, message: lastQuota };
       } else {
         detail = `${PROVIDER_NAMES[PROVIDER]} (${MODEL}) s'est terminé avec le code ${code}.`;
-        savePatch(task, detail);
+        const id = savePatch(task, detail);
+        if (id) createdPatchIds.push(id);
       }
       rollback(startHead);
     } else {
@@ -1346,7 +1391,8 @@ async function main() {
       } else if (task.scope === 'report') {
         outcome = 'échec';
         detail = 'Audit : des fichiers ont été modifiés alors que le sous-agent est en lecture seule.';
-        savePatch(task, detail);
+        const id = savePatch(task, detail);
+        if (id) createdPatchIds.push(id);
         rollback(startHead);
       } else {
         const bad = files.filter((f) => PROTECTED.some((re) => re.test(f)));
@@ -1358,10 +1404,20 @@ async function main() {
         }, 0);
         git('reset', '-q');
 
+        const tooManyLines = MAX_CHANGED_LINES > 0 && lines > MAX_CHANGED_LINES;
+        const tooManyFiles = MAX_FILES > 0 && files.length > MAX_FILES;
         if (bad.length) {
-          return refuse(`Fichiers protégés modifiés (${bad.join(', ')})`, `Ces fichiers sont interdits (règle 3) : ${bad.join(', ')}. Refais le travail sans y toucher, ou consigne le problème dans les constats.`);
-        } else if (!issueMode && (lines > MAX_CHANGED_LINES || files.length > MAX_FILES)) {
-          return refuse(`Changement trop gros (${lines} lignes, ${files.length} fichiers)`, `Limites : ${MAX_CHANGED_LINES} lignes et ${MAX_FILES} fichiers. Réduis le changement à l'essentiel.`);
+          return refuse(
+            `Fichiers protégés modifiés (${bad.join(', ')})`,
+            `Ces fichiers sont interdits (règle 3) : ${bad.join(', ')}. Refais le travail sans y toucher, ou consigne le problème dans les constats.`,
+            { forceRollback: true },
+          );
+        } else if (!issueMode && (tooManyLines || tooManyFiles)) {
+          const limitsDesc = [
+            MAX_CHANGED_LINES > 0 ? `${MAX_CHANGED_LINES} lignes` : '',
+            MAX_FILES > 0 ? `${MAX_FILES} fichiers` : '',
+          ].filter(Boolean).join(' et ');
+          return refuse(`Changement trop gros (${lines} lignes, ${files.length} fichiers)`, `Limites : ${limitsDesc}. Réduis le changement à l'essentiel.`);
         } else {
           let failed = null;
           let failOutput = '';
@@ -1385,7 +1441,8 @@ ${failOutput}`);
               // Une vérification bloquée ne dit rien du correctif : on le garde, sans seconde tentative.
               const reason = `${failed} : délai dépassé`;
               detail = `${reason} : retour arrière.`;
-              savePatch(task, detail, failOutput);
+              const id = savePatch(task, detail, failOutput);
+              if (id) createdPatchIds.push(id);
               rollback(startHead);
               return undefined;
             }
@@ -1399,7 +1456,7 @@ ${failOutput}`);
               rollback(startHead);
             } else if (!review.ok) {
               // Seul un vrai rejet est renvoyé à l'auteur ; une relecture sans verdict ne l'est pas.
-              const next = refuse(review.reason, review.output);
+              const next = refuse(review.reason, review.output, { forceRollback: !review.diff });
               if (review.diff) return next;
             } else {
             const lines0 = summary.split('\n');
@@ -1431,20 +1488,29 @@ ${failOutput}`);
   let pipelineMeta = null;
   let stopped = null;
   try {
-    // Issue : cadrage et plan avant la correction (en lecture seule, voir runIssuePipeline).
+    // Issue : mode direct par défaut ; cadrage et plan seulement si le pipeline est activé (--pipeline).
     if (issueMode && PIPELINE) {
       const piped = await runIssuePipeline(task, logPath, { reuse: Boolean(patch), reuseFraming: Boolean(patch || autoPatch) });
       if (piped?.quota) interrupted = true;
       else if (piped?.stop) stopped = piped;
       else if (piped) task.focus = `${task.focus}\n\n${piped.dossier}`;
       pipelineMeta = piped?.meta ?? null;
+    } else if (issueMode) {
+      const { humans } = splitComments(task.ctx?.comments);
+      if (humans.length) {
+        task.focus = `${task.focus}\n\nDiscussion et précisions sur l'issue :\n${discussion(humans)}`;
+      }
     }
     if (!stopped && !quotaHit) {
-      rejected = await attempt(patch ?? autoPatch, true);
-      if (rejected) {
-        say('Nouvelle tentative avec les propositions de la contre-expertise …');
-        await attempt(rejected, false);
+      let currentPatch = patch ?? autoPatch;
+      for (let retryIdx = 0; retryIdx <= MAX_RETRIES; retryIdx++) {
+        const canRetry = retryIdx < MAX_RETRIES;
+        rejected = await attempt(currentPatch, canRetry, retryIdx === 0);
+        if (!rejected || quotaHit || outcome === 'commit') break;
+        say(`Nouvelle tentative${rejected.inPlace ? ' (réparation rapide sur place)' : ''} (${retryIdx + 1}/${MAX_RETRIES}) …`);
+        currentPatch = rejected;
       }
+      if (outcome !== 'commit') rollback(startHead);
     }
   } catch (err) {
     detail = err instanceof Error ? err.message : String(err);
@@ -1493,9 +1559,11 @@ ${failOutput}`);
   }
 
   // En cas d'échec, on n'avance pas next pour ne pas sauter d'axe lors d'un incident passager.
-  if (rejected?.id && outcome === 'commit') removePatch(rejected.id);
-  if (patch && outcome === 'commit') removePatch(patch.id);
-  if (autoPatch && outcome === 'commit') removePatch(autoPatch.id);
+  if (outcome === 'commit') {
+    for (const pid of createdPatchIds) removePatch(pid);
+    if (patch) removePatch(patch.id);
+    if (autoPatch) removePatch(autoPatch.id);
+  }
   // Deux échecs d'affilée : le sous-agent ne passera pas, et le rejouer ne ferait que consommer et recréer des constats.
   const last = state.history.at(-1);
   const stuck = outcome === 'échec' && !interrupted && last?.id === task.id && last.outcome === 'échec' && !last.interrupted;

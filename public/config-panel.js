@@ -149,6 +149,10 @@
         if (!btn.dataset.loading) btn.textContent = deployLabel;
       });
     }
+    if (typeof values['content.bypassPipelineLabel'] === 'string' && values['content.bypassPipelineLabel'].trim()) {
+      const bypassSpan = $('bypass-pipeline-label');
+      if (bypassSpan) bypassSpan.textContent = values['content.bypassPipelineLabel'].trim();
+    }
     if (typeof values['content.deploySelectedLabel'] === 'string' && values['content.deploySelectedLabel'].trim()) {
       window.__deploySelectedLabel = values['content.deploySelectedLabel'].trim();
     }
@@ -208,13 +212,22 @@
     // 7. Valeurs par défaut du formulaire (une seule fois à l'ouverture pour ne pas écraser une saisie en cours)
     if (!cfgState.defaultsAppliedOnce && !isPreview) {
       cfgState.defaultsAppliedOnce = true;
-      const setChecked = (id, v) => { const el = $(id); if (el && typeof v === 'boolean') el.checked = v; };
-      const setNum = (id, v) => { const el = $(id); if (el && Number.isFinite(Number(v))) el.value = String(v); };
-      setChecked('run-issues', values['features.defaultRunIssues']);
-      setChecked('run-prs', values['features.defaultRunPrs']);
-      setChecked('review', values['features.defaultReview']);
-      setNum('catalog-iterations', values['behavior.defaultCatalogIterations']);
-      setNum('max-issues', values['behavior.defaultMaxIssues']);
+      let storedPrefs = {};
+      try { storedPrefs = JSON.parse(localStorage.getItem('aim.prefs')) || {}; } catch { /* ignore */ }
+      const setChecked = (id, prefKey, v) => {
+        const el = $(id);
+        if (el && typeof v === 'boolean' && storedPrefs[prefKey] === undefined) el.checked = v;
+      };
+      const setNum = (id, prefKey, v) => {
+        const el = $(id);
+        if (el && Number.isFinite(Number(v)) && storedPrefs[prefKey] === undefined) el.value = String(v);
+      };
+      setChecked('run-issues', 'runIssues', values['features.defaultRunIssues']);
+      setChecked('run-prs', 'runPrs', values['features.defaultRunPrs']);
+      setChecked('review', 'review', values['features.defaultReview']);
+      setChecked('bypass-pipeline', 'bypassPipeline', values['features.defaultBypassPipeline']);
+      setNum('catalog-iterations', 'catalog', values['behavior.defaultCatalogIterations']);
+      setNum('max-issues', 'maxIssues', values['behavior.defaultMaxIssues']);
     }
   }
 

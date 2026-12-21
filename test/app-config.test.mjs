@@ -472,3 +472,52 @@ test('app-config-routes : export, reset, restore et import', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('app-config : paramètres mode direct, réparation sur place, limites de diff et cache statut', () => {
+  const dir = makeTmpDir();
+  try {
+    const store = createAppConfigStore({
+      configFile: path.join(dir, 'app-config.json'),
+      historyFile: path.join(dir, 'app-config-history.json'),
+    });
+
+    assert.equal(store.get('features.defaultBypassPipeline'), true);
+    assert.equal(store.getPublic()['features.defaultBypassPipeline'], true);
+    assert.equal(store.get('content.bypassPipelineLabel'), 'Mode direct (sans pipeline)');
+    assert.equal(store.getPublic()['content.bypassPipelineLabel'], 'Mode direct (sans pipeline)');
+    assert.equal(store.get('behavior.keepWorktreeOnRetry'), true);
+    assert.equal(store.getPublic()['behavior.keepWorktreeOnRetry'], undefined);
+    assert.equal(store.get('behavior.maxRetryAttempts'), 2);
+    assert.equal(store.get('behavior.maxChangedLines'), 1200);
+    assert.equal(store.get('behavior.maxChangedFiles'), 40);
+    assert.equal(store.get('behavior.strictReview'), false);
+    assert.equal(store.get('performance.statusCacheSec'), 30);
+
+    const bad = store.update({
+      'behavior.maxRetryAttempts': 9,
+      'behavior.maxChangedLines': -10,
+      'performance.statusCacheSec': 999,
+    });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.errors.length, 3);
+
+    const ok = store.update({
+      'features.defaultBypassPipeline': false,
+      'content.bypassPipelineLabel': 'Correction rapide',
+      'behavior.keepWorktreeOnRetry': false,
+      'behavior.maxRetryAttempts': 3,
+      'behavior.maxChangedLines': 0,
+      'behavior.maxChangedFiles': 0,
+      'behavior.strictReview': true,
+      'performance.statusCacheSec': 45,
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(store.get('features.defaultBypassPipeline'), false);
+    assert.equal(store.getPublic()['content.bypassPipelineLabel'], 'Correction rapide');
+    assert.equal(store.get('behavior.maxChangedLines'), 0);
+    assert.equal(store.get('behavior.maxChangedFiles'), 0);
+    assert.equal(store.get('performance.statusCacheSec'), 45);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

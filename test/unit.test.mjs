@@ -1303,6 +1303,11 @@ test('contre-expertise et nouvelle tentative : arguments de la file', () => {
   assert.equal(step.args[step.args.indexOf('--provider') + 1], 'codex');
   const [plain] = buildQueue({ projects: ['solocial'], catalogIterations: 1 }, SAMPLE_PROJECTS);
   assert.ok(!plain.args.includes('--review'), 'désactivée par défaut');
+
+  const [directIssue] = buildQueue({ projects: ['solocial'], specificIssue: 9 }, SAMPLE_PROJECTS);
+  assert.ok(directIssue.args.includes('--no-pipeline'), 'bypass du pipeline activé par défaut');
+  const [pipedIssue] = buildQueue({ projects: ['solocial'], specificIssue: 9, bypassPipeline: false }, SAMPLE_PROJECTS);
+  assert.ok(pipedIssue.args.includes('--pipeline'), 'pipeline complet si bypass désactivé');
 });
 
 test('historique : un cycle coupé est récupéré et marqué interrompu', async () => {
@@ -1386,7 +1391,8 @@ cp.spawn = (cmd, args, opts) => {
     const fs = require('node:fs');
     const prompt = fs.readFileSync(0, 'utf8');
     const nouvelleTentative = prompt.includes('Écrire deuxième version.');
-    if (nouvelleTentative && (!prompt.includes('+première version') || fs.readFileSync('exemple.txt', 'utf8').trimEnd() !== 'base')) process.exit(2);
+    const attenduSurPlace = process.env.AIM_KEEP_WORKTREE_ON_RETRY === '0' ? 'base' : 'première version';
+    if (nouvelleTentative && (!prompt.includes('+première version') || fs.readFileSync('exemple.txt', 'utf8').trimEnd() !== attenduSurPlace)) process.exit(2);
     const texte = nouvelleTentative ? 'deuxième version' : 'première version';
     fs.writeFileSync('exemple.txt', texte + '\n');
     console.log(texte);
@@ -1408,6 +1414,16 @@ require('node:module').syncBuiltinESMExports();`);
   assert.match(fs.readFileSync(path.join(logs, fs.readdirSync(logs)[0]), 'utf8'), /Écrire deuxième version\.[\s\S]*Deuxième rejet\./);
   assert.equal(git('status', '--porcelain'), '');
   assert.equal(git('rev-list', '--count', 'HEAD').trim(), '1');
+  assert.equal(fs.readFileSync(path.join(dir, 'exemple.txt'), 'utf8').trimEnd(), 'base');
+
+  // Avec AIM_KEEP_WORKTREE_ON_RETRY=0, l'arbre est réinitialisé avant la nouvelle tentative.
+  const resReset = spawnSync(
+    process.execPath,
+    ['--require', fake, 'scripts/auto-improve/run.mjs', '--review', 'agy'],
+    { cwd: dir, encoding: 'utf8', timeout: 15_000, env: { ...process.env, AIM_KEEP_WORKTREE_ON_RETRY: '0' } },
+  );
+  assert.equal(resReset.status, 1, resReset.stdout + resReset.stderr);
+  assert.equal(git('status', '--porcelain'), '');
 });
 
 test('déploiement : le numéro de version suit dans package-lock.json et le changelog', async () => {
