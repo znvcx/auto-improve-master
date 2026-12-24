@@ -560,6 +560,9 @@ test('app-config : réglages UX nouveau projet, options avancées et YunoHost', 
     assert.equal(store.get('features.collapseAdvancedOptions'), false);
     assert.equal(store.get('behavior.yunohostRepoSuffix'), 'YNH');
     assert.equal(store.get('behavior.yunohostDefaultSshHost'), 'admin@yunohost.local');
+    assert.equal(store.get('integrations.anthropicModelsUrl'), 'https://api.anthropic.com/v1/models?limit=100');
+    assert.equal(store.get('integrations.modelsCacheTtlMin'), 5);
+    assert.equal(store.getPublic()['integrations.anthropicModelsUrl'], undefined);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

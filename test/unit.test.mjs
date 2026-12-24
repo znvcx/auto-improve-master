@@ -15,7 +15,7 @@ import { getProjectStatus, loadProjects, removeRunLock, taskYield } from '../lib
 import { expiringQuotas, nextExpiring, stoppedByQuota, suggestSwitch } from '../lib/pilot.mjs';
 import { buildQueue, parseStepOutcome, redoStep, switchEngine } from '../lib/queue.mjs';
 import { cancelPcShutdown, schedulePcShutdown } from '../lib/shutdown.mjs';
-import { computeWindowStats, FIVE_HOURS_MS, SEVEN_DAYS_MS } from '../lib/claude-usage.mjs';
+import { computeWindowStats, FIVE_HOURS_MS, getClaudeModels, parseClaudeModelsResponse, SEVEN_DAYS_MS } from '../lib/claude-usage.mjs';
 import { spawnStreaming } from '../lib/exec.mjs';
 import { CLAUDE_MODELS, FALLBACK_AGY_MODELS, parseAgyModelsOutput, parseAgyUsageJson } from '../lib/agy-usage.mjs';
 import {
@@ -1848,6 +1848,54 @@ test('runClaude : journalise une erreur stdin et renvoie 1 si le moteur sort ave
   const res = run('--no-pipeline');
   assert.equal(res.status, 1, res.stdout + res.stderr);
   assert.match(res.stdout, /Erreur d’écriture sur stdin/);
+});
+
+test('parseClaudeModelsResponse et getClaudeModels récupèrent les modèles via API avec cache et repli', async () => {
+  const parsed = parseClaudeModelsResponse({
+    data: [
+      { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' },
+      { id: 'claude-opus-5-6', display_name: 'Claude Opus 5.6' },
+      { id: 'claude-opus-5-6', display_name: 'Doublon ignoré' },
+      { id: '', display_name: 'Sans ID' },
+      { id: 'claude-opus-5-5' },
+    ],
+  });
+  assert.deepEqual(parsed, [
+    { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6' },
+    { id: 'claude-opus-5-6', label: 'Claude Opus 5.6' },
+    { id: 'claude-opus-5-5', label: 'claude-opus-5-5' },
+  ]);
+
+  let calls = 0;
+  const fakeFetch = async (url, opts) => {
+    calls += 1;
+    assert.equal(url, 'https://api.anthropic.com/v1/models?limit=100');
+    assert.equal(opts.headers['x-api-key'], 'sk-test-key');
+    return {
+      ok: true,
+      json: async () => ({
+        data: [
+          { id: 'claude-opus-5-6', display_name: 'Claude Opus 5.6' },
+          { id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5' },
+        ],
+      }),
+    };
+  };
+
+  const first = await getClaudeModels({ force: true, apiKey: 'sk-test-key', fetchImpl: fakeFetch });
+  assert.equal(first.length, 2);
+  assert.equal(calls, 1);
+
+  const cached = await getClaudeModels({ force: false, apiKey: 'sk-test-key', fetchImpl: fakeFetch });
+  assert.equal(cached.length, 2);
+  assert.equal(calls, 1);
+
+  const afterFail = await getClaudeModels({
+    force: true,
+    apiKey: 'sk-test-key',
+    fetchImpl: async () => ({ ok: false, status: 500 }),
+  });
+  assert.equal(afterFail.length, 2);
 });
 
 test('computeWindowStats, parseAgyUsageJson et extractClaudeTokenEntries ignorent les valeurs invalides', () => {

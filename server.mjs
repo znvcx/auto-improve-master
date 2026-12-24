@@ -1021,7 +1021,11 @@ async function handleRequest(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/api/models') {
     const force = url.searchParams.get('force') === '1';
-    const models = await getAvailableModels({ force });
+    const models = await getAvailableModels({
+      force,
+      claudeModelsUrl: String(appConfig.get('integrations.anthropicModelsUrl') || ''),
+      modelsCacheTtlMs: Number(appConfig.get('integrations.modelsCacheTtlMin') || 5) * 60_000,
+    });
     const catalogEnabled = Boolean(appConfig.get('integrations.modelCatalogEnabled'));
     const catalog = catalogEnabled
       ? await loadModelCatalog({
@@ -1057,7 +1061,10 @@ async function handleRequest(req, res) {
       return sendJson(res, 400, { error: 'Identifiant de modèle invalide.' });
     }
     const label = String(body.label || id).trim().slice(0, 120);
-    const models = await getAvailableModels();
+    const models = await getAvailableModels({
+      claudeModelsUrl: String(appConfig.get('integrations.anthropicModelsUrl') || ''),
+      modelsCacheTtlMs: Number(appConfig.get('integrations.modelsCacheTtlMin') || 5) * 60_000,
+    });
     const catalog = appConfig.get('integrations.modelCatalogEnabled')
       ? await loadModelCatalog({
           url: String(appConfig.get('integrations.modelCatalogUrl') || ''),

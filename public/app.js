@@ -1727,9 +1727,9 @@ function renderTokenUsage() {
   tokenUsageContent.hidden = !html;
 }
 
-async function loadModels() {
+async function loadModels(force = false) {
   try {
-    const res = await fetch('/api/models');
+    const res = await fetch(force ? '/api/models?force=1' : '/api/models');
     if (res.ok) availableModels = await res.json();
   } catch {
     // on garde les modèles de secours
@@ -1943,6 +1943,7 @@ btnRestartServer.addEventListener('click', async () => {
 btnRefresh.addEventListener('click', () => {
   withButtonLoading(btnRefresh, 'Actualisation…', () => Promise.all([
     refreshStatus({ force: true }),
+    loadModels(true),
     refreshClaudeUsage(true),
     refreshAgyUsage(true),
     refreshCodexUsage(true),
