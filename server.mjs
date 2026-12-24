@@ -10,7 +10,7 @@ import { getAgyUsage, getAvailableModels } from './lib/agy-usage.mjs';
 import { getClaudeUsage } from './lib/claude-usage.mjs';
 import { getCodexUsage } from './lib/codex.mjs';
 import { runAsync, runSync, spawnStreaming } from './lib/exec.mjs';
-import { ensureWorkBranch, workBranch } from './lib/git.mjs';
+import { ensureWorkBranch, validateCommitMessage, workBranch } from './lib/git.mjs';
 import { mergePr, runPrAudit } from './lib/github.mjs';
 import { runPrFix } from './lib/pr-fix.mjs';
 import { getRun, listRuns, recoverRuns, saveRun } from './lib/history.mjs';
@@ -1731,12 +1731,15 @@ async function handleRequest(req, res) {
       if (statusRes.status !== 0 || !statusRes.stdout.trim()) {
         return sendJson(res, 400, { error: 'Aucune modification à commiter.' });
       }
-      const msg = String(body.message || '').trim() || 'chore: sauvegarde locale avant auto-improve';
+      const msgCheck = validateCommitMessage(body.message, 'chore: sauvegarde locale avant auto-improve');
+      if (!msgCheck.ok) {
+        return sendJson(res, 400, { error: msgCheck.error });
+      }
       const addRes = await runAsync('git', ['add', '-A'], project.path);
       if (addRes.status !== 0) {
         return sendJson(res, 500, { error: (addRes.stderr || addRes.stdout || 'git add en échec').trim() });
       }
-      const commitRes = await runAsync('git', ['commit', '-m', msg], project.path);
+      const commitRes = await runAsync('git', ['commit', '-m', msgCheck.message], project.path);
       return sendJson(res, commitRes.status === 0 ? 200 : 500, {
         ok: commitRes.status === 0,
         output: (commitRes.stdout || commitRes.stderr || '').trim(),

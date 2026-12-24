@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { BRANCH_RE, listBranches, workBranch } from '../lib/git.mjs';
+import { BRANCH_RE, listBranches, validateCommitMessage, workBranch } from '../lib/git.mjs';
 import { normalizeProjects, PROJECT_COLORS } from '../lib/projects.mjs';
 
 function tmpDir(t) {
@@ -25,6 +25,14 @@ test('workBranch retombe sur main sans branche définie', () => {
   assert.equal(workBranch({}), 'main');
   assert.equal(workBranch(null), 'main');
   assert.equal(workBranch(undefined), 'main');
+});
+
+test('validateCommitMessage refuse les caractères nuls et applique le repli', () => {
+  assert.deepEqual(validateCommitMessage('  feat: ok  ', 'repli'), { ok: true, message: 'feat: ok' });
+  assert.deepEqual(validateCommitMessage('   ', 'repli'), { ok: true, message: 'repli' });
+  assert.deepEqual(validateCommitMessage(null, 'repli'), { ok: true, message: 'repli' });
+  assert.equal(validateCommitMessage('feat: ko\0suite', 'repli').ok, false);
+  assert.equal(validateCommitMessage('\0', 'repli').ok, false);
 });
 
 test('listBranches inclut la branche courante même sans commit et recense les branches locales', async (t) => {

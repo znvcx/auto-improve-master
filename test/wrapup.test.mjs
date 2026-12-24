@@ -135,3 +135,14 @@ test('fin de journée : mauvaise branche, rien n’est fait', async (t) => {
   const res = await runWrapupProject(ROOT, project, choiceFor(plan), 'step', ctx());
   assert.equal(res.outcome, 'échec');
 });
+
+test('fin de journée : message de commit avec caractère nul refusé avant indexation', async (t) => {
+  const { dir, project } = setup(t);
+  fs.writeFileSync(path.join(dir, 'a.js'), 'export const a = 2;\n');
+  const plan = await planProject(ROOT, project);
+  const res = await runWrapupProject(ROOT, project, choiceFor(plan, { message: 'feat: ko\0suite' }), 'step', ctx());
+  assert.equal(res.outcome, 'échec');
+  assert.match(res.detail, /caractère nul/i);
+  assert.equal(git(dir, 'diff', '--cached', '--name-only'), '');
+  assert.match(git(dir, 'status', '--porcelain'), /a\.js/);
+});
