@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { testSshConnection } from '../lib/setup.mjs';
+import { inferYunohostSuggestions, testSshConnection } from '../lib/setup.mjs';
 import { handleSetupRoute } from '../lib/setup-routes.mjs';
 import { upsertProjectEntry } from '../lib/onboard.mjs';
 import { hexToHue, hslToHex, pickDistinctColor, shouldRebalanceColors, spreadProjectColors } from '../lib/projects.mjs';
@@ -226,6 +226,42 @@ test('handleSetupRoute POST /api/setup/projects/colors répartit les couleurs', 
     assert.equal(sent[0].payload.projects.length, 3);
     const saved = JSON.parse(fs.readFileSync(projectsFile, 'utf8'));
     assert.equal(shouldRebalanceColors(saved.map((p) => p.color)), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('inferYunohostSuggestions déduit dossier voisin et hôte SSH par défaut', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-ynh-suggest-'));
+  try {
+    const appDir = path.join(dir, 'mon-app');
+    const ynhDir = path.join(dir, 'mon-app_ynh');
+    fs.mkdirSync(appDir);
+    fs.mkdirSync(ynhDir);
+
+    const suggestions = await inferYunohostSuggestions(appDir, {
+      ynhSuffix: '_ynh',
+      existingProjects: [
+        { id: 'a', ynhSshHost: 'serveur-ynh' },
+        { id: 'b', ynhSshHost: 'serveur-ynh' },
+        { id: 'c', ynhSshHost: 'autre-hote' },
+      ],
+      defaultSshHost: 'fallback-hote',
+    });
+    assert.equal(suggestions.ynhAppName, 'mon-app');
+    assert.equal(suggestions.ynhPath, ynhDir);
+    assert.equal(suggestions.ynhSshHost, 'serveur-ynh');
+    assert.equal(suggestions.ynhBranch, 'main');
+    assert.equal(suggestions.ynhSuffix, '_ynh');
+
+    const withFallback = await inferYunohostSuggestions(appDir, {
+      ynhSuffix: 'YNH',
+      existingProjects: [],
+      defaultSshHost: 'admin@ynh.exemple.fr',
+    });
+    assert.equal(withFallback.ynhPath, '');
+    assert.equal(withFallback.ynhPathCandidate, path.join(dir, 'mon-appYNH'));
+    assert.equal(withFallback.ynhSshHost, 'admin@ynh.exemple.fr');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -455,8 +455,12 @@ async function inspectPath(dir) {
 function initialValues(info, entry) {
   const cfg = info.config || info.proposed;
   const checks = cfg.checks || [];
+  const s = info.suggestions || {};
   const protectedPaths = cfg.protectedPaths
-    || (info.config ? String(cfg.protectedText || '').split(/\s*,\s*/).filter((s) => s && s !== 'aucun') : info.proposed.protectedPaths);
+    || (info.config ? String(cfg.protectedText || '').split(/\s*,\s*/).filter((x) => x && x !== 'aucun') : info.proposed.protectedPaths);
+  const githubRepo = entry?.githubRepo || s.githubRepo || '';
+  const suffix = String(window.__yunohostRepoSuffix || s.ynhSuffix || '_ynh').trim() || '_ynh';
+  const ynhRepoUrl = entry?.ynhRepoUrl || (githubRepo ? `https://github.com/${githubRepo}${suffix}` : s.ynhRepoUrl || '');
   return {
     name: entry?.name || info.suggestedName,
     color: entry?.color || info.suggestedColor || pickDistinctColor(otherProjectColors(entry?.id)),
@@ -471,13 +475,22 @@ function initialValues(info, entry) {
     deployType: entry?.deployType || 'none',
     deployButton: entry?.deployButton !== false,
     workflow: entry?.workflow || info.workflows[0] || '',
-    githubRepo: entry?.githubRepo || '',
-    ynhAppName: entry?.ynhAppName || '',
-    ynhPath: entry?.ynhPath || '',
-    ynhSshHost: entry?.ynhSshHost || '',
-    ynhRepoUrl: entry?.ynhRepoUrl || '',
-    ynhBranch: entry?.ynhBranch || '',
+    githubRepo,
+    ynhAppName: entry?.ynhAppName || s.ynhAppName || '',
+    ynhPath: entry?.ynhPath || s.ynhPath || '',
+    ynhSshHost: entry?.ynhSshHost || s.ynhSshHost || window.__yunohostDefaultSshHost || '',
+    ynhRepoUrl,
+    ynhBranch: entry?.ynhBranch || s.ynhBranch || 'main',
   };
+}
+
+function formatYnhDeductionSummary(v, info) {
+  const suffix = String(window.__yunohostRepoSuffix || info?.suggestions?.ynhSuffix || '_ynh').trim() || '_ynh';
+  const repo = String(v.githubRepo || '').trim();
+  const deducedUrl = String(v.ynhRepoUrl || '').trim() || (repo ? `https://github.com/${repo}${suffix}` : '');
+  const app = String(v.ynhAppName || '').trim() || (repo ? repo.split('/')[1] : '') || 'auto';
+  const br = String(v.ynhBranch || '').trim() || 'main';
+  return `Dépôt YNH : ${deducedUrl ? esc(deducedUrl) : '<span class="muted">déduit dès que le dépôt GitHub est renseigné</span>'} · App : <code>${esc(app)}</code> · Branche : <code>${esc(br)}</code>`;
 }
 
 function viewBrowser(b = setupState.browse, natif = false) {
@@ -643,22 +656,28 @@ function projectFormBody() {
       </div>
       <div class="su-deploy" data-deploy="yunohost" ${v.deployType === 'yunohost' ? '' : 'hidden'}>
         <div class="su-grid">
-          ${field('Nom de l’app YunoHost', `<input id="su-ynh-app" type="text" value="${esc(v.ynhAppName)}" placeholder="monapp">`,
-            'Identifiant de l’app sur le serveur (celui de <code>yunohost app upgrade &lt;nom&gt;</code> et du <code>manifest.toml</code>). Vide : reprend l’identifiant du projet.')}
-          ${field('Dossier local du paquet YunoHost (dépôt *_ynh)', `<input id="su-ynh-path" type="text" value="${esc(v.ynhPath)}" placeholder="${esc(setupState.data.platform === 'win32' ? 'C:\\Users\\toi\\Documents\\web\\monapp_ynh' : '~/code/monapp_ynh')}" spellcheck="false">`,
-            'Chemin complet sur cet ordinateur vers le dépôt git <code>*_ynh</code> qui contient <code>manifest.toml</code> (pas le dossier sur le serveur).')}
+          ${field('Dépôt GitHub de l’app', `<input id="su-gh-repo" type="text" value="${esc(v.githubRepo)}" placeholder="proprietaire/mon-app" spellcheck="false">`,
+            'Format <code>propriétaire/nom</code>, pré-rempli depuis le dépôt git local. Le paquet YunoHost en est déduit automatiquement.')}
           ${field('Hôte SSH du serveur', `<div class="su-path-row">
               <input id="su-ynh-host" type="text" value="${esc(v.ynhSshHost)}" placeholder="yunohost" spellcheck="false">
               <button type="button" class="btn btn-sm" data-act="test-ssh">Tester SSH</button>
             </div>`,
-            'Alias défini dans <code>~/.ssh/config</code> (ex. <code>yunohost</code>) ou <code>utilisateur@ip</code>, avec clé SSH sans mot de passe. Vide : la commande de mise à jour est affichée pour la lancer toi-même.')}
-          ${field('URL du paquet sur GitHub', `<input id="su-ynh-url" type="text" value="${esc(v.ynhRepoUrl)}" placeholder="https://github.com/toi/monapp_ynh" spellcheck="false">`,
-            'Dépôt GitHub du paquet <code>*_ynh</code> (passé à <code>yunohost app upgrade -u …</code>). Facultatif si l’app est déjà installée depuis ce dépôt.')}
-          ${field('Dépôt GitHub de l’app', `<input id="su-gh-repo" type="text" value="${esc(v.githubRepo)}" placeholder="toi/monapp" spellcheck="false">`,
-            'Format <code>propriétaire/nom</code> du code de l’application (pas du dépôt <code>*_ynh</code>), pour télécharger l’archive de release. Vide : déduit du dépôt du projet.')}
-          ${field('Branche du paquet *_ynh', `<input id="su-ynh-branch" type="text" value="${esc(v.ynhBranch)}" placeholder="main" spellcheck="false">`,
-            'Branche du dépôt local <code>*_ynh</code> sur laquelle pousser <code>manifest.toml</code>. Vide : <code>main</code>.')}
+            'Pré-rempli depuis tes projets existants (ou le défaut dans Paramètres).')}
         </div>
+        ${field('Dossier local du paquet YunoHost (*_ynh)', `<input id="su-ynh-path" type="text" value="${esc(v.ynhPath)}" placeholder="${esc(info.suggestions?.ynhPathCandidate || (setupState.data.platform === 'win32' ? 'C:\\Users\\toi\\Documents\\web\\monapp_ynh' : '~/code/monapp_ynh'))}" spellcheck="false">`,
+          info.suggestions?.ynhPath ? 'Dossier voisin détecté automatiquement.' : 'Chemin local vers le dépôt git contenant <code>manifest.toml</code>.')}
+        <div id="su-ynh-summary" class="su-ynh-summary">${formatYnhDeductionSummary(v, info)}</div>
+        <details class="su-faq">
+          <summary>Options avancées YunoHost (auto-déduites)</summary>
+          <div class="su-grid">
+            ${field('URL du paquet sur GitHub', `<input id="su-ynh-url" type="text" value="${esc(v.ynhRepoUrl)}" placeholder="https://github.com/toi/monapp_ynh" spellcheck="false">`,
+              'Déduite du dépôt principal + suffixe configuré dans Paramètres. Modifie seulement si elle diffère.')}
+            ${field('Nom de l’app YunoHost', `<input id="su-ynh-app" type="text" value="${esc(v.ynhAppName)}" placeholder="monapp">`,
+              'Identifiant de l’app sur le serveur (<code>yunohost app upgrade &lt;nom&gt;</code>).')}
+            ${field('Branche du paquet *_ynh', `<input id="su-ynh-branch" type="text" value="${esc(v.ynhBranch)}" placeholder="main" spellcheck="false">`,
+              'Branche sur laquelle pousser <code>manifest.toml</code> (par défaut <code>main</code>).')}
+          </div>
+        </details>
         <div id="su-ssh-result" role="status">${renderSshTestResult(f.sshTest)}</div>
         ${yunohostSshGuide()}
       </div>
@@ -901,8 +920,22 @@ function viewHelp() {
 
 /* ---------- Événements ---------- */
 
+function openAddProject() {
+  if (!setupModal.open) setupModal.showModal();
+  if (!setupState.data) {
+    setupState.view = 'projects';
+    renderSetup();
+    loadSetup().then(() => {
+      startProjectForm('add');
+    });
+    return;
+  }
+  startProjectForm('add');
+}
+
 setupButton.addEventListener('click', () => openSetup());
 document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-open-add-project]')) { openAddProject(); return; }
   const opener = e.target.closest('[data-open-setup]');
   if (opener) openSetup(opener.dataset.openSetup);
 });
@@ -1035,6 +1068,24 @@ setupBody.addEventListener('keydown', (e) => {
 
 setupBody.addEventListener('input', (e) => {
   if (e.target.id === 'su-color' && setupState.form) setupState.form.colorAuto = false;
+  if (e.target.id === 'su-ynh-url' && setupState.form) setupState.form.ynhUrlManual = true;
+  if (['su-gh-repo', 'su-ynh-url', 'su-ynh-app', 'su-ynh-branch'].includes(e.target.id)) {
+    const suffix = String(window.__yunohostRepoSuffix || setupState.form?.info?.suggestions?.ynhSuffix || '_ynh').trim() || '_ynh';
+    const ghRepo = ($('su-gh-repo')?.value || '').trim();
+    const urlInput = $('su-ynh-url');
+    if (e.target.id === 'su-gh-repo' && urlInput && !setupState.form?.ynhUrlManual) {
+      urlInput.value = ghRepo ? `https://github.com/${ghRepo}${suffix}` : '';
+    }
+    const summary = $('su-ynh-summary');
+    if (summary) {
+      summary.innerHTML = formatYnhDeductionSummary({
+        githubRepo: ghRepo,
+        ynhRepoUrl: urlInput?.value || '',
+        ynhAppName: $('su-ynh-app')?.value || '',
+        ynhBranch: $('su-ynh-branch')?.value || '',
+      }, setupState.form?.info);
+    }
+  }
   if (e.target.id === 'su-workflow' || e.target.id === 'su-branch') {
     const cmd = $('su-workflow-cmd');
     if (cmd) {

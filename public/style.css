@@ -995,7 +995,15 @@ a.btn-primary { color: var(--accent-ink); }
 .reply-q { display: grid; gap: .3rem; justify-items: start; }
 .reply-q textarea { width: 100%; box-sizing: border-box; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: .4rem .5rem; font: inherit; color: inherit; }
 
-.bulk-git { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 1rem 10px; }
+.bulk-git { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 1rem 10px; }
+.bulk-git-sep { width: 1px; height: 1.25rem; background: var(--line); margin: 0 2px; }
+.work-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.dock-advanced { border: 1px solid var(--line); border-radius: 10px; padding: .4rem .65rem; background: var(--sunken); }
+.dock-advanced summary { cursor: pointer; font-weight: 600; font-size: .86rem; color: var(--muted); list-style-position: inside; user-select: none; }
+.dock-advanced[open] summary { margin-bottom: .55rem; color: var(--ink); }
+.dock-advanced-summary { font-weight: 500; margin-left: .4rem; }
+.dock-options-advanced { padding-top: .15rem; }
+.su-ynh-summary { padding: .5rem .7rem; border-radius: 8px; background: var(--sunken); border: 1px solid var(--line); font-size: .85rem; line-height: 1.45; }
 
 body.hide-deploy-buttons [data-act="deploy"] { display: none; }
 .su-cmd-preview { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: var(--sunken); font-size: 12px; }

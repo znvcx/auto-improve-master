@@ -200,6 +200,25 @@
     if (typeof values['features.showDeployButton'] === 'boolean') {
       document.body.classList.toggle('hide-deploy-buttons', !values['features.showDeployButton']);
     }
+    const newProjectBtn = $('btn-new-project');
+    if (newProjectBtn) {
+      if (typeof values['features.showNewProjectButton'] === 'boolean') {
+        newProjectBtn.hidden = !values['features.showNewProjectButton'];
+      }
+      if (typeof values['content.newProjectButtonLabel'] === 'string' && values['content.newProjectButtonLabel'].trim()) {
+        newProjectBtn.textContent = values['content.newProjectButtonLabel'].trim();
+      }
+    }
+    if (typeof values['behavior.yunohostRepoSuffix'] === 'string' && values['behavior.yunohostRepoSuffix'].trim()) {
+      window.__yunohostRepoSuffix = values['behavior.yunohostRepoSuffix'].trim();
+    }
+    if (typeof values['behavior.yunohostDefaultSshHost'] === 'string') {
+      window.__yunohostDefaultSshHost = values['behavior.yunohostDefaultSshHost'].trim();
+    }
+    const dockAdvanced = $('dock-advanced');
+    if (dockAdvanced && typeof values['features.collapseAdvancedOptions'] === 'boolean') {
+      if (!values['features.collapseAdvancedOptions']) dockAdvanced.open = true;
+    }
 
     // 6. Lien de documentation personnalisée
     if (cfgDocsLink) {

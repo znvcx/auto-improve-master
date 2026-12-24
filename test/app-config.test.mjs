@@ -521,3 +521,46 @@ test('app-config : paramètres mode direct, réparation sur place, limites de di
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('app-config : réglages UX nouveau projet, options avancées et YunoHost', () => {
+  const dir = makeTmpDir();
+  try {
+    const store = createAppConfigStore({
+      configFile: path.join(dir, 'app-config.json'),
+      historyFile: path.join(dir, 'app-config-history.json'),
+    });
+
+    assert.equal(store.get('features.showNewProjectButton'), true);
+    assert.equal(store.getPublic()['features.showNewProjectButton'], true);
+    assert.equal(store.get('content.newProjectButtonLabel'), '+ Nouveau projet');
+    assert.equal(store.getPublic()['content.newProjectButtonLabel'], '+ Nouveau projet');
+    assert.equal(store.get('features.collapseAdvancedOptions'), true);
+    assert.equal(store.getPublic()['features.collapseAdvancedOptions'], true);
+    assert.equal(store.get('behavior.yunohostRepoSuffix'), '_ynh');
+    assert.equal(store.getPublic()['behavior.yunohostRepoSuffix'], '_ynh');
+    assert.equal(store.get('behavior.yunohostDefaultSshHost'), '');
+    assert.equal(store.getPublic()['behavior.yunohostDefaultSshHost'], '');
+
+    const bad = store.update({
+      'behavior.yunohostRepoSuffix': '',
+      'content.newProjectButtonLabel': '',
+    });
+    assert.equal(bad.ok, false);
+
+    const ok = store.update({
+      'features.showNewProjectButton': false,
+      'content.newProjectButtonLabel': 'Créer un projet',
+      'features.collapseAdvancedOptions': false,
+      'behavior.yunohostRepoSuffix': 'YNH',
+      'behavior.yunohostDefaultSshHost': 'admin@yunohost.local',
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(store.get('features.showNewProjectButton'), false);
+    assert.equal(store.get('content.newProjectButtonLabel'), 'Créer un projet');
+    assert.equal(store.get('features.collapseAdvancedOptions'), false);
+    assert.equal(store.get('behavior.yunohostRepoSuffix'), 'YNH');
+    assert.equal(store.get('behavior.yunohostDefaultSshHost'), 'admin@yunohost.local');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

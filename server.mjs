@@ -931,6 +931,7 @@ async function handleRequest(req, res) {
     envFile: ENV_FILE,
     envExampleFile: path.join(HERE, '.env.example'),
     port: PORT,
+    getConfig: (key) => appConfig.get(key),
     readJsonBody,
     sendJson,
     isBusy: () => state.running || state.starting || state.maintenance,

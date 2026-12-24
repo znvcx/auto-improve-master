@@ -174,6 +174,21 @@ function renderUntil() {
 }
 renderUntil();
 
+function updateAdvancedSummary() {
+  const el = $('dock-advanced-summary');
+  if (!el) return;
+  const active = [];
+  if (dryRunInput?.checked) active.push('Simulation');
+  if (reviewInput?.checked) active.push('Contre-expertise');
+  if (keepAwakeInput?.checked) active.push('Veille bloquée');
+  if (shutdownInput?.checked) active.push('Extinction');
+  el.textContent = active.length ? `· ${active.join(' · ')}` : '';
+}
+for (const input of [dryRunInput, reviewInput, keepAwakeInput, shutdownInput]) {
+  input?.addEventListener('change', updateAdvancedSummary);
+}
+updateAdvancedSummary();
+
 function untilChoice() {
   const type = untilTypeInput.value;
   if (type === 'time') {
@@ -1239,6 +1254,7 @@ runForm.addEventListener('change', (e) => {
   if (e.target === shutdownInput) return;
   reviewProviderInput.hidden = !reviewInput.checked;
   renderUntil();
+  updateAdvancedSummary();
   savePrefs();
   renderProjects();
   renderLaunch();
