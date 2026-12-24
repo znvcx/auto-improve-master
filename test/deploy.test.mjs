@@ -321,3 +321,86 @@ test('Déploiement groupé : exécute les projets sélectionnés l’un après l
     syncBuiltinESMExports();
   }
 });
+
+test('YunoHost : /api/deploy ne change pas de branche si la version est invalide', { timeout: 15000 }, async (t) => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-deploy-ynh-branch-'));
+  const git = (cwd, ...args) => childProcess.execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const makeRepo = (name, branch) => {
+    const origin = path.join(dir, `${name}.git`);
+    const local = path.join(dir, name);
+    git(dir, 'init', '-q', '--bare', `--initial-branch=${branch}`, origin);
+    const tree = childProcess.execFileSync('git', ['mktree'], {
+      cwd: origin,
+      input: `100644 blob ${git(origin, 'hash-object', '-w', path.join(root, 'README.md'))}\tREADME.md\n`,
+      encoding: 'utf8',
+    }).trim();
+    const sha = git(origin, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit-tree', tree, '-m', 'Initial');
+    git(origin, 'update-ref', `refs/heads/${branch}`, sha);
+    git(dir, 'clone', '-q', origin, local);
+    git(local, 'checkout', '-q', '-b', 'autre-branche');
+    return local;
+  };
+
+  const appPath = makeRepo('app', 'main');
+  const ynhPath = makeRepo('app_ynh', 'main');
+  const project = {
+    id: 'ynh-demo',
+    name: 'Ynh Démo',
+    path: appPath,
+    branch: 'main',
+    deployType: 'yunohost',
+    ynhPath,
+    ynhBranch: 'main',
+  };
+
+  const exists = fs.existsSync;
+  const read = fs.readFileSync;
+  const projectsFile = path.join(root, 'projects.json');
+  const fakeExists = t.mock.method(fs, 'existsSync', (file) => {
+    if (file === projectsFile) return true;
+    if (file === path.join(root, '.env')) return false;
+    return exists(file);
+  });
+  const fakeRead = t.mock.method(fs, 'readFileSync', (file, ...args) =>
+    file === projectsFile ? JSON.stringify([project]) : read(file, ...args));
+  let handler;
+  let port;
+  const fakeServer = t.mock.method(http, 'createServer', (listener) => {
+    handler = listener;
+    return { listen: (value) => { port = value; } };
+  });
+  syncBuiltinESMExports();
+  try {
+    await import('../server.mjs?deployYnhBranchTest');
+    const request = (method, url, data) => new Promise((resolve) => {
+      const req = Readable.from(data ? [Buffer.from(JSON.stringify(data))] : []);
+      Object.assign(req, { method, url, headers: {
+        host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}`,
+        ...(data ? { 'content-type': 'application/json' } : {}),
+      } });
+      const res = new PassThrough();
+      res.writeHead = (status) => { res.statusCode = status; };
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => resolve({
+        status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+      }));
+      res.setHeader = () => {};
+      handler(req, res);
+    });
+
+    const bad = await request('POST', '/api/deploy', { projectId: project.id, version: 'invalide' });
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, /version invalide/);
+    assert.equal(git(appPath, 'rev-parse', '--abbrev-ref', 'HEAD'), 'autre-branche');
+    assert.equal(git(ynhPath, 'rev-parse', '--abbrev-ref', 'HEAD'), 'autre-branche');
+  } finally {
+    fakeExists.mock.restore();
+    fakeRead.mock.restore();
+    fakeServer.mock.restore();
+    syncBuiltinESMExports();
+  }
+});

@@ -1807,16 +1807,6 @@ async function handleRequest(req, res) {
     if (!project.deployType || project.deployType === 'none') {
       return { status: 400, error: `${project.name} n’a pas de déploiement configuré.` };
     }
-    const branchCheck = await ensureWorkBranch(project.path, { autoCheckout: true, branch: workBranch(project) });
-    if (!branchCheck.ok) {
-      return { status: 400, error: `${project.name} : ${branchCheck.error}` };
-    }
-    if (project.deployType === 'yunohost' && project.ynhPath && fs.existsSync(project.ynhPath)) {
-      const ynhCheck = await ensureWorkBranch(project.ynhPath, { autoCheckout: true, branch: project.ynhBranch || 'main' });
-      if (!ynhCheck.ok) {
-        return { status: 400, error: `${project.name} (dépôt YunoHost) : ${ynhCheck.error}` };
-      }
-    }
     const statusRes = await runAsync('git', ['status', '--porcelain'], project.path);
     if (statusRes.status !== 0 || statusRes.stdout.trim()) {
       return { status: 400, error: `${project.name} : des modifications non commitées existent, commite-les d'abord.` };
@@ -1828,6 +1818,16 @@ async function handleRequest(req, res) {
       version = String(rawItem?.version || '').trim().replace(/^v/, '');
       if (!/^\d+\.\d+\.\d+$/.test(version)) {
         return { status: 400, error: `${project.name} : version invalide (format attendu : X.Y.Z, ex. 0.3.1).` };
+      }
+    }
+    const branchCheck = await ensureWorkBranch(project.path, { autoCheckout: true, branch: workBranch(project) });
+    if (!branchCheck.ok) {
+      return { status: 400, error: `${project.name} : ${branchCheck.error}` };
+    }
+    if (project.deployType === 'yunohost' && project.ynhPath && fs.existsSync(project.ynhPath)) {
+      const ynhCheck = await ensureWorkBranch(project.ynhPath, { autoCheckout: true, branch: project.ynhBranch || 'main' });
+      if (!ynhCheck.ok) {
+        return { status: 400, error: `${project.name} (dépôt YunoHost) : ${ynhCheck.error}` };
       }
     }
     return { item: { project, version, deployment } };

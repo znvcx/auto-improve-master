@@ -266,3 +266,54 @@ test('inferYunohostSuggestions déduit dossier voisin et hôte SSH par défaut',
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('handleSetupRoute POST /api/setup/project valide l’entrée avant de modifier les fichiers ou d’initialiser git', async () => {
+  const root = path.resolve(import.meta.dirname, '..');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-setup-validate-'));
+  try {
+    const projectDir = path.join(dir, 'mon-projet');
+    fs.mkdirSync(projectDir);
+    const projectsFile = path.join(dir, 'projects.json');
+    fs.writeFileSync(projectsFile, '[]');
+
+    const { ctx, sent } = makeCtx(dir, {
+      body: {
+        mode: 'add',
+        path: projectDir,
+        initGit: true,
+        entry: { name: 'Mon Projet', branch: 'main', color: 'pas-une-couleur' },
+      },
+    });
+    ctx.toolRoot = root;
+    ctx.projectsFile = projectsFile;
+
+    assert.equal(await call('POST', '/api/setup/project', ctx), true);
+    assert.equal(sent[0].status, 400);
+    assert.match(sent[0].payload.error, /Couleur invalide/);
+    assert.equal(fs.existsSync(path.join(projectDir, '.git')), false);
+    assert.equal(fs.existsSync(path.join(projectDir, 'scripts', 'auto-improve', 'config.json')), false);
+
+    // Un identifiant déjà pris sur un autre dossier est refusé avant toute écriture.
+    const existingDir = path.join(dir, 'existant');
+    fs.mkdirSync(existingDir);
+    fs.writeFileSync(projectsFile, JSON.stringify([{ id: 'pris', name: 'Existant', path: existingDir, branch: 'main' }]));
+    const dupCtx = makeCtx(dir, {
+      body: {
+        mode: 'add',
+        id: 'pris',
+        path: projectDir,
+        initGit: true,
+        entry: { name: 'Autre', branch: 'main', color: '#38bdf8' },
+      },
+    });
+    dupCtx.ctx.toolRoot = root;
+    dupCtx.ctx.projectsFile = projectsFile;
+    await call('POST', '/api/setup/project', dupCtx.ctx);
+    assert.equal(dupCtx.sent[0].status, 400);
+    assert.match(dupCtx.sent[0].payload.error, /déjà utilisé/);
+    assert.equal(fs.existsSync(path.join(projectDir, '.git')), false);
+    assert.equal(fs.existsSync(path.join(projectDir, 'scripts', 'auto-improve', 'config.json')), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
