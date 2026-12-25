@@ -80,6 +80,28 @@ Le bouton **Fin de journée**, en haut à droite, remet tous tes projets d'aplom
 
 Un problème sur un projet n'arrête que ce projet. Le bouton ne force jamais rien : pas de push forcé ni de fusion, et pas de changement de branche. Si ta branche a divergé de GitHub ou si tu n'es pas sur la bonne branche, il te le dit et te laisse faire. Coche « Éteindre le PC à la fin » si tu pars.
 
+### 6. Vitrine (facultatif)
+
+Le bouton **Vitrine** fabrique une page publique qui présente tes projets, avec des captures d'écran à jour. C'est un simple dossier de fichiers (HTML, CSS, images), sans serveur à installer.
+
+1. **La page** : le nom du site, le titre et le dossier où l'écrire sur ton PC.
+2. **Projets** : ajoute ceux que tu veux montrer. Pour chacun, AIM peut photographier l'écran tout seul (il ouvre l'adresse dans un Chrome ou un Edge vierge, en version ordinateur et téléphone), ou garder une image que tu choisis.
+3. **Mise en ligne** : ton serveur par SSH (YunoHost compris), un dépôt git (GitHub Pages, Netlify…), ta propre commande, ou rien si tu envoies le dossier toi-même.
+
+Ensuite, quand un projet a changé, il est coché d'office : **Refaire les captures**, compare l'ancienne et la nouvelle, puis mets en ligne. Une capture n'est jamais publiée sans ton accord, et si elle échoue, l'ancienne reste en place.
+
+Pour un écran derrière une connexion, décris les étapes, une par ligne, avec un **compte de démonstration** :
+
+```
+écrire E-mail = demo@exemple.org
+écrire Mot de passe = demo
+cliquer Se connecter
+attendre Bienvenue
+téléphone: aller /agenda
+```
+
+AIM n'écrit que `index.html` et `assets/`, et n'efface rien sur le serveur. Pour adapter le style, crée `assets/perso.css` dans le dossier du site. Pour masquer le bouton : **Menu**, **Paramètres**, « Afficher la vitrine ».
+
 ---
 
 ## Ce que l'outil ajoute dans ton projet
@@ -106,6 +128,7 @@ Les réglages propres à ton poste ne sont **jamais commités** dans le dépôt 
 | Fichier | Contenu |
 |---|---|
 | `projects.json` | la liste de tes projets (modèle : `projects.example.json`) |
+| `vitrine.json` | le contenu de ta vitrine, avec les étapes de capture en clair |
 | `.env` | tes clés d'API et réglages (modèle : `.env.example`) |
 
 Les clés ne sont jamais réaffichées dans l'interface (seulement leurs 4 derniers caractères). Le serveur n'écoute que ta machine (`127.0.0.1`).
@@ -193,4 +216,4 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
 
 ## Licence
 
-MIT : tu peux utiliser, modifier et redistribuer l'outil librement. Voir [LICENSE](LICENSE).
+MIT : tu peux utiliser, modifier et redistribuer l'outil librement. Voir [LICENSE](LICENSE). La police de la vitrine, Geologica, est sous [licence OFL](templates/vitrine/geologica-OFL.txt).

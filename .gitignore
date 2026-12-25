@@ -6,3 +6,4 @@ node_modules/
 # Réglages propres à chaque poste (modèles : .env.example, projects.example.json)
 .env
 projects.json
+vitrine.json

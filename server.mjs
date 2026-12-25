@@ -43,6 +43,7 @@ import { addSubagent, deleteSubagent, generateSubagentWithAI, moveSubagent, upda
 import { mergeTokenUsage, parseUsageMarkerLine, USAGE_MARKER } from './lib/token-usage.mjs';
 import { checkReadable, parseUntil, UntilRun } from './lib/until.mjs';
 import { applyToolUpdate, checkToolUpdate } from './lib/updater.mjs';
+import { handleVitrineRoute } from './lib/vitrine-routes.mjs';
 import { planWrapup, runWrapupProject } from './lib/wrapup.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -58,6 +59,8 @@ if (fs.existsSync(ENV_FILE)) {
 }
 const PUBLIC_DIR = path.join(HERE, 'public');
 const PROJECTS_FILE = path.join(HERE, 'projects.json');
+const VITRINE_FILE = path.join(HERE, 'vitrine.json');
+const VITRINE_DATA_DIR = path.join(HERE, '.auto-improve', 'vitrine');
 const RUNS_DIR = path.join(HERE, '.runs');
 const PILOT_FILE = path.join(HERE, '.auto-improve', 'pilot.json');
 const APP_CONFIG_FILE = path.join(HERE, '.auto-improve', 'app-config.json');
@@ -792,6 +795,54 @@ async function executeWrapup(items) {
   }
 }
 
+/** Vitrine : captures ou mise en ligne, une étape après l'autre, dans le même suivi que les cycles. */
+async function executeVitrine(jobs) {
+  state.queue = jobs.map(({ projectId, projectName, label }, i) => ({
+    id: `step-vitrine-${i + 1}`,
+    projectId,
+    projectName,
+    kind: 'vitrine',
+    label,
+    status: 'pending',
+    outcome: null,
+    detail: '',
+    durationMs: 0,
+  }));
+  state.stopReason = null;
+  state.logsByStep = Object.fromEntries(state.queue.map((s) => [s.id, '']));
+  state.tokenUsageByModel = {};
+  beginRun();
+  broadcast('queue', { queue: state.queue, running: true });
+  try {
+    for (let i = 0; i < jobs.length; i++) {
+      const step = state.queue[i];
+      if (state.stopRequested) {
+        markStepCancelled(step);
+        continue;
+      }
+      state.activeStepIndex = i;
+      step.status = 'running';
+      broadcast('step_start', { index: i, step });
+      const t0 = Date.now();
+      let res;
+      try {
+        res = await jobs[i].run(step.id, { appendLog, setActiveChild, shouldStop: () => state.stopRequested });
+      } catch (err) {
+        appendLog(step.id, `\nErreur : ${err instanceof Error ? err.message : String(err)}\n`);
+        res = { outcome: 'échec', detail: err instanceof Error ? err.message : String(err) };
+      }
+      step.durationMs = Date.now() - t0;
+      step.outcome = res.outcome;
+      step.detail = res.detail;
+      step.status = res.outcome === 'échec' ? 'failed' : res.outcome === 'annulé' ? 'skipped' : 'done';
+      emitStepEnd(step);
+    }
+  } finally {
+    state.activeStepIndex = -1;
+    await finishRun();
+  }
+}
+
 async function finishRun() {
   clearInterval(saveTimer);
   state.finishedAt = new Date().toISOString();
@@ -941,6 +992,20 @@ async function handleRequest(req, res) {
     readJsonBody,
     sendJson,
     isBusy: () => state.running || state.starting || state.maintenance,
+  })) return;
+
+  if (await handleVitrineRoute(req, res, url, {
+    toolRoot: HERE,
+    file: VITRINE_FILE,
+    dataDir: VITRINE_DATA_DIR,
+    getConfig: (key) => appConfig.get(key),
+    getProjects,
+    readJsonBody,
+    sendJson,
+    isBusy: () => state.running || state.starting || state.maintenance || state.shutdownPending,
+    launch: (jobs) => {
+      executeVitrine(jobs).catch((err) => console.error('Erreur pendant la vitrine :', err));
+    },
   })) return;
 
   if (req.method === 'GET' && url.pathname === '/api/events') {

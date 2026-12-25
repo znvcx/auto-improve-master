@@ -28,6 +28,7 @@
       <span id="sse-status" class="conn" hidden>Reconnexion au serveur…</span>
       <button id="btn-refresh" type="button" class="btn btn-quiet" title="Relire Git, GitHub et les quotas">Actualiser</button>
       <button id="btn-history" type="button" class="btn btn-quiet">Historique</button>
+      <button id="btn-vitrine" type="button" class="btn btn-quiet" title="La page publique qui présente tes projets : captures, aperçu, mise en ligne">Vitrine</button>
       <button id="btn-wrapup" type="button" class="btn btn-primary" title="Mettre à jour, commiter, pousser et déployer tous les projets, dans le bon ordre">Fin de journée</button>
       <details id="top-menu" class="top-menu">
         <summary class="btn btn-quiet top-menu-trigger" aria-haspopup="menu">Menu</summary>
@@ -461,6 +462,20 @@
     <form id="wrapup-body" class="modal-body"></form>
   </dialog>
 
+  <dialog id="vitrine-modal" class="modal setup-modal vitrine-modal" aria-labelledby="vitrine-title">
+    <div class="modal-head">
+      <div>
+        <h2 id="vitrine-title">Vitrine</h2>
+        <p class="muted">La page publique qui présente tes projets, avec des captures à jour</p>
+      </div>
+      <button type="button" class="btn btn-sm" data-close>Fermer</button>
+    </div>
+    <div class="setup">
+      <nav id="vitrine-nav" class="setup-nav" aria-label="Rubriques de la vitrine"></nav>
+      <form id="vitrine-body" class="setup-body vitrine-body" novalidate></form>
+    </div>
+  </dialog>
+
   <div id="model-tip" class="model-tip" role="tooltip" hidden></div>
 
   <script src="/model-info.js"></script>
@@ -471,5 +486,6 @@
   <script src="/setup.js"></script>
   <script src="/config-panel.js"></script>
   <script src="/wrapup.js"></script>
+  <script src="/vitrine.js"></script>
 </body>
 </html>

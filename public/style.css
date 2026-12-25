@@ -776,6 +776,11 @@ body.hide-step-summary .log-summary { display: none; }
   .pools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+@media (max-width: 480px) {
+  .top-actions { gap: 0; }
+  .top-actions .btn { padding: .3rem .32rem; font-size: .8rem; }
+}
+
 @media (max-width: 620px) {
   .project-row { grid-template-columns: auto minmax(0, 1fr) auto; }
   .row-actions { grid-column: 2 / -1; justify-content: flex-start; }
@@ -1064,3 +1069,23 @@ body.hide-deploy-buttons [data-act="deploy"] { display: none; }
 .su-cmd-preview { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: var(--sunken); font-size: 12px; }
 .su-cmd-preview code { display: block; margin-top: 4px; word-break: break-all; }
 .su-deploy-common { margin-top: 10px; }
+/* ---------- Vitrine ---------- */
+.vitrine-body { align-content: start; }
+.vi-item { display: grid; gap: .6rem; border: 1px solid var(--line); border-left: 4px solid var(--accent-project); border-radius: 10px; padding: .6rem .75rem; }
+.vi-item.is-hidden .vi-thumb, .vi-item.is-hidden b { opacity: .55; }
+.vi-row { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+.vi-thumb { width: 6rem; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 6px; background: var(--sunken); flex: none; }
+.vi-main { flex: 1 1 11rem; min-width: 0; display: grid; gap: .15rem; }
+.vi-new { color: var(--warn); font-weight: 600; }
+.vi-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: .8rem; }
+.vi-compare figure { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: .4rem; align-items: start; }
+.vi-compare figcaption { grid-column: 1 / -1; font-weight: 600; font-size: .88rem; }
+.vi-compare img { display: block; border-radius: 6px; border: 1px solid var(--line); }
+.vi-compare .vi-desk { width: 100%; }
+.vi-compare .vi-phone { height: 9rem; }
+.vi-compare .su-actions { grid-column: 1 / -1; align-items: center; }
+.vi-sub { margin: .6rem 0 0; font-size: .95rem; }
+.vi-mono { font-family: var(--mono); font-size: .85rem; }
+.vitrine-body textarea:not(.vi-mono) { font-family: inherit; font-size: inherit; }
+.vitrine-body .su-field { align-content: start; }
+.vitrine-body .wu-footer { bottom: -1.5rem; padding-bottom: 1.5rem; }

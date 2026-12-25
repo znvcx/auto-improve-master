@@ -1,0 +1,253 @@
+/* Geologica, licence OFL 1.1. Le complément (Europe centrale, turc…) n'est chargé que si la page en a besoin. */
+@font-face {
+  font-family: Geologica;
+  src: url(geologica-ext.woff2) format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0102-0107, U+010A-0111, U+0114-012B, U+012E-0151, U+0154-024F, U+1E00-1EFF;
+}
+
+@font-face {
+  font-family: Geologica;
+  src: url(geologica.woff2) format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --bg: #0a0d14;
+  --text: #f3f5fa;
+  --soft: #dbe1ec;
+  --gutter: clamp(1.25rem, 5vw, 6rem);
+  --edge: max(var(--gutter), (100vw - 78rem) / 2);
+  --ease: cubic-bezier(.22, .7, .2, 1);
+  color-scheme: dark;
+  background: var(--bg);
+  color: var(--text);
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  font: 300 clamp(1rem, .92rem + .3vw, 1.19rem)/1.55 Geologica, system-ui, sans-serif;
+}
+h1, h2, p { margin: 0; }
+h1, h2 { font-weight: 250; line-height: 1.04; letter-spacing: -.035em; text-wrap: balance; }
+h1 { font-size: clamp(2rem, 1.2rem + 3vw, 3.9rem); }
+h2 { font-size: clamp(2.5rem, 1.5rem + 3.6vw, 4.7rem); }
+p { color: var(--soft); text-wrap: pretty; }
+img { display: block; }
+a { color: inherit; text-underline-offset: .28em; text-decoration-thickness: 1px; }
+:focus-visible { outline: 2px solid var(--text); outline-offset: 5px; border-radius: 6px; }
+
+.top {
+  position: fixed;
+  z-index: 40;
+  inset: 0 0 auto;
+  display: flex;
+  justify-content: space-between;
+  padding: clamp(.9rem, 2vw, 1.7rem) var(--edge);
+  pointer-events: none;
+}
+.top a { pointer-events: auto; padding: .35em 0; text-decoration: none; font-weight: 400; }
+.top a:hover { text-decoration: underline; }
+
+.links { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem 1.5rem; margin-top: 1.3em; }
+.links a { padding-block: .4em; font-weight: 400; }
+.links a:not(.go) { text-decoration-color: rgb(255 255 255 / .4); }
+.links a:not(.go):hover { text-decoration-color: currentColor; }
+.links .go {
+  padding: .72em 1.4em;
+  border-radius: 99px;
+  background: var(--text);
+  color: #10131b;
+  text-decoration: none;
+  transition: background-color .25s;
+}
+.links .go:hover { background: #fff; box-shadow: 0 0 2.2em rgb(255 255 255 / .35); }
+
+/* ---------- Sans JavaScript : une simple liste ---------- */
+html:not(.js) main { max-width: 62rem; margin: auto; padding: 6rem var(--gutter); }
+html:not(.js) .project { margin-top: 6rem; }
+html:not(.js) .desk { width: 100%; height: auto; border-radius: 14px; margin-bottom: 1.6rem; }
+html:not(.js) :is(.phone, .tag, .index, .room) { display: none; }
+html:not(.js) .info p { margin-top: .8rem; max-width: 40em; }
+
+/* ---------- La scène ---------- */
+html.js { scroll-snap-type: y mandatory; }
+.js section { height: 100vh; height: 100svh; scroll-snap-align: start; scroll-snap-stop: always; }
+
+/* La lumière de la pièce vient des écrans : une version floue de chaque capture. */
+.room { position: fixed; inset: 0; overflow: hidden; background: var(--bg); }
+.room i {
+  position: absolute;
+  inset: -12%;
+  background: center / 100% 100% no-repeat;
+  opacity: 0;
+  mask-image: radial-gradient(ellipse 62% 66% at 50% 40%, #000 12%, rgb(0 0 0 / .5) 52%, rgb(0 0 0 / .13) 100%);
+}
+/* grain très léger, contre les paliers dans les dégradés sombres */
+.room::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: .07;
+  mix-blend-mode: overlay;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 1.4 0 0 0 -.2'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.js .screen {
+  position: fixed;
+  left: 50%;
+  top: var(--cy);
+  width: var(--w);
+  height: calc(var(--w) * .625);
+  margin: calc(var(--w) * -.3125) 0 0 calc(var(--w) * -.5);
+  transform-style: preserve-3d;
+  will-change: transform;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.js .desk {
+  width: 100%;
+  height: 100%;
+  border-radius: calc(var(--w) * .014);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / .13), 0 calc(var(--w) * .03) calc(var(--w) * .09) rgb(0 0 0 / .5);
+}
+/* voile qui éteint les écrans voisins */
+.js .screen::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: 1;
+  border-radius: calc(var(--w) * .014);
+  background: var(--bg);
+  opacity: var(--dim, 0);
+}
+.js .phone {
+  position: absolute;
+  z-index: 2;
+  right: -5%;
+  bottom: -3%;
+  width: 19.5%;
+  height: auto;
+  border-radius: calc(var(--w) * .024);
+  box-shadow: 0 0 0 calc(var(--w) * .005) #05070c, 0 0 0 calc(var(--w) * .006) rgb(255 255 255 / .28), 0 calc(var(--w) * .02) calc(var(--w) * .06) rgb(0 0 0 / .6);
+  opacity: var(--ph, 0);
+}
+/* reflet au sol */
+.reflect {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  margin-top: calc(var(--w) * .012);
+  background: center / 100% 100% no-repeat;
+  transform: scaleY(-1);
+  filter: blur(calc(var(--w) * .006));
+  mask-image: linear-gradient(to top, rgb(0 0 0 / .34), transparent 42%);
+  opacity: var(--re, 1);
+  pointer-events: none;
+}
+.js .tag {
+  position: absolute;
+  top: 104%;
+  left: 0;
+  font-size: calc(var(--w) * .062);
+  font-weight: 350;
+  letter-spacing: -.02em;
+  line-height: 1.2;
+  opacity: var(--tag, 0);
+}
+
+.js .info {
+  position: fixed;
+  z-index: 30;
+  left: 50%;
+  bottom: calc(var(--nav) + clamp(.8rem, 2.4svh, 2rem));
+  width: min(100vw - 2 * var(--gutter), 78rem);
+  translate: -50% 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: clamp(2rem, 5vw, 6rem);
+  align-items: end;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity .3s, visibility 0s .3s;
+}
+.js section.on .info { visibility: visible; opacity: 1; transition: opacity .6s .12s; }
+.js .project .info > :is(h2) { grid-row: 1 / 3; align-self: end; padding-bottom: .06em; }
+.js .info p { max-width: 36em; }
+
+:root { --nav: 4.4rem; --cy: 38.5svh; --w: min(66vw, 88svh); }
+.js .index {
+  position: fixed;
+  z-index: 30;
+  inset: auto 0 0;
+  height: var(--nav);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1.4rem;
+  width: min(100vw - 2 * var(--gutter), 78rem);
+  margin-inline: auto;
+  overflow: auto hidden;          /* beaucoup de projets : l'index défile */
+  scrollbar-width: none;
+}
+.index a {
+  position: relative;
+  flex: none;
+  padding: .8em 0;
+  font-size: .94rem;
+  font-weight: 350;
+  color: var(--soft);
+  text-decoration: none;
+  transition: color .3s;
+}
+.index a::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 .45em;
+  height: 1px;
+  background: currentColor;
+  scale: 0 1;
+  transform-origin: left;
+  transition: scale .5s var(--ease);
+}
+.index a:is(:hover, [aria-current]) { color: var(--text); }
+.index a[aria-current]::after { scale: 1; }
+
+@media (max-width: 820px) {
+  :root { --w: min(86vw, 62svh); --cy: 32svh; --nav: 3.4rem; }
+  .js .info { grid-template-columns: 1fr; row-gap: .8rem; }
+  .js .project .info > h2 { grid-row: auto; }
+  .links { display: grid; grid-template-columns: auto 1fr; justify-items: start; margin-top: .5em; }
+  .links .go { grid-column: 1 / -1; }
+  .js .phone { width: 27%; right: -3%; bottom: -26%; }
+  .js .tag { font-size: calc(var(--w) * .085); }
+  /* sur téléphone, l'index devient une ligne de repères */
+  .js .index { gap: clamp(.2rem, 1.2vw, .5rem); }
+  .index a { flex: 1 1 0; height: 2.75rem; padding: 0; }
+  .index a span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .index a::before { content: ""; position: absolute; inset: 50% 0 auto; height: 2px; border-radius: 2px; background: rgb(255 255 255 / .24); }
+  .index a::after { inset: 50% 0 auto; height: 2px; border-radius: 2px; background: var(--text); }
+}
+@media (max-width: 820px) and (max-height: 640px) {
+  :root { --w: min(78vw, 48svh); --cy: 27svh; }
+  h2 { font-size: 2.1rem; }
+  body { font-size: .93rem; }
+}
+@media (min-width: 821px) and (max-height: 700px) {
+  :root { --nav: 3.2rem; --w: min(58vw, 80svh); --cy: 35svh; }
+  h2 { font-size: 2.8rem; }
+  body { font-size: .95rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { scroll-behavior: auto; }
+  *, *::before, *::after { transition: none !important; }
+}
+
+/* Téléphone à gauche, quand il cacherait l'essentiel de l'écran */
+.js .phone-left .phone { right: auto; left: -5%; }

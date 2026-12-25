@@ -193,6 +193,10 @@
     if (aboutLinks.length && typeof values['features.showAboutLink'] === 'boolean') {
       aboutLinks.forEach((link) => { link.hidden = !values['features.showAboutLink']; });
     }
+    const vitrineBtn = $('btn-vitrine');
+    if (vitrineBtn && typeof values['features.showVitrine'] === 'boolean') {
+      vitrineBtn.hidden = !values['features.showVitrine'];
+    }
     const shutdownBtn = $('btn-shutdown-pc');
     if (shutdownBtn && typeof values['features.showShutdownPcButton'] === 'boolean') {
       shutdownBtn.hidden = !values['features.showShutdownPcButton'];

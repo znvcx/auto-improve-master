@@ -1416,6 +1416,7 @@ function stepSummaryOf(step, rawLog = '') {
     else if (kind === 'prs') objective = step?.prFix ? `Corriger la Pull Request #${step.prFix}` : 'Analyser les Pull Requests ouvertes sur GitHub';
     else if (kind === 'deploy') objective = 'Déployer le projet en production';
     else if (kind === 'wrapup') objective = 'Vérifier, synchroniser Git et clôturer la journée';
+    else if (kind === 'vitrine') objective = step.label || 'Mettre à jour la vitrine';
     else if (kind === 'retry') objective = 'Retenter un correctif précédemment refusé';
     else if (kind === 'task') objective = step?.label || 'Exécuter un sous-agent ciblé';
     else if (kind === 'catalog') objective = 'Exécuter une passe d’amélioration du catalogue';
@@ -2487,7 +2488,8 @@ function connectEvents() {
     updateBanner();
     renderSteps();
     renderLog();
-    if (data.step?.projectId) refreshStatus({ projectId: data.step.projectId });
+    // Une étape de la vitrine peut concerner un projet qui n’est pas dans AIM.
+    if (projectsData.some((p) => p.id === data.step?.projectId)) refreshStatus({ projectId: data.step.projectId });
     else refreshStatus();
     if (typeof refreshEngineUsages === 'function') refreshEngineUsages([data.step?.provider, data.step?.review], true);
   });
@@ -2502,6 +2504,7 @@ function connectEvents() {
     const usedEngines = queue.flatMap((s) => [s.provider, s.review]).filter(Boolean);
     if (usedEngines.length) refreshEngineUsages(usedEngines, true);
     refreshRecent();
+    document.dispatchEvent(new CustomEvent('aim:run-end', { detail: JSON.parse(e.data) }));
   });
 
   es.addEventListener('shutdown_changed', (e) => {

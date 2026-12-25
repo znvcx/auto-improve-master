@@ -94,6 +94,15 @@ test('app-config : validation, persistance, rechargement à chaud et historique/
     assert.equal(store.getPublic()['features.stopBatchDeployOnFailure'], undefined);
     assert.equal(store.get('content.deploySelectedLabel'), 'Déployer la sélection');
     assert.equal(store.getPublic()['content.deploySelectedLabel'], 'Déployer la sélection');
+    assert.equal(store.get('features.showVitrine'), true);
+    assert.equal(store.getPublic()['features.showVitrine'], true);
+    assert.equal(store.get('vitrine.browserPath'), '');
+    assert.equal(store.getPublic()['vitrine.browserPath'], undefined);
+    assert.equal(store.get('vitrine.captureWidth'), DEFAULT_CONFIG['vitrine.captureWidth']);
+    assert.equal(store.get('vitrine.settleMs'), DEFAULT_CONFIG['vitrine.settleMs']);
+    assert.equal(store.get('vitrine.captureTimeoutSec'), DEFAULT_CONFIG['vitrine.captureTimeoutSec']);
+    assert.equal(store.get('vitrine.imageQuality'), DEFAULT_CONFIG['vitrine.imageQuality']);
+    assert.equal(store.get('vitrine.verifyOnline'), true);
     assert.equal(store.get('features.allowBatchIssue'), true);
     assert.equal(store.getPublic()['features.allowBatchIssue'], true);
     assert.equal(store.get('features.batchIssueRunByDefault'), true);
