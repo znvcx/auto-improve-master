@@ -323,23 +323,23 @@ function showPass(id) {
   mapSelected = id;
   markSelected();
   const facts = [fmtDay(a.date), a.model, fmtDuration(a.durationMs), a.tokens ? `${fmtTokens(a.tokens)} tokens` : ''].filter(Boolean).join(' · ');
-  const s = a.summary || {
+  const summary = a.summary || {
     objective: stage.focus || a.label || 'Exécuter l’étape',
     achieved: a.tone === 'bad' ? 'no' : (a.tone === 'ok' ? 'yes' : (a.tone === 'now' ? 'running' : 'none')),
     achievedLabel: a.tone === 'bad' ? 'Non' : (a.tone === 'ok' ? 'Oui' : (a.tone === 'now' ? 'En cours' : 'Sans changement')),
     reason: a.tone === 'bad' ? (a.failureReason || a.detail || 'Aucune raison enregistrée.') : (a.tone === 'ok' ? '' : (a.detail || '')),
   };
-  const extraDetail = a.detail && s.reason && !s.reason.includes(a.detail) ? `<p class="muted">${esc(a.detail)}</p>` : '';
+  const extraDetail = a.detail && summary.reason && !summary.reason.includes(a.detail) ? `<p class="muted">${esc(a.detail)}</p>` : '';
   mapDetail.className = `map-detail tone-${a.tone}`;
   mapDetail.innerHTML = `<div class="map-detail-head"><h3>${esc(stage.title)}</h3><span class="row-actions">${stageIssueLink(stage)}<button type="button" class="btn btn-sm" data-detail-close>Masquer</button></span></div>
     <p class="map-outcome">${MAP_MARKS[a.tone]} ${esc(a.outcome)}</p>
     <p class="muted">${esc(a.label)} · ${esc(facts)}</p>
     <h4>Objectif initial</h4>
-    <p class="map-planned">${esc(s.objective)}</p>
+    <p class="map-planned">${esc(summary.objective)}</p>
     <h4>Objectif atteint ?</h4>
-    <p><span class="achieved-badge is-${esc(s.achieved)}">${esc(s.achievedLabel)}</span></p>
-    ${s.reason ? `<h4>Raison</h4><p class="${s.achieved === 'no' ? 'map-failure' : ''}">${esc(s.reason)}</p>${extraDetail}` : ''}
-    ${!s.reason && a.detail ? `<h4>Ce qui a été fait</h4><p>${esc(a.detail)}</p>` : ''}
+    <p><span class="achieved-badge is-${esc(summary.achieved)}">${esc(summary.achievedLabel)}</span></p>
+    ${summary.reason ? `<h4>Raison</h4><p class="${summary.achieved === 'no' ? 'map-failure' : ''}">${esc(summary.reason)}</p>${extraDetail}` : ''}
+    ${!summary.reason && a.detail ? `<h4>Ce qui a été fait</h4><p>${esc(a.detail)}</p>` : ''}
     ${a.body ? `<p class="map-body">${esc(a.body)}</p>` : ''}
     ${a.points.length ? `<h4>À relever</h4><ul>${a.points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
     ${a.logTail ? `<details><summary>Fin du journal</summary><pre class="log">${esc(a.logTail)}</pre></details>` : ''}`;
