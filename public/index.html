@@ -27,12 +27,15 @@
     <div class="top-actions">
       <span id="sse-status" class="conn" hidden>Reconnexion au serveur…</span>
       <button id="btn-refresh" type="button" class="btn btn-quiet" title="Relire Git, GitHub et les quotas">Actualiser</button>
-      <button id="btn-history" type="button" class="btn btn-quiet">Historique</button>
-      <button id="btn-vitrine" type="button" class="btn btn-quiet" title="La page publique qui présente tes projets : captures, aperçu, mise en ligne">Vitrine</button>
       <button id="btn-wrapup" type="button" class="btn btn-primary" title="Mettre à jour, commiter, pousser et déployer tous les projets, dans le bon ordre">Fin de journée</button>
       <details id="top-menu" class="top-menu">
         <summary class="btn btn-quiet top-menu-trigger" aria-haspopup="menu">Menu</summary>
         <div class="top-menu-panel" role="menu" aria-label="Menu principal">
+          <div class="top-menu-group" role="group" aria-labelledby="menu-group-projects">
+            <span id="menu-group-projects" class="top-menu-label">Projets</span>
+            <button id="btn-history" type="button" class="top-menu-item" role="menuitem">Historique</button>
+            <button id="btn-vitrine" type="button" class="top-menu-item" role="menuitem" title="La page publique qui présente tes projets : captures, aperçu, mise en ligne">Vitrine</button>
+          </div>
           <div class="top-menu-group" role="group" aria-labelledby="menu-group-settings">
             <span id="menu-group-settings" class="top-menu-label">Réglages</span>
             <button id="btn-config" type="button" class="top-menu-item" role="menuitem" title="Panneau de configuration temps réel de l’application">Paramètres</button>

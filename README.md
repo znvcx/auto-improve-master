@@ -82,7 +82,7 @@ Un problème sur un projet n'arrête que ce projet. Le bouton ne force jamais ri
 
 ### 6. Vitrine (facultatif)
 
-Le bouton **Vitrine** fabrique une page publique qui présente tes projets, avec des captures d'écran à jour. C'est un simple dossier de fichiers (HTML, CSS, images), sans serveur à installer.
+**Vitrine**, dans le **Menu** en haut à droite, fabrique une page publique qui présente tes projets, avec des captures d'écran à jour. C'est un simple dossier de fichiers (HTML, CSS, images), sans serveur à installer.
 
 1. **La page** : le nom du site, le titre et le dossier où l'écrire sur ton PC.
 2. **Projets** : ajoute ceux que tu veux montrer. Pour chacun, AIM peut photographier l'écran tout seul (il ouvre l'adresse dans un Chrome ou un Edge vierge, en version ordinateur et téléphone), ou garder une image que tu choisis.
@@ -100,7 +100,7 @@ attendre Bienvenue
 téléphone: aller /agenda
 ```
 
-AIM n'écrit que `index.html` et `assets/`, et n'efface rien sur le serveur. Pour adapter le style, crée `assets/perso.css` dans le dossier du site. Pour masquer le bouton : **Menu**, **Paramètres**, « Afficher la vitrine ».
+AIM n'écrit que `index.html` et `assets/`, et n'efface rien sur le serveur. Pour adapter le style, crée `assets/perso.css` dans le dossier du site. Pour retirer cette entrée du menu : **Menu**, **Paramètres**, « Afficher la vitrine ».
 
 ---
 

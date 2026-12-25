@@ -776,11 +776,6 @@ body.hide-step-summary .log-summary { display: none; }
   .pools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-@media (max-width: 480px) {
-  .top-actions { gap: 0; }
-  .top-actions .btn { padding: .3rem .32rem; font-size: .8rem; }
-}
-
 @media (max-width: 620px) {
   .project-row { grid-template-columns: auto minmax(0, 1fr) auto; }
   .row-actions { grid-column: 2 / -1; justify-content: flex-start; }
