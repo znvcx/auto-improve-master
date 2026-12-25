@@ -97,3 +97,54 @@ test('spawnDetachedServer lance node en arrière-plan sans rouvrir le navigateur
   assert.equal(spawnCalls[0].opts.env.AIM_NO_OPEN, '1');
   assert.equal(spawnCalls[0].opts.env.PORT, '4100');
 });
+
+test('stopActiveChild tue tous les processus parallèles et supprime leurs verrous sans doublon', async () => {
+  const killed = [];
+  const unlocked = [];
+  const child1 = { pid: 101, kill: (sig) => killed.push([101, sig]) };
+  const child2 = { pid: 202, kill: (sig) => killed.push([202, sig]) };
+  await stopActiveChild(
+    child2,
+    { projectId: 'p2', projectPath: '/repo/p2', kind: 'issues' },
+    {
+      platform: 'linux',
+      activeChildren: [child1, child2],
+      activeSteps: [
+        { projectId: 'p1', projectPath: '/repo/p1', kind: 'catalog' },
+        { projectId: 'p2', projectPath: '/repo/p2', kind: 'issues' },
+        { projectId: 'p3', projectPath: '/repo/p3', kind: 'prs' },
+      ],
+      removeRunLock: async (p) => { unlocked.push(p); },
+    },
+  );
+  assert.deepEqual(killed, [[101, 'SIGKILL'], [202, 'SIGKILL']]);
+  assert.deepEqual(unlocked, ['/repo/p1', '/repo/p2']);
+});
+
+test('shutdownServer attend la sauvegarde asynchrone et arrête le battement SSE', async () => {
+  const events = [];
+  let heartbeatCleared = false;
+  const sseHeartbeatTimer = setInterval(() => { heartbeatCleared = false; }, 10_000);
+  const originalClearInterval = globalThis.clearInterval;
+  let clearedCount = 0;
+  globalThis.clearInterval = (id) => {
+    if (id === sseHeartbeatTimer) heartbeatCleared = true;
+    clearedCount += 1;
+    return originalClearInterval(id);
+  };
+  try {
+    await shutdownServer({
+      sseHeartbeatTimer,
+      persistRun: async () => {
+        await new Promise((r) => setTimeout(r, 15));
+        events.push('persistRun:done');
+      },
+      allowSleep: () => events.push('allowSleep'),
+    });
+  } finally {
+    globalThis.clearInterval = originalClearInterval;
+  }
+  assert.equal(heartbeatCleared, true);
+  assert.equal(clearedCount, 1);
+  assert.deepEqual(events, ['persistRun:done', 'allowSleep']);
+});

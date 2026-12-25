@@ -1427,6 +1427,32 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, { ok: true });
   }
 
+  function runningStepsForCleanup() {
+    const running = state.queue.filter((s) => s.status === 'running');
+    if (running.length === 0 && state.activeStepIndex >= 0 && state.queue[state.activeStepIndex]) {
+      running.push(state.queue[state.activeStepIndex]);
+    }
+    return running;
+  }
+
+  function shutdownActiveServer() {
+    return shutdownServer({
+      server,
+      clients,
+      saveTimer,
+      pilotTimer,
+      sseHeartbeatTimer,
+      persistRun: () => (state.running && state.runId ? persistRun(false) : undefined),
+      allowSleep,
+      activeChild: state.activeChild,
+      activeChildren: state.activeChildren.values(),
+      activeStep: state.queue[state.activeStepIndex],
+      activeSteps: runningStepsForCleanup(),
+      runSync,
+      removeRunLock,
+    });
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/server/stop') {
     const body = await readJsonBody(req, res);
     if (!body) return;
@@ -1435,18 +1461,7 @@ async function handleRequest(req, res) {
     state.stopRequested = true;
     sendJson(res, 200, { ok: true });
     setTimeout(async () => {
-      await shutdownServer({
-        server,
-        clients,
-        saveTimer,
-        pilotTimer,
-        persistRun: () => { if (state.running && state.runId) persistRun(false); },
-        allowSleep,
-        activeChild: state.activeChild,
-        activeStep: state.queue[state.activeStepIndex],
-        runSync,
-        removeRunLock,
-      });
+      await shutdownActiveServer();
       process.exit(0);
     }, 50).unref();
     return;
@@ -1461,18 +1476,7 @@ async function handleRequest(req, res) {
     const nextPort = Number(process.env.PORT || PORT);
     sendJson(res, 200, { ok: true, bootId: SERVER_BOOT_ID, port: nextPort });
     setTimeout(async () => {
-      await shutdownServer({
-        server,
-        clients,
-        saveTimer,
-        pilotTimer,
-        persistRun: () => { if (state.running && state.runId) persistRun(false); },
-        allowSleep,
-        activeChild: state.activeChild,
-        activeStep: state.queue[state.activeStepIndex],
-        runSync,
-        removeRunLock,
-      });
+      await shutdownActiveServer();
       spawnDetachedServer({
         execPath: process.execPath,
         entryFile: fileURLToPath(import.meta.url),
@@ -1485,7 +1489,7 @@ async function handleRequest(req, res) {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/run') {
-    if (state.running || state.starting || state.maintenance) {
+    if (state.running || state.starting || state.maintenance || shuttingDown) {
       return sendJson(res, 409, { error: 'Une opération est déjà en cours.' });
     }
     if (state.shutdownPending) {
@@ -1531,11 +1535,7 @@ async function handleRequest(req, res) {
     if (body.force) {
       const children = new Set([...state.activeChildren.values(), ...(state.activeChild ? [state.activeChild] : [])]);
       for (const child of children) killChildProcess(child);
-      const runningSteps = state.queue.filter((s) => s.status === 'running');
-      if (runningSteps.length === 0 && state.activeStepIndex >= 0 && state.queue[state.activeStepIndex]) {
-        runningSteps.push(state.queue[state.activeStepIndex]);
-      }
-      for (const activeStep of runningSteps) {
+      for (const activeStep of runningStepsForCleanup()) {
         if (activeStep?.projectPath && activeStep.kind !== 'prs' && activeStep.kind !== 'deploy') {
           await removeRunLock(activeStep.projectPath).catch((err) => {
             console.error(`Impossible de supprimer le verrou d'exécution de ${activeStep.projectId} :`, err);
@@ -1672,24 +1672,21 @@ async function handleRequest(req, res) {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/tool-update/restart') {
-    if (state.running || state.starting || state.maintenance) {
+    if (state.running || state.starting || state.maintenance || shuttingDown) {
       return sendJson(res, 409, { error: 'Impossible pendant une exécution ou une opération de maintenance.' });
     }
+    shuttingDown = true;
     sendJson(res, 200, { ok: true, restarting: true });
-    setTimeout(() => {
-      server.close(() => {
-        const child = spawn(process.execPath, ['server.mjs', '--no-open'], {
-          cwd: HERE,
-          detached: true,
-          stdio: 'ignore',
-          env: { ...process.env, AIM_NO_OPEN: '1' },
-          windowsHide: true,
-        });
-        child.unref();
-        process.exit(0);
+    setTimeout(async () => {
+      await shutdownActiveServer();
+      spawnDetachedServer({
+        execPath: process.execPath,
+        entryFile: fileURLToPath(import.meta.url),
+        cwd: HERE,
+        env: process.env,
       });
-      setTimeout(() => process.exit(0), 2000).unref();
-    }, 250);
+      process.exit(0);
+    }, 50).unref();
     return;
   }
 
