@@ -1348,10 +1348,13 @@ function renderRecent() {
       : r.failedCount > 0
       ? `<span class="bad">${r.failedCount} échec${r.failedCount > 1 ? 's' : ''}</span>`
       : `<span class="ok">Sans échec</span>`;
+    const counts = typeof r.achievedCount === 'number'
+      ? `${r.achievedCount} atteint${r.achievedCount > 1 ? 's' : ''}${r.notAchievedCount > 0 ? `, ${r.notAchievedCount} non atteint${r.notAchievedCount > 1 ? 's' : ''}` : ''} sur ${r.stepsCount} étape${r.stepsCount > 1 ? 's' : ''}`
+      : `${r.commitsCount} succès sur ${r.stepsCount} étape${r.stepsCount > 1 ? 's' : ''}`;
     const date = new Date(r.finishedAt).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
     return `<li class="recent"><button type="button" data-load-run="${esc(r.id)}">
       <strong>${esc(r.projects.join(', '))}</strong>${result}
-      <small>${esc(date)} · ${r.commitsCount} succès sur ${r.stepsCount} étape${r.stepsCount > 1 ? 's' : ''}, ${fmtDuration(r.durationMs) || '0s'}${tokens ? `, ${fmtTokens(tokens)} tokens` : ''}</small>
+      <small>${esc(date)} · ${counts}, ${fmtDuration(r.durationMs) || '0s'}${tokens ? `, ${fmtTokens(tokens)} tokens` : ''}</small>
     </button></li>`;
   }).join('');
   return `<li class="muted">Derniers cycles (clique pour revoir le journal)</li>${rows}`;
@@ -1390,6 +1393,53 @@ function renderStepIssue(step) {
     : `<span class="muted">${label}</span>`;
 }
 
+function stepSummaryOf(step, rawLog = '') {
+  if (step?.summary && step.summary.objective && step.summary.achievedLabel) {
+    return step.summary;
+  }
+  const log = String(rawLog || '');
+  const head = log.slice(0, 2500);
+  const objMatch = head.match(/^Objectif\s*:\s*(.+)$/m);
+  let objective = objMatch?.[1]?.trim() || '';
+  if (!objective) {
+    const h = head.match(/^=== .*: ((?:tâche|sous-agent) \d+\/\d+|issue #\d+) ===\s*\n\[([^\]\n]*)\] ([^\n]*)/m);
+    if (h) {
+      const issue = h[1].match(/#(\d+)/)?.[1];
+      const title = h[3].replace(/\s*\(zone sensible[^)]*\)\s*$/, '').trim();
+      objective = issue ? `Résoudre l’issue #${issue} : ${title}` : title;
+    }
+  }
+  if (!objective) {
+    const kind = step?.kind;
+    if (kind === 'issue') objective = step?.issueNumber ? `Résoudre l’issue GitHub #${step.issueNumber}` : (step?.label || 'Résoudre une issue GitHub');
+    else if (kind === 'issues') objective = 'Corriger une issue GitHub ouverte (auto-improve)';
+    else if (kind === 'prs') objective = step?.prFix ? `Corriger la Pull Request #${step.prFix}` : 'Analyser les Pull Requests ouvertes sur GitHub';
+    else if (kind === 'deploy') objective = 'Déployer le projet en production';
+    else if (kind === 'wrapup') objective = 'Vérifier, synchroniser Git et clôturer la journée';
+    else if (kind === 'retry') objective = 'Retenter un correctif précédemment refusé';
+    else if (kind === 'task') objective = step?.label || 'Exécuter un sous-agent ciblé';
+    else if (kind === 'catalog') objective = 'Exécuter une passe d’amélioration du catalogue';
+    else objective = step?.label || 'Exécuter l’étape';
+  }
+  const status = step?.status || 'pending';
+  const outcome = String(step?.outcome || '').trim().toLowerCase();
+  const detail = String(step?.detail || '').trim();
+  if (status === 'pending') return { objective, achieved: 'pending', achievedLabel: 'En attente', reason: '' };
+  if (status === 'running') return { objective, achieved: 'running', achievedLabel: 'En cours', reason: '' };
+  if (status === 'skipped') return { objective, achieved: 'skipped', achievedLabel: 'Ignoré', reason: detail || 'Étape ignorée avant exécution.' };
+  if (status === 'failed' || outcome === 'échec' || outcome === 'interrompu') {
+    const logErr = log.length > 4000 ? log.slice(-4000) : log;
+    const errLine = logErr.split('\n').map((l) => l.trim()).reverse().find((l) => /^(Erreur\s*:|Refusé par|.*en échec\s*:|.*retour arrière\.|⏱ Délai dépassé)/i.test(l)) || '';
+    return { objective, achieved: 'no', achievedLabel: 'Non', reason: detail || errLine || 'Échec sans détail enregistré.' };
+  }
+  if (outcome === 'partiel') return { objective, achieved: 'partial', achievedLabel: 'Partiellement', reason: detail || 'Seule une partie de l’objectif a été réalisée.' };
+  if (['rien à faire', 'aucun changement', 'inchangé', 'déjà fait', 'aucune issue'].includes(outcome)) {
+    return { objective, achieved: 'none', achievedLabel: 'Sans changement', reason: detail || 'Rien à traiter.' };
+  }
+  if (outcome === 'simulation') return { objective, achieved: 'yes', achievedLabel: 'Oui (simulation)', reason: '' };
+  return { objective, achieved: 'yes', achievedLabel: 'Oui', reason: '' };
+}
+
 function renderSteps() {
   logZone.hidden = queue.length === 0;
   stepsList.classList.toggle('is-history', queue.length === 0);
@@ -1415,10 +1465,18 @@ function renderSteps() {
           : `<button type="button" class="btn btn-danger btn-sm" data-remove-lock="${esc(step.projectId)}">Déverrouiller</button>`;
       }
       const issueLink = renderStepIssue(step);
+      const summary = stepSummaryOf(step, logsByStep[step.id] || '');
       const detail = [step.detail || (step.status === 'running' ? 'Exécution…' : ''), step.model].filter(Boolean).join(' · ');
+      const summaryHtml = `<div class="step-summary">
+          <div class="step-summary-row"><span class="step-summary-k">Objectif</span><span class="step-summary-v">${esc(summary.objective)}</span></div>
+          <div class="step-summary-row"><span class="step-summary-k">Atteint</span><span class="achieved-badge is-${esc(summary.achieved)}">${esc(summary.achievedLabel)}</span></div>
+          ${summary.reason ? `<div class="step-summary-row is-reason"><span class="step-summary-k">Raison</span><span class="step-summary-v">${esc(summary.reason)}</span></div>` : ''}
+        </div>`;
       return `<li class="step ${step.id === selectedStepId ? 'is-selected' : ''} ${step.status === 'running' ? 'is-running' : ''}">
-        <button type="button" class="step-open" data-step-id="${esc(step.id)}" title="${esc(step.detail || '')}">
-          <span><strong>${esc(step.projectName)}</strong> ${esc(step.label)}</span><span>${esc(detail)}</span>
+        <button type="button" class="step-open" data-step-id="${esc(step.id)}" title="${esc(step.detail || summary.objective)}">
+          <span><strong>${esc(step.projectName)}</strong> ${esc(step.label)}</span>
+          <span class="step-meta">${esc(detail)}</span>
+          ${summaryHtml}
         </button>
         <span class="step-end">${issueLink}${lock}<span>${fmtDuration(step.durationMs)}</span><span class="${tone}">${esc(label)}</span></span>
       </li>`;
@@ -1531,22 +1589,37 @@ function formatSingleLogLine(line) {
 let logPrefixCache = { viewKey: '', prefixRaw: '', prefixHtml: '', prefixLines: 0 };
 
 function formatLogHtml(rawText, viewKey = '') {
-  const summary = extractLogSummary(rawText);
   const banners = [];
-  if (summary.title || summary.objective) {
-    const head = [summary.title, summary.areaLine].filter(Boolean).join(' — ');
+  const step = viewKey && viewKey !== '__all__' ? queue.find((s) => s.id === viewKey) : null;
+  if (step) {
+    const s = stepSummaryOf(step, rawText);
+    const toneClass = s.achieved === 'no'
+      ? 'log-banner-err'
+      : (s.achieved === 'yes' ? 'log-banner-ok' : 'log-banner-info');
     banners.push(
-      `<div class="log-banner log-banner-info">`
-      + (head ? `<strong>${esc(head)}</strong>` : '')
-      + (summary.objective ? `<div class="log-banner-sub">Objectif : ${esc(summary.objective)}</div>` : '')
+      `<div class="log-banner log-summary ${toneClass}">`
+      + `<div class="log-summary-row"><strong>Objectif initial :</strong> ${esc(s.objective)}</div>`
+      + `<div class="log-summary-row"><strong>Objectif atteint ?</strong> <span class="achieved-badge is-${esc(s.achieved)}">${esc(s.achievedLabel)}</span></div>`
+      + (s.reason ? `<div class="log-summary-row"><strong>Raison :</strong> ${esc(s.reason)}</div>` : '')
       + `</div>`,
     );
-  }
-  if (summary.outcome === 'échec' || (!summary.outcome && summary.errorLine)) {
-    const reason = summary.detail || summary.errorLine || 'La tâche s’est terminée en échec.';
-    banners.push(`<div class="log-banner log-banner-err"><strong>Échec</strong> : ${esc(reason)}</div>`);
-  } else if (['commit', 'constats', 'déployé'].includes(summary.outcome)) {
-    banners.push(`<div class="log-banner log-banner-ok"><strong>${esc(summary.outcome)}</strong>${summary.detail ? ` — ${esc(summary.detail)}` : ''}</div>`);
+  } else {
+    const summary = extractLogSummary(rawText);
+    if (summary.title || summary.objective) {
+      const head = [summary.title, summary.areaLine].filter(Boolean).join(' — ');
+      banners.push(
+        `<div class="log-banner log-banner-info">`
+        + (head ? `<strong>${esc(head)}</strong>` : '')
+        + (summary.objective ? `<div class="log-banner-sub">Objectif : ${esc(summary.objective)}</div>` : '')
+        + `</div>`,
+      );
+    }
+    if (summary.outcome === 'échec' || (!summary.outcome && summary.errorLine)) {
+      const reason = summary.detail || summary.errorLine || 'La tâche s’est terminée en échec.';
+      banners.push(`<div class="log-banner log-banner-err"><strong>Échec</strong> : ${esc(reason)}</div>`);
+    } else if (['commit', 'constats', 'déployé'].includes(summary.outcome)) {
+      banners.push(`<div class="log-banner log-banner-ok"><strong>${esc(summary.outcome)}</strong>${summary.detail ? ` — ${esc(summary.detail)}` : ''}</div>`);
+    }
   }
 
   // Au-delà de ~200 ko, on échappe directement pour garder un affichage fluide.
@@ -2277,7 +2350,7 @@ async function openHistoryModal() {
           <strong>${esc(new Date(r.finishedAt).toLocaleString('fr-FR'))} · ${esc(r.projects.join(', '))}</strong>
           <button type="button" class="btn btn-sm" data-load-run="${esc(r.id)}" ${isRunning ? 'disabled' : ''}>Revoir</button>
         </div>
-        <span class="muted">${r.stepsCount} étape(s), ${r.commitsCount} succès, ${r.failedCount} échec(s), ${fmtDuration(r.durationMs) || '0s'}</span>
+        <span class="muted">${r.stepsCount} étape(s), ${typeof r.achievedCount === 'number' ? `${r.achievedCount} objectif(s) atteint(s), ${r.notAchievedCount} non atteint(s)` : `${r.commitsCount} succès, ${r.failedCount} échec(s)`}, ${fmtDuration(r.durationMs) || '0s'}</span>
         <div class="card-line muted">${tokenSummary(r.tokenUsageByModel)}</div>
       </article>`).join('');
 }

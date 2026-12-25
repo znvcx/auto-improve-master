@@ -200,6 +200,9 @@
     if (typeof values['features.showDeployButton'] === 'boolean') {
       document.body.classList.toggle('hide-deploy-buttons', !values['features.showDeployButton']);
     }
+    if (typeof values['features.showStepSummary'] === 'boolean') {
+      document.body.classList.toggle('hide-step-summary', !values['features.showStepSummary']);
+    }
     const newProjectBtn = $('btn-new-project');
     if (newProjectBtn) {
       if (typeof values['features.showNewProjectButton'] === 'boolean') {

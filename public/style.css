@@ -599,6 +599,61 @@ a.btn-primary { color: var(--accent-ink); }
 .step-open { border: 0; background: none; text-align: left; padding: 0; min-width: 0; display: block; width: 100%; }
 .step-open span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .step-open span + span { font-size: .78rem; color: var(--muted); }
+.step-open .step-summary {
+  margin-top: .28rem;
+  display: grid;
+  gap: .16rem;
+  font-size: .76rem;
+  line-height: 1.3;
+  color: var(--muted);
+}
+.step-open .step-summary-row {
+  display: flex;
+  align-items: baseline;
+  gap: .4rem;
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+}
+.step-open .step-summary-k {
+  display: inline;
+  flex: none;
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 3.6rem;
+}
+.step-open .step-summary-v {
+  white-space: normal;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  color: var(--muted);
+}
+.step-open .step-summary-row.is-reason .step-summary-v { color: var(--bad); }
+.step-open .achieved-badge,
+.achieved-badge {
+  display: inline-flex;
+  align-items: center;
+  overflow: visible;
+  padding: .05rem .42rem;
+  border-radius: 999px;
+  font-size: .72rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  background: var(--sunken);
+  color: var(--muted);
+}
+.achieved-badge.is-yes { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+.achieved-badge.is-no { background: color-mix(in srgb, var(--bad) 16%, transparent); color: var(--bad); }
+.achieved-badge.is-partial { background: color-mix(in srgb, #d97706 18%, transparent); color: #b45309; }
+.achieved-badge.is-running { background: var(--accent-soft); color: var(--accent); }
+.achieved-badge.is-none, .achieved-badge.is-skipped, .achieved-badge.is-pending { background: var(--sunken); color: var(--muted); }
+.log-summary { display: grid; gap: .22rem; }
+.log-summary-row { white-space: normal; }
+body.hide-step-summary .step-summary,
+body.hide-step-summary .log-summary { display: none; }
 .step.is-selected { border-color: var(--accent); background: var(--accent-soft); }
 .step.is-running { border-color: var(--accent); }
 .step-end { display: flex; align-items: center; gap: .5rem; font-size: .8rem; font-weight: 600; color: var(--muted); }

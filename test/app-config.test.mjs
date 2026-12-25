@@ -104,6 +104,8 @@ test('app-config : validation, persistance, rechargement à chaud et historique/
     assert.equal(store.getPublic()['behavior.batchIssueLabel'], undefined);
     assert.equal(store.get('behavior.batchIssueMaxProjects'), 10);
     assert.equal(store.getPublic()['behavior.batchIssueMaxProjects'], 10);
+    assert.equal(store.get('features.showStepSummary'), true);
+    assert.equal(store.getPublic()['features.showStepSummary'], true);
     const unsubscribe = store.onChange(() => { notified += 1; });
 
     // Validation stricte

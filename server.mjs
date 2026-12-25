@@ -18,6 +18,7 @@ import { securityHeaders, validateRequestSecurity } from './lib/http-security.mj
 import { ideaTitle, parseIssueNumberFromUrl, sanitizeIssueLabel, validateIdeaText } from './lib/idea.mjs';
 import { allowSleep, keepAwake } from './lib/keep-awake.mjs';
 import { buildMap } from './lib/mindmap.mjs';
+import { buildStepSummary } from './lib/step-summary.mjs';
 import { handleNativeLaunch } from './lib/native-launch.mjs';
 import { deletePatch, readPatch } from './lib/patches.mjs';
 import {
@@ -377,11 +378,16 @@ function setActiveChild(child, stepId = null) {
   else state.activeChildren.delete(stepId);
 }
 
+function emitStepEnd(step) {
+  step.summary = buildStepSummary(step, state.logsByStep[step.id] || '');
+  broadcast('step_end', { index: state.queue.indexOf(step), step });
+}
+
 function markStepCancelled(step) {
   step.status = 'skipped';
   step.outcome = 'annulé';
   step.detail = "Arrêt demandé par l'utilisateur";
-  broadcast('step_end', { index: state.queue.indexOf(step), step });
+  emitStepEnd(step);
 }
 
 function runnerSupports(projectPath, marker) {
@@ -407,7 +413,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     step.status = 'skipped';
     step.outcome = 'rien à faire';
     step.detail = 'Plus aucune issue ouverte à traiter';
-    broadcast('step_end', { index: state.queue.indexOf(step), step });
+    emitStepEnd(step);
     return;
   }
 
@@ -421,7 +427,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     step.status = 'skipped';
     step.outcome = 'quota épuisé';
     step.detail = 'Plus de tokens sur aucun moteur';
-    broadcast('step_end', { index: state.queue.indexOf(step), step });
+    emitStepEnd(step);
     return;
   }
 
@@ -431,7 +437,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     step.status = 'skipped';
     step.outcome = 'quota épuisé';
     step.detail = `${PROVIDER_LABELS[spentEngine] || spentEngine} : ${exhaustedEngines.get(spentEngine) || 'quota épuisé'}`;
-    broadcast('step_end', { index: state.queue.indexOf(step), step });
+    emitStepEnd(step);
     return;
   }
 
@@ -449,7 +455,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     step.status = 'failed';
     step.outcome = 'échec';
     step.detail = 'Projet introuvable';
-    broadcast('step_end', { index: state.queue.indexOf(step), step });
+    emitStepEnd(step);
     return;
   }
 
@@ -497,7 +503,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
         step.status = 'failed';
         step.outcome = 'échec';
         step.detail = branchCheck.error;
-        broadcast('step_end', { index: state.queue.indexOf(step), step });
+        emitStepEnd(step);
         return;
       }
       if (branchCheck.switched) {
@@ -515,7 +521,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
         step.status = 'failed';
         step.outcome = 'échec';
         step.detail = detail;
-        broadcast('step_end', { index: state.queue.indexOf(step), step });
+        emitStepEnd(step);
         return;
       }
 
@@ -591,7 +597,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     const idx = state.queue.indexOf(step);
     if (run) run.afterStep(step, await allUsages(true), state.logsByStep[step.id] || '');
     else await pilotRedo(step, idx).catch((err) => console.error('Pilote :', err));
-    broadcast('step_end', { index: state.queue.indexOf(step), step });
+    emitStepEnd(step);
   } finally {
     state.activeChildren.delete(step.id);
   }
@@ -684,7 +690,7 @@ async function executeDeployBatch(items) {
         step.status = 'skipped';
         step.outcome = 'annulé';
         step.detail = abortedReason || 'Arrêt demandé';
-        broadcast('step_end', { index: i, step });
+        emitStepEnd(step);
         continue;
       }
 
@@ -716,7 +722,7 @@ async function executeDeployBatch(items) {
       step.outcome = res.outcome;
       step.detail = res.detail;
       step.status = res.outcome === 'échec' ? 'failed' : 'done';
-      broadcast('step_end', { index: i, step });
+      emitStepEnd(step);
 
       if (res.outcome === 'échec' && stopOnFailure() && i < items.length - 1) {
         abortedReason = `Interrompu après l’échec de ${project.name}`;
@@ -778,7 +784,7 @@ async function executeWrapup(items) {
       step.outcome = res.outcome;
       step.detail = res.detail;
       step.status = res.outcome === 'échec' ? 'failed' : res.outcome === 'annulé' ? 'skipped' : 'done';
-      broadcast('step_end', { index: i, step });
+      emitStepEnd(step);
     }
   } finally {
     state.activeStepIndex = -1;
@@ -1109,6 +1115,9 @@ async function handleRequest(req, res) {
     const runId = url.pathname.slice('/api/history/'.length);
     const run = await getRun(RUNS_DIR, runId);
     if (!run) return sendJson(res, 404, { error: 'Historique introuvable.' });
+    for (const s of run.queue || []) {
+      if (!s.summary) s.summary = buildStepSummary(s, run.logsByStep?.[s.id] || '');
+    }
     return sendJson(res, 200, { run });
   }
 
