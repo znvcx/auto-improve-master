@@ -317,3 +317,8 @@ test('handleSetupRoute POST /api/setup/project valide l’entrée avant de modif
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('setup.js : viewProjects échappe p.workflow avec esc()', () => {
+  const src = fs.readFileSync(path.join(import.meta.dirname, '..', 'public', 'setup.js'), 'utf8');
+  assert.match(src, /GitHub Actions\$\{p\.workflow \? ` \(\$\{esc\(p\.workflow\)\}\)` : ''\}/);
+});

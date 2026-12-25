@@ -393,7 +393,7 @@ function viewProjects() {
     <li class="su-project" data-id="${esc(p.id)}">
       <span class="su-color" style="background:${esc(p.color)}"></span>
       <div class="su-item-main">
-        <strong>${esc(p.name)}</strong> <span class="muted">branche ${esc(p.branch)}${p.deployType !== 'none' ? ` · déploiement ${p.deployType === 'yunohost' ? 'YunoHost' : `GitHub Actions${p.workflow ? ` (${p.workflow})` : ''}`}` : ''}</span>
+        <strong>${esc(p.name)}</strong> <span class="muted">branche ${esc(p.branch)}${p.deployType !== 'none' ? ` · déploiement ${p.deployType === 'yunohost' ? 'YunoHost' : `GitHub Actions${p.workflow ? ` (${esc(p.workflow)})` : ''}`}` : ''}</span>
         <small class="muted su-path">${esc(p.path)}</small>
         <div>${runnerLine(p)}</div>
       </div>
