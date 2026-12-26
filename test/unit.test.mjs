@@ -775,6 +775,58 @@ test('getProjectStatus reads tasks, state, lock, and package version for existin
   }
 });
 
+test('getProjectStatus ne conserve pas retrying/tried obsolètes dans le cache GitHub', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-project-cache-'));
+  const git = (args) => execFileSync('git', args, { cwd: tmpDir, stdio: 'ignore' });
+  const exec = childProcess.execFile;
+  const fakeExec = t.mock.method(childProcess, 'execFile', (cmd, args, options, cb) => {
+    if (cmd !== 'gh') return exec(cmd, args, options, cb);
+    const out = args[0] === 'issue'
+      ? JSON.stringify([{ number: 7, title: 'Bug', labels: [{ name: 'source:auto-improve' }], url: 'https://example.test/7' }])
+      : '[]';
+    queueMicrotask(() => cb(null, out, ''));
+  });
+  syncBuiltinESMExports();
+  try {
+    git(['init', '-b', 'main']);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), 'hello\n', 'utf8');
+    git(['add', 'README.md']);
+    git(['commit', '-m', 'init']);
+    fs.mkdirSync(path.join(tmpDir, 'scripts', 'auto-improve'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'scripts', 'auto-improve', 'run.mjs'), '', 'utf8');
+    fs.mkdirSync(path.join(tmpDir, '.auto-improve'), { recursive: true });
+
+    const stateFile = path.join(tmpDir, '.auto-improve', 'state.json');
+    fs.writeFileSync(stateFile, JSON.stringify({
+      next: 0,
+      history: [{ id: 'issue-7', outcome: 'échec', detail: 'tests' }],
+    }), 'utf8');
+
+    const project = { id: 'cache-test', name: 'Cache', path: tmpDir };
+    const first = await getProjectStatus(project, {}, { cacheTtlMs: 60000 });
+    assert.ok(first.openIssues[0].retrying);
+    assert.equal(first.openIssues[0].tried, undefined);
+
+    fs.writeFileSync(stateFile, JSON.stringify({
+      next: 0,
+      history: [
+        { id: 'issue-7', outcome: 'échec', detail: 'tests' },
+        { id: 'issue-7', outcome: 'commit', detail: 'fix' },
+      ],
+    }), 'utf8');
+
+    const second = await getProjectStatus(project, {}, { cacheTtlMs: 60000 });
+    assert.equal(second.openIssues[0].retrying, undefined);
+    assert.equal(second.openIssues[0].tried?.outcome, 'commit');
+  } finally {
+    fakeExec.mock.restore();
+    syncBuiltinESMExports();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('getGitStatus counts ahead commits and caps recentCommits, and ensureMainBranch fails if main is absent', async () => {
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-git-ahead-'));
   const remoteDir = path.join(baseDir, 'remote.git');
