@@ -80,7 +80,7 @@ for (const [kind, ghOk, outcome] of [
       extrait(serveur, 'function emitStepEnd(', 'function runnerSupports(')
       + extrait(serveur, 'async function runSingleStep(', 'async function executeQueue(')
       + '\nrunSingleStep(step, [projet], new Set())', {
-        step, projet, state, buildStepSummary, exhaustedEngines: new Map(), pilotStep: async () => true, persistRun() {},
+        step, projet, state, buildStepSummary, exhaustedEngines: new Map(), pilotStep: async () => true, persistRun() {}, allowedStep: () => true, runnerSupports: () => false,
         ensureWorkBranch: async () => ({ ok: true }), workBranch: () => 'main',
         USAGE_MARKER: 'USAGE', QUOTA_MARKER: 'QUOTA',
         async spawnStreaming(_cmd, _args, _path, { onData }) {

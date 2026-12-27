@@ -16,6 +16,7 @@ const shutdownInput = $('shutdown');
 const keepAwakeInput = $('keep-awake');
 const reviewInput = $('review');
 const reviewProviderInput = $('review-provider');
+const reviewModelInput = $('review-model');
 const untilTypeInput = $('until-type');
 const untilAtInput = $('until-at');
 const untilWindowInput = $('until-window');
@@ -127,6 +128,10 @@ const POOLS = [
   { key: 'agy', name: 'Gemini (AGY)', via: 'agy', provider: 'agy' },
   { key: 'codex', name: 'ChatGPT', via: 'codex', provider: 'codex' },
 ];
+let allowedPools = POOLS;
+let reviewProviderChoice = prefs.reviewProvider;
+let reviewModelChoice = prefs.reviewModel;
+let reviewDefaults = {};
 const modelByPool = { ...(prefs.models || {}) };
 // Modèles entre lesquels répartir le travail ; actif à partir de deux.
 let team = Array.isArray(prefs.team) ? prefs.team.filter((m) => POOLS.some((p) => p.key === m?.pool) && m.model) : [];
@@ -141,8 +146,7 @@ if (prefs.bypassPipeline !== undefined && bypassPipelineInput) bypassPipelineInp
 if (prefs.runPrs !== undefined) runPrsInput.checked = prefs.runPrs;
 
 reviewInput.checked = Boolean(prefs.review);
-reviewProviderInput.value = prefs.reviewProvider || '';
-reviewProviderInput.hidden = !reviewInput.checked;
+
 
 /* Prochaine occurrence de l'heure mémorisée (07:00 par défaut), au format du champ datetime-local. */
 function nextClock(clock = '07:00') {
@@ -217,7 +221,8 @@ function savePrefs() {
       runPrs: runPrsInput.checked,
       overrides: perProjectOverrides,
       review: reviewInput.checked,
-      reviewProvider: reviewProviderInput.value,
+      reviewProvider: reviewProviderChoice,
+      reviewModel: reviewModelChoice,
       untilType: untilTypeInput.value,
       untilWindow: untilWindowInput.value,
       untilClock: untilAtInput.value.slice(11, 16) || undefined,
@@ -475,7 +480,7 @@ function currentModel() {
 
 /* La répartition choisie, sans les modèles qui ne sont plus proposés. */
 function teamMembers() {
-  return team.filter((m) => modelsOfPool(m.pool).length === 0 || modelsOfPool(m.pool).some((x) => x.id === m.model));
+  return team.filter((m) => allowedPools.some((p) => p.key === m.pool)).filter((m) => modelsOfPool(m.pool).length === 0 || modelsOfPool(m.pool).some((x) => x.id === m.model));
 }
 
 function memberName({ pool: key, model }) {
@@ -494,6 +499,39 @@ function renderTeamRow() {
   return `<div class="picker-row"><span title="Les étapes du cycle sont confiées à tour de rôle aux modèles ajoutés">Répartir</span><div class="chips">${chips}${add}${note}</div></div>`;
 }
 
+function renderReview() {
+  const candidates = allowedPools.filter((p) => p.key !== pool);
+  reviewInput.disabled = candidates.length === 0;
+  reviewProviderInput.hidden = !reviewInput.checked || reviewInput.disabled;
+  const requested = reviewProviderChoice ?? reviewDefaults.provider;
+  const auto = candidates[0];
+  reviewProviderInput.innerHTML = '<option value="">Automatique</option>' + candidates
+    .map((p) => '<option value="' + esc(p.provider) + '">' + esc(p.name) + '</option>').join('');
+  reviewProviderInput.value = candidates.some((p) => p.key === requested) ? requested : '';
+  const reviewer = reviewProviderInput.value || auto?.key;
+  const models = reviewer ? modelsOfPool(reviewer) : [];
+  $('review-model-field').hidden = reviewProviderInput.hidden || models.length === 0;
+  const wanted = reviewer === requested ? (reviewModelChoice ?? reviewDefaults.model) : '';
+  reviewModelInput.innerHTML = models.map((m) => '<option value="' + esc(m.id) + '">' + esc(m.label) + '</option>').join('');
+  reviewModelInput.value = models.some((m) => m.id === wanted) ? wanted
+    : (models.find((m) => m.id === availableModels.defaults?.[reviewer])?.id || models[0]?.id || '');
+  reviewModelInput.dataset.provider = reviewer || '';
+}
+
+for (const input of [reviewInput, reviewProviderInput, reviewModelInput]) {
+  input.addEventListener('change', () => {
+    if (input === reviewProviderInput) {
+      reviewProviderChoice = input.value;
+      reviewModelChoice = '';
+    } else if (input === reviewModelInput) {
+      reviewProviderChoice = input.dataset.provider;
+      reviewModelChoice = input.value;
+    }
+    renderReview();
+    savePrefs();
+  });
+}
+
 function engineChoice() {
   const members = teamMembers();
   const engines = members.length > 1
@@ -503,8 +541,9 @@ function engineChoice() {
     provider: engines?.[0].provider ?? POOLS.find((p) => p.key === pool).provider,
     model: engines?.[0].model ?? currentModel(),
     ...(engines && { engines }),
-    review: reviewInput.checked,
+    review: reviewInput.checked && !reviewInput.disabled,
     reviewProvider: reviewProviderInput.value,
+    reviewModel: reviewModelInput.value,
     bypassPipeline: bypassPipelineInput ? bypassPipelineInput.checked : true,
   };
 }
@@ -559,7 +598,7 @@ function renderWindow(title, win) {
 }
 
 function renderAdvice() {
-  const candidates = POOLS.map((p) => {
+  const candidates = allowedPools.map((p) => {
     const w = poolWindows(p.key);
     return { key: p.key, windows: [w.short, w.long] };
   });
@@ -587,7 +626,7 @@ function renderPools() {
   const active = document.activeElement;
   const focused = active?.dataset?.pool;
   const focusedNative = active?.dataset?.native;
-  poolsEl.innerHTML = POOLS.map((p) => {
+  poolsEl.innerHTML = allowedPools.map((p) => {
     const w = poolWindows(p.key);
     const on = p.key === pool;
     const scope = p.key === 'agy'
@@ -609,7 +648,8 @@ function renderPools() {
 }
 
 function renderPicker() {
-  const models = modelsOfPool(pool).map(parseModel);
+  renderReview();
+  const models = allowedPools.length ? modelsOfPool(pool).map(parseModel) : [];
   if (models.length === 0) {
     pickerEl.innerHTML = '<p class="muted">Aucun modèle disponible pour cette réserve.</p>';
     renderLaunch();
@@ -836,13 +876,13 @@ function issueStateBadge(issue) {
 
 function renderOpenItems(p) {
   if (p.openIssues.length + p.openPrs.length === 0) return '';
-  const off = isRunning ? 'disabled' : '';
+  const off = isRunning || !allowedPools.length ? 'disabled' : '';
   const issues = p.openIssues.map((i) => {
     const number = esc(i.number);
-    const action = isAutoIssue(i)
+    const action = window.__allowDirectIssueFix !== false
       ? `<button type="button" class="btn btn-sm btn-primary" data-act="fix" data-issue="${number}" ${off}>Corriger</button>`
-      : '<span class="muted" title="Seules les issues avec le label source:auto-improve peuvent être corrigées automatiquement">Sans label auto</span>';
-    const dossier = isAutoIssue(i) ? `<button type="button" class="btn btn-sm" data-act="issue" data-issue="${number}">${issueStateLabel(i) ? 'Répondre' : 'Dossier'}</button> ` : '';
+      : '';
+    const dossier = isAutoIssue(i) || issueStateLabel(i) ? `<button type="button" class="btn btn-sm" data-act="issue" data-issue="${number}">${issueStateLabel(i) ? 'Répondre' : 'Dossier'}</button> ` : '';
     return `<li class="open-item"><b>#${number}</b><span><a href="${esc(safeUrl(i.url))}" target="_blank" rel="noreferrer" title="${esc(i.title)}">${esc(i.title)}</a>${issueStateBadge(i)}${renderTried(i, off)}</span><span class="open-actions">${dossier}${action}</span></li>`;
   }).join('');
   const prs = p.openPrs.map((pr) => {
@@ -851,8 +891,8 @@ function renderOpenItems(p) {
     const fix = `<button type="button" class="btn btn-sm btn-primary" data-act="fix-pr" data-pr="${num}" title="Un moteur IA résout les conflits, corrige les défauts et pousse sur la branche de la PR" ${off}>Corriger</button>`;
     return `<li class="open-item"><b>PR ${num}</b><span><a href="${esc(safeUrl(pr.url))}" target="_blank" rel="noreferrer" title="${esc(pr.headRefName)} → ${esc(pr.baseRefName)}">${esc(pr.title)}</a></span><span class="open-actions">${fix}${merge}</span></li>`;
   }).join('');
-  const fixAll = p.autoIssuesCount > 1
-    ? `<button type="button" class="btn btn-sm btn-primary" data-act="fix-all" ${off}>Corriger les ${p.autoIssuesCount} issues</button>`
+  const fixAll = window.__allowDirectIssueFix !== false && p.openIssues.length > 1
+    ? `<button type="button" class="btn btn-sm btn-primary" data-act="fix-all" ${off}>Corriger les issues</button>`
     : '';
   const audit = p.openPrs.length
     ? `<button type="button" class="btn btn-sm btn-primary" data-act="audit" ${off}>Analyser ${p.openPrs.length > 1 ? `les ${p.openPrs.length} PR` : 'la PR'}</button>`
@@ -1097,6 +1137,16 @@ function renderProjects() {
 
 const commitAllBtn = $('btn-commit-all');
 const pushAllBtn = $('btn-push-all');
+const fixAllIssuesBtn = $('btn-fix-all-issues');
+fixAllIssuesBtn.addEventListener('click', () => startSingleRun({
+  projects: directIssueTargets().map((p) => p.id),
+  directIssueFix: true,
+  dryRun: dryRunInput.checked,
+}, null, fixAllIssuesBtn));
+
+function directIssueTargets() {
+  return projectsData.filter((p) => p.githubUrl);
+}
 const batchIssueBtn = $('btn-batch-issue');
 const deploySelectedBtn = $('btn-deploy-selected');
 
@@ -1133,6 +1183,9 @@ function updateBulkGit() {
   pushAllBtn.disabled = isRunning || u === 0;
   commitAllBtn.textContent = c ? `Tout commiter (${c})` : 'Tout commiter';
   pushAllBtn.textContent = u ? `Tout pousser (${u})` : 'Tout pousser';
+  fixAllIssuesBtn.hidden = window.__allowDirectIssueFix === false;
+  fixAllIssuesBtn.disabled = isRunning || !allowedPools.length || !directIssueTargets().length;
+  fixAllIssuesBtn.textContent = window.__directIssueFixAll || 'Tout corriger';
   if (batchIssueBtn) {
     const allowed = window.__allowBatchIssue !== false;
     batchIssueBtn.hidden = !allowed;
@@ -1391,8 +1444,8 @@ projectsEl.addEventListener('click', (e) => {
     renderProjects();
     projectsEl.querySelector(`[data-id="${CSS.escape(p.id)}"] .row-menu-trigger`)?.focus();
   } else if (act === 'open-folder') openFolderProject(p, btn);
-  else if (act === 'fix') startSingleRun({ ...one, specificIssue: Number(btn.dataset.issue) }, null, btn);
-  else if (act === 'fix-all') startSingleRun({ ...one, runIssues: true, maxIssues: Math.min(10, p.autoIssuesCount) }, null, btn);
+  else if (act === 'fix') startSingleRun({ ...one, directIssueFix: true, specificIssue: Number(btn.dataset.issue) }, null, btn);
+  else if (act === 'fix-all') startSingleRun({ ...one, directIssueFix: true }, null, btn);
   else if (act === 'audit') startSingleRun({ ...one, runPrs: true }, null, btn);
   else if (act === 'fix-pr') startSingleRun({ ...one, fixPr: Number(btn.dataset.pr) }, null, btn);
   else if (act === 'merge-pr') mergePrProject(p, Number(btn.dataset.pr), btn);
@@ -1505,10 +1558,11 @@ function renderLaunch() {
     ? `${ids.length} projet${ids.length > 1 ? 's' : ''}, ${steps} étape${steps > 1 ? 's' : ''} par tour, ${end}, avec ${modelName}`
     : `${ids.length} projet${ids.length > 1 ? 's' : ''}, jusqu’à ${steps} étape${steps > 1 ? 's' : ''} avec ${modelName}`;
   if (ids.length === 0) detail = 'Coche au moins un projet';
+  else if (!allowedPools.length) detail = 'Aucun moteur IA autorisé dans les paramètres';
   else if (steps === 0) detail = 'Ajoute au moins une passe';
   else if (low) detail += ` · attention, ${low.s.tokens}% de tokens sur ${low.name}`;
   $('launch-detail').textContent = detail;
-  btnStart.disabled = isRunning || ids.length === 0 || steps === 0;
+  btnStart.disabled = isRunning || allowedPools.length === 0 || ids.length === 0 || steps === 0;
 }
 
 document.querySelectorAll('[data-step]').forEach((btn) => {
@@ -1522,7 +1576,6 @@ document.querySelectorAll('[data-step]').forEach((btn) => {
 
 runForm.addEventListener('change', (e) => {
   if (e.target === shutdownInput) return;
-  reviewProviderInput.hidden = !reviewInput.checked;
   renderUntil();
   updateAdvancedSummary();
   savePrefs();
@@ -1562,11 +1615,16 @@ runForm.addEventListener('submit', async (e) => {
 });
 
 async function startSingleRun(payload, modalToClose, btn) {
+  if (!allowedPools.length) {
+    showError('Aucun moteur IA autorisé dans les paramètres.');
+    return;
+  }
   showError('');
   await withButtonLoading(btn, 'Lancement…', async () => {
     const res = await postJson('/api/run', { ...engineChoice(), ...payload });
     modalToClose?.close();
     if (!res.ok) showError(res.data.error || 'Impossible de démarrer.');
+    else if (res.data.warning) showError(res.data.warning);
   });
 }
 
@@ -1735,9 +1793,12 @@ function renderSteps() {
           ? '<span class="ok">Déverrouillé</span>'
           : `<button type="button" class="btn btn-danger btn-sm" data-remove-lock="${esc(step.projectId)}">Déverrouiller</button>`;
       }
+      const skip = step.status === 'running' && step.canSkip && globalThis.__allowSkipStep !== false
+        ? '<button type="button" class="btn btn-sm" data-skip-step="' + esc(step.id) + '" data-skip-token="' + esc(step.skipToken) + '" ' + (step.skipRequested ? 'disabled' : '') + '>' + esc(globalThis.__skipStepLabel || 'Passer l’étape') + '</button>'
+        : '';
       const issueLink = renderStepIssue(step);
       const summary = stepSummaryOf(step, logsByStep[step.id] || '');
-      const detail = [step.detail || (step.status === 'running' ? 'Exécution…' : ''), step.model].filter(Boolean).join(' · ');
+      const detail = [step.detail || (step.status === 'running' ? 'Exécution…' : ''), step.model, step.reviewModel && `${globalThis.__reviewModelLabel || 'Modèle de contre-expertise'} · ${step.reviewModel}`].filter(Boolean).join(' · ');
       const summaryHtml = `<div class="step-summary">
           <div class="step-summary-row"><span class="step-summary-k">Objectif</span><span class="step-summary-v">${esc(summary.objective)}</span></div>
           <div class="step-summary-row"><span class="step-summary-k">Atteint</span><span class="achieved-badge is-${esc(summary.achieved)}">${esc(summary.achievedLabel)}</span></div>
@@ -1749,7 +1810,7 @@ function renderSteps() {
           <span class="step-meta">${esc(detail)}</span>
           ${summaryHtml}
         </button>
-        <span class="step-end">${issueLink}${lock}<span>${fmtDuration(step.durationMs)}</span><span class="${tone}">${esc(label)}</span></span>
+        <span class="step-end">${issueLink}${lock}${skip}<span>${fmtDuration(step.durationMs)}</span><span class="${tone}">${esc(label)}</span></span>
       </li>`;
     })
     .join('');
@@ -1792,7 +1853,15 @@ async function loadRun(id, btn) {
   });
 }
 
-stepsList.addEventListener('click', (e) => {
+stepsList.addEventListener('click', async (e) => {
+  const skip = e.target.closest('[data-skip-step]');
+  if (skip) {
+    await withButtonLoading(skip, null, async () => {
+      const result = await postJson('/api/skip-step', { stepId: skip.dataset.skipStep, skipToken: skip.dataset.skipToken });
+      if (!result.ok) showError(result.data.error || 'Impossible de passer cette étape.');
+    });
+    return;
+  }
   const lock = e.target.closest('[data-remove-lock]');
   if (lock) {
     removeProjectLock(lock.dataset.removeLock, lock);
@@ -2946,7 +3015,22 @@ refreshClaudeUsage();
 refreshAgyUsage();
 refreshCodexUsage();
 loadModels();
-checkToolUpdates(false, false);
+let autoUpdatesEnabled;
+window.applyRunConfig = (values) => {
+  const allowed = values['behavior.enabledProviders'];
+  allowedPools = Array.isArray(allowed) ? POOLS.filter((p) => allowed.includes(p.provider)) : POOLS;
+  if (allowedPools.length && !allowedPools.some((p) => p.key === pool)) pool = allowedPools[0].key;
+  reviewDefaults = { provider: values['behavior.defaultReviewProvider'], model: values['behavior.defaultReviewModel'] };
+  window.__reviewModelLabel = values['content.reviewModelLabel'] || 'Modèle de contre-expertise';
+  $('review-model-label').textContent = window.__reviewModelLabel;
+  renderPools();
+  renderPicker();
+  renderProjects();
+  renderSteps();
+  const enabled = values['features.autoCheckUpdates'] !== false;
+  if (enabled && !autoUpdatesEnabled) checkToolUpdates(false, false);
+  autoUpdatesEnabled = enabled;
+};
 setInterval(renderUsage, 30_000);
 setInterval(() => {
   refreshClaudeUsage();

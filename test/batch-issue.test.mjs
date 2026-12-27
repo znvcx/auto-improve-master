@@ -3,6 +3,16 @@ import test from 'node:test';
 import { parseIssueNumberFromUrl, sanitizeIssueLabel } from '../lib/idea.mjs';
 import { buildQueue } from '../lib/queue.mjs';
 
+test('correction directe : toutes les issues énumérées, une étape par numéro et sans pipeline', () => {
+  const numbers = Array.from({ length: 12 }, (_, i) => i + 1);
+  const queue = buildQueue({
+    projects: ['a', 'b'], directIssueFix: true, bypassPipeline: false,
+    perProject: { a: { issueNumbers: numbers }, b: { issueNumbers: [42] } },
+  }, [{ id: 'a' }, { id: 'b' }]);
+  assert.deepEqual(queue.map((step) => step.issueNumber), [1, 42, ...numbers.slice(1)]);
+  assert.ok(queue.every((step) => step.kind === 'issue' && step.directIssueFix && step.args.includes('--no-pipeline')));
+});
+
 test('batch-issue : parseIssueNumberFromUrl extrait un numéro valide', () => {
   assert.equal(parseIssueNumberFromUrl('https://github.com/org/repo/issues/42'), 42);
   assert.equal(parseIssueNumberFromUrl('https://github.com/org/repo/issues/7/\n'), 7);

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { loadPilot, savePilot } from '../lib/pilot.mjs';
+import { buildQueue, switchEngine } from '../lib/queue.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,6 +45,52 @@ function makeMockReq({ method = 'GET', url = '/api/config', headers = {}, remote
   stream.socket = { remoteAddress };
   return stream;
 }
+
+test('app-config : choix mémorisé du pilote et réglages du cycle applicables à chaud', async (t) => {
+  const dir = makeTmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'pilot.json');
+  const store = createAppConfigStore({
+    configFile: path.join(dir, 'app-config.json'),
+    historyFile: path.join(dir, 'app-config-history.json'),
+  });
+  const pilot = await loadPilot(file, null);
+  const mode = () => pilot.mode ?? store.get('behavior.defaultPilotMode');
+  assert.equal(mode(), 'off');
+  assert.equal(store.update({
+    'behavior.defaultPilotMode': 'suggest',
+    'behavior.enabledProviders': ['claude', 'codex'],
+    'behavior.defaultReviewProvider': 'codex',
+    'behavior.defaultReviewModel': 'modele-personnalise:high',
+    'features.autoCheckUpdates': false,
+    'features.allowSkipStep': false,
+  }).ok, true);
+  assert.equal(mode(), 'suggest');
+  await savePilot(file, pilot);
+  assert.equal((await loadPilot(file, null)).mode, null);
+  await savePilot(file, { ...pilot, mode: 'off' });
+  assert.equal((await loadPilot(file, null)).mode, 'off');
+  assert.equal(store.getPublic()['features.autoCheckUpdates'], false);
+  assert.equal(store.getPublic()['features.allowSkipStep'], false);
+  assert.equal(store.update({ 'behavior.enabledProviders': ['inconnu'] }).ok, false);
+  assert.equal(store.update({ 'behavior.defaultReviewModel': 'x'.repeat(151) }).ok, false);
+  assert.equal(store.update({ 'behavior.directIssuePrompt': '' }).ok, false);
+  assert.match(store.get('behavior.directIssuePrompt'), /Corrige les problèmes signalés.+pousser sur/);
+  assert.equal(store.getPublic()['behavior.directIssuePrompt'], undefined);
+
+  const [step] = buildQueue({
+    projects: ['test'], catalogIterations: 1, provider: 'claude', review: true,
+    enabledProviders: store.get('behavior.enabledProviders'),
+    reviewProvider: store.get('behavior.defaultReviewProvider'),
+    reviewModel: store.get('behavior.defaultReviewModel'),
+  }, [{ id: 'test' }]);
+  assert.equal(step.review, 'codex');
+  assert.equal(step.reviewModel, 'modele-personnalise:high');
+  assert.equal(step.args.at(-1), step.reviewModel);
+  switchEngine(step, 'codex', store.get('behavior.enabledProviders'));
+  assert.equal(step.review, 'claude');
+  assert.equal(step.reviewModel, 'sonnet');
+});
 
 test('app-config : réglages de la note des modèles validés et exposés à chaud', () => {
   const dir = makeTmpDir();

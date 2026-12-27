@@ -171,6 +171,12 @@
     if (Number.isFinite(Number(values['behavior.batchIssueMaxProjects']))) {
       window.__batchIssueMaxProjects = Number(values['behavior.batchIssueMaxProjects']);
     }
+    if (!isPreview) {
+      window.__allowDirectIssueFix = values['features.allowDirectIssueFix'] !== false;
+      window.__allowSkipStep = values['features.allowSkipStep'] !== false;
+      window.__directIssueFixAll = values['content.directIssueFixAll'];
+      window.__skipStepLabel = values['content.skipStepLabel'];
+    }
     if (typeof window.updateBulkGit === 'function') window.updateBulkGit();
     if (typeof values['content.deployGithubHelp'] === 'string') {
       window.__deployGithubHelp = values['content.deployGithubHelp'];
@@ -300,6 +306,7 @@
       setNum('catalog-iterations', 'catalog', values['behavior.defaultCatalogIterations']);
       setNum('max-issues', 'maxIssues', values['behavior.defaultMaxIssues']);
     }
+    if (!isPreview) window.applyRunConfig?.(values);
   }
 
   async function loadPublicConfig() {

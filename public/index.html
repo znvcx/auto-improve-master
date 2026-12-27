@@ -88,6 +88,18 @@
         <div id="engine-advice" class="engine-advice" hidden></div>
         <div id="pools" class="pools" role="radiogroup" aria-labelledby="engine-title"></div>
         <div id="model-picker" class="model-picker"></div>
+        <div class="model-picker">
+          <div class="chips">
+            <label class="switch"><input id="review" type="checkbox" form="run-form"><span>Contre-expertise</span></label>
+            <div class="chips">
+              <select id="review-provider" aria-label="Moteur de contre-expertise" form="run-form" hidden></select>
+              <label id="review-model-field" hidden>
+                <span id="review-model-label">Modèle de contre-expertise</span>
+                <select id="review-model" form="run-form"></select>
+              </label>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -110,6 +122,7 @@
       <div id="bulk-git" class="bulk-git" role="group" aria-label="Actions groupées sur les projets">
         <button id="btn-commit-all" type="button" class="btn btn-sm" disabled>Tout commiter</button>
         <button id="btn-push-all" type="button" class="btn btn-sm" disabled>Tout pousser</button>
+        <button id="btn-fix-all-issues" type="button" class="btn btn-sm" disabled>Tout corriger</button>
         <span class="bulk-git-sep" aria-hidden="true"></span>
         <button id="btn-batch-issue" type="button" class="btn btn-sm" disabled>Appliquer à la sélection</button>
         <button id="btn-deploy-selected" type="button" class="btn btn-sm btn-primary" disabled>Déployer la sélection</button>
@@ -164,13 +177,6 @@
           <summary>Options avancées <span id="dock-advanced-summary" class="dock-advanced-summary muted"></span></summary>
           <div class="dock-options dock-options-advanced">
             <label class="switch" title="Prévisualise sans modifier le code"><input id="dry-run" type="checkbox"><span>Simulation</span></label>
-            <label class="switch" title="Un autre moteur relit le diff avant le commit (consomme des tokens en plus)"><input id="review" type="checkbox"><span>Contre-expertise</span></label>
-            <select id="review-provider" aria-label="Moteur relecteur" hidden>
-              <option value="">Relecteur automatique</option>
-              <option value="claude">Relu par Claude</option>
-              <option value="codex">Relu par ChatGPT</option>
-              <option value="agy">Relu par Gemini</option>
-            </select>
             <label class="switch" title="Empêche Windows de se mettre en veille tant que cet outil est ouvert"><input id="keep-awake" type="checkbox"><span>Empêcher la veille</span></label>
             <label class="switch switch-power"><input id="shutdown" type="checkbox"><span>Éteindre le PC à la fin</span></label>
           </div>

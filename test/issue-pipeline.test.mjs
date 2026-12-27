@@ -1,7 +1,8 @@
 // Pipeline des issues de templates/run.mjs : cadrage, enquête, plan, questions, puis correction.
 // Le vrai run.mjs tourne dans un dépôt jetable, avec de faux « claude » et « gh » préchargés.
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,7 +70,11 @@ function setup(t) {
       fs.writeFileSync('exemple.txt', 'corrigé\n');
       fs.writeFileSync('.auto-improve/summary.md', 'fix(exemple): corrige le texte\nProblème : texte faux. Correction : fichier.\n');
       fs.writeFileSync('.auto-improve/fix-prompt.txt', prompt);
+      if (process.env.FAKE_QUESTION) {
+        fs.writeFileSync('.auto-improve/summary.md', 'QUESTION: Quel format conserver ?');
+      }
       console.log('fait');
+      if (process.env.FAKE_PAUSE) setTimeout(() => {}, 8000);
     }
   `;
   fs.writeFileSync(fake, `const cp = require('node:child_process');
@@ -83,6 +88,7 @@ cp.spawnSync = (cmd, args, opts) => {
     const at = args.indexOf('--body-file');
     fs.appendFileSync(LOG, JSON.stringify({ args, body: at >= 0 ? fs.readFileSync(args[at + 1], 'utf8') : '' }) + '\\n');
     if (args[0] === 'issue' && args[1] === 'list') return { status: 0, stdout: args.includes('--label') && args.includes('open') ? process.env.FAKE_ISSUES : '[]', stderr: '' };
+    if (args[0] === 'issue' && args[1] === 'view') return { status: 0, stdout: JSON.stringify(JSON.parse(process.env.FAKE_ISSUES)[0]) };
     return { status: 0, stdout: 'https://example.invalid/issues/99\\n', stderr: '' };
   }
   return spawnSync(cmd, args, opts);
@@ -91,11 +97,11 @@ cp.spawn = (cmd, args, opts) => cmd === 'claude' ? spawn(process.execPath, ['-e'
 require('node:module').syncBuiltinESMExports();`);
 
   const issue = (extra = {}) => ({ number: 7, title: 'Texte faux', body: 'Le texte affiché est faux.', labels: [], comments: [], ...extra });
-  const run = (scenario, issues, extraArgs = ['--pipeline']) => spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', '--issues', ...extraArgs], {
+  const run = (scenario, issues, extraArgs = ['--pipeline'], env = {}) => spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', '--issues', ...extraArgs], {
     cwd: dir,
     encoding: 'utf8',
     timeout: 30_000,
-    env: { ...process.env, FAKE_FRAMING: JSON.stringify(FRAMING), FAKE_INVESTIGATION: JSON.stringify(INVESTIGATION[scenario] ?? {}), FAKE_ISSUES: JSON.stringify(issues) },
+    env: { ...process.env, FAKE_FRAMING: JSON.stringify(FRAMING), FAKE_INVESTIGATION: JSON.stringify(INVESTIGATION[scenario] ?? {}), FAKE_ISSUES: JSON.stringify(issues), ...env },
   });
   const ghCalls = () => {
     try {
@@ -106,8 +112,56 @@ require('node:module').syncBuiltinESMExports();`);
   };
   const comments = () => ghCalls().filter((c) => c.args[0] === 'issue' && c.args[1] === 'comment').map((c) => c.body);
   const history = () => JSON.parse(fs.readFileSync(path.join(dir, '.auto-improve', 'state.json'), 'utf8')).history;
-  return { dir, git, run, issue, ghCalls, comments, history };
+  return { dir, git, run, issue, ghCalls, comments, history, fake };
 }
+
+test('correction directe : consigne commune, issue sans étiquette et question sur GitHub', (t) => {
+  const s = setup(t);
+  const prompt = 'Consigne de correction configurée.';
+  const result = s.run('fix', [s.issue({ state: 'OPEN' })], ['--issue', '7', '--no-pipeline'], {
+    AIM_DIRECT_ISSUE_PROMPT: prompt, FAKE_QUESTION: '1',
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /Résultat : en attente/);
+  assert.ok(fs.readFileSync(path.join(s.dir, '.auto-improve', 'fix-prompt.txt'), 'utf8').startsWith(prompt));
+  assert.match(s.comments().at(-1), /Quel format conserver/);
+  assert.equal(s.git('status', '--porcelain'), '');
+  assert.equal(s.git('log', '-1', '--format=%s').trim(), 'base');
+});
+
+test('correction directe : le commit vérifié est poussé sur main', (t) => {
+  const s = setup(t);
+  s.git('init', '--bare', '.auto-improve/origin.git');
+  s.git('remote', 'add', 'origin', '.auto-improve/origin.git');
+  const result = s.run('fix', [s.issue({ state: 'OPEN' })], ['--issue', '7', '--no-pipeline'], {
+    AIM_DIRECT_ISSUE_PROMPT: 'Corrige les issues GitHub.',
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /Poussé sur main/);
+  assert.match(s.git('log', '-1', '--format=%B'), /Fixes #7/);
+  assert.equal(s.git('rev-parse', 'HEAD'), s.git('--git-dir=.auto-improve/origin.git', 'rev-parse', 'refs/heads/main'));
+});
+
+test('passage d’étape : arrête le moteur puis restaure le projet et son verrou', { timeout: 20_000 }, async (t) => {
+  const s = setup(t);
+  const child = spawn(process.execPath, ['--require', s.fake, 'scripts/auto-improve/run.mjs'], {
+    cwd: s.dir, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    env: { ...process.env, FAKE_FRAMING: '{}', FAKE_INVESTIGATION: '{}', FAKE_PAUSE: '1' },
+  });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  let output = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    output += chunk;
+    if (chunk.includes('fait') && child.connected) child.send('passer-etape');
+  });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, output);
+  assert.match(output, /Résultat : étape passée/);
+  assert.equal(s.git('status', '--porcelain'), '');
+  assert.equal(fs.existsSync(path.join(s.dir, '.auto-improve', 'run.lock')), false);
+});
 
 test('pipeline : cadrage, enquête et plan visibles sur l\'issue, puis correction avec le dossier', (t) => {
   const s = setup(t);

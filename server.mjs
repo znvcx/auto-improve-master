@@ -99,6 +99,7 @@ const MIME = {
 };
 
 const clients = new Set();
+const prProcessGroups = new WeakSet();
 
 const state = {
   running: false,
@@ -131,7 +132,10 @@ function recordStepTokenUsage(step, entries) {
   });
 }
 
-const pilot = await loadPilot(PILOT_FILE);
+const pilot = await loadPilot(PILOT_FILE, null);
+const pilotMode = () => pilot.mode ?? (appConfig.get('behavior.defaultPilotMode') || 'off');
+const enabledProviders = () => appConfig.get('behavior.enabledProviders') ?? Object.keys(PROVIDER_LABELS);
+const allowedStep = (step) => [step.provider, step.review].every((p) => !p || enabledProviders().includes(p));
 if (pilot.keepAwake) keepAwake();
 let pilotOffer = null; // suggestion en attente d'une réponse
 let saveChain = Promise.resolve();
@@ -162,6 +166,7 @@ function scheduleSseHeartbeat() {
 appConfig.onChange((_snapshot, diff) => {
   const deploymentChanged = diff.some(({ key }) => key === 'features.requireNewDeployCommit' || key.startsWith('content.deploy'));
   broadcast('config_updated', { values: appConfig.getPublic(), deploymentChanged });
+  if (diff.some(({ key }) => ['behavior.enabledProviders', 'behavior.defaultPilotMode'].includes(key))) setOffer(null);
   if (diff.some((d) => d.key === 'performance.pilotIntervalSec') && pilotTimer) {
     schedulePilotTimer();
   }
@@ -209,7 +214,7 @@ async function allUsages(force = false) {
 
 function setOffer(offer) {
   pilotOffer = offer;
-  broadcast('pilot', { mode: pilot.mode, offer });
+  broadcast('pilot', { mode: pilotMode(), offer });
 }
 
 function persistPilot() {
@@ -223,14 +228,14 @@ const switchText = (c) => `${PROVIDER_LABELS[c.from]} est à ${c.left} %. ${PROV
  * Retourne false si l'étape ne doit pas être lancée (plus aucun quota nulle part).
  */
 async function pilotStep(step) {
-  if (pilot.mode === 'off' || !step.provider) return true;
+  if (pilotMode() === 'off' || !step.provider) return true;
   const usages = await allUsages();
-  const change = suggestSwitch(usages, step.provider, step.model);
+  const change = suggestSwitch(usages, step.provider, step.model, enabledProviders());
   // Lancer sans quota ferait échouer l'étape pour rien.
-  if (!change) return !(pilot.mode === 'auto' && quotaView(usages[step.provider], step.provider, step.model)?.headroom <= 0);
+  if (!change) return !(pilotMode() === 'auto' && quotaView(usages[step.provider], step.provider, step.model)?.headroom <= 0);
   const text = switchText(change);
-  if (pilot.mode === 'auto') {
-    switchEngine(step, change.to);
+  if (pilotMode() === 'auto') {
+    switchEngine(step, change.to, enabledProviders());
     appendLog(step.id, `Pilote : ${text} Étape confiée à ${PROVIDER_LABELS[change.to]} (${step.model}).\n\n`);
   } else if (!pilot.handled.includes(`switch:${state.runId}:${change.from}`)) {
     setOffer({ ...change, kind: 'switch', key: `switch:${state.runId}:${change.from}`, message: `${text} Basculer les étapes restantes ?` });
@@ -240,7 +245,7 @@ async function pilotStep(step) {
 
 /** Après un échec faute de quota : le sous-agent non terminé est refait avec un autre moteur. */
 async function pilotRedo(step, index) {
-  if (pilot.mode === 'off' || !step.provider || step.status !== 'failed' || state.stopRequested) return;
+  if (pilotMode() === 'off' || !step.provider || step.status !== 'failed' || state.stopRequested) return;
   const usages = await allUsages(true);
   const logText = state.logsByStep[step.id] || '';
   if (!stoppedByQuota(usages[step.provider], step.provider, step.model, logText)) return;
@@ -249,10 +254,10 @@ async function pilotRedo(step, index) {
   const spent = { available: true, fiveHour: { usedPercent: 100 } };
   const left = { ...usages, [step.provider]: spent };
   for (const tried of step.triedEngines || []) left[tried] = null;
-  const change = suggestSwitch(left, step.provider, '');
+  const change = suggestSwitch(left, step.provider, '', enabledProviders());
   if (!change) return;
-  const redo = redoStep(step, change.to, logText);
-  if (pilot.mode === 'auto') {
+  const redo = redoStep(step, change.to, logText, enabledProviders());
+  if (pilotMode() === 'auto') {
     const at = state.queue.indexOf(step);
     state.queue.splice(at >= 0 ? at + 1 : index + 1, 0, redo);
     broadcast('steps', { queue: state.queue });
@@ -266,8 +271,8 @@ async function pilotRedo(step, index) {
 
 /** Au repos : signale (ou utilise) un quota qui va être remis à zéro sans avoir servi. */
 async function pilotTick() {
-  if (pilot.mode === 'off' || !pilot.lastRun || state.running || state.starting || state.maintenance || state.shutdownPending) return;
-  const found = nextExpiring(expiringQuotas(await allUsages(true)), pilot.handled, pilot.launched);
+  if (pilotMode() === 'off' || !pilot.lastRun || state.running || state.starting || state.maintenance || state.shutdownPending) return;
+  const found = nextExpiring(expiringQuotas(await allUsages(true)).filter(({ provider }) => enabledProviders().includes(provider)), pilot.handled, pilot.launched);
   if (!found) {
     if (pilotOffer?.kind === 'launch') setOffer(null);
     return;
@@ -275,7 +280,7 @@ async function pilotTick() {
   const windowName = found.window === '5h' ? 'sur 5 heures' : 'sur 7 jours';
   const delay = found.minutes >= 120 ? `${Math.round(found.minutes / 60)} h` : `${found.minutes} min`;
   const message = `${PROVIDER_LABELS[found.provider]} : ${found.left} % du quota ${windowName} seront perdus dans ${delay}.`;
-  if (pilot.mode === 'auto') {
+  if (pilotMode() === 'auto') {
     pilot.launched[found.key] = found.left;
     await persistPilot();
     const error = launchFromPilot(found.provider);
@@ -337,7 +342,8 @@ function launchFromPilot(provider) {
   if (state.running || state.starting || state.maintenance) return 'une opération est déjà en cours';
   // Sans « engines » : le pilote vise le seul quota qui va expirer.
   const { model, perProject, engines, ...base } = pilot.lastRun;
-  const queue = buildQueue({ ...base, perProject, provider }, getProjects());
+  const queue = buildQueue({ ...base, perProject, provider, enabledProviders: enabledProviders() }, getProjects());
+  if (queue.some((step) => !allowedStep(step))) return 'un moteur du cycle est désactivé dans les paramètres';
   if (queue.length === 0) return 'le dernier cycle ne contient aucune étape';
   startQueue(queue);
   return null;
@@ -371,9 +377,13 @@ function appendLog(stepId, chunk) {
 function killChildProcess(child) {
   if (!child || !child.pid) return;
   if (process.platform === 'win32') {
-    runSync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
+    const killed = runSync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
+    if (killed.status !== 0) child.kill('SIGKILL');
   } else {
-    try { child.kill('SIGKILL'); } catch { /* déjà terminé */ }
+    try {
+      if (prProcessGroups.has(child)) process.kill(-child.pid, 'SIGKILL');
+      else child.kill('SIGKILL');
+    } catch { /* déjà terminé */ }
   }
 }
 
@@ -393,6 +403,13 @@ function markStepCancelled(step) {
   step.status = 'skipped';
   step.outcome = 'annulé';
   step.detail = "Arrêt demandé par l'utilisateur";
+  emitStepEnd(step);
+}
+
+function markStepPassed(step) {
+  step.status = 'skipped';
+  step.outcome = 'annulé';
+  step.detail = 'Étape passée à la demande de l’utilisateur.';
   emitStepEnd(step);
 }
 
@@ -419,6 +436,14 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     step.status = 'skipped';
     step.outcome = 'rien à faire';
     step.detail = 'Plus aucune issue ouverte à traiter';
+    emitStepEnd(step);
+    return;
+  }
+
+  if (!allowedStep(step)) {
+    step.status = 'skipped';
+    step.outcome = 'annulé';
+    step.detail = 'Un moteur de cette étape est désactivé dans les paramètres.';
     emitStepEnd(step);
     return;
   }
@@ -483,21 +508,34 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
 
   try {
     if (step.kind === 'prs') {
+      const onPrChild = (child) => {
+        if (child) prProcessGroups.add(child);
+        onStepChild(child);
+        step.canSkip = Boolean(child?.pid);
+        if (step.canSkip) {
+          step.skipToken = randomUUID();
+          broadcast('steps', { queue: state.queue });
+        }
+      };
       const res = await (step.prFix ? runPrFix(project, step.id, step.prFix, {
         appendLog,
-        setActiveChild: onStepChild,
+        setActiveChild: onPrChild,
         provider: step.provider,
         model: step.model,
         dryRun: step.dryRun,
         onUsage: (entries) => recordStepTokenUsage(step, entries),
       }) : runPrAudit(project, step.id, step.dryRun, {
         appendLog,
-        setActiveChild: onStepChild,
+        setActiveChild: onPrChild,
         provider: step.provider,
         model: step.model,
         onUsage: (entries) => recordStepTokenUsage(step, entries),
       }));
       step.durationMs = Date.now() - t0;
+      if (step.skipRequested) {
+        markStepPassed(step);
+        return;
+      }
       step.status = res.outcome === 'échec' ? 'failed' : 'done';
       step.outcome = res.outcome;
       step.detail = res.detail;
@@ -523,6 +561,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
       // Un ancien run.mjs ignore « --provider codex » et lancerait Claude avec un modèle GPT.
       const outdated = (step.provider === 'codex' && !runnerSupports(step.projectPath, 'handleCodexEvent'))
         || ((step.review || step.kind === 'retry') && !runnerSupports(step.projectPath, 'AIM_RUNNER_V2'))
+        || (step.directIssueFix && !runnerSupports(step.projectPath, 'AIM_DIRECT_ISSUE_PROMPT'))
         || (workBranch(project) !== 'main' && !runnerSupports(step.projectPath, 'AIM_BRANCH'));
       if (outdated) {
         const detail = 'run.mjs du projet trop ancien : Configuration › projet › « Mettre à jour le runner », puis commite';
@@ -565,9 +604,12 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
       };
 
       const getCfg = typeof appConfig !== 'undefined' ? (k) => appConfig.get(k) : () => undefined;
+      const canSkip = runnerSupports(step.projectPath, 'passer-etape');
       const code = await spawnStreaming('node', step.args, step.projectPath, {
+        ipc: canSkip,
         env: {
           AIM_BRANCH: workBranch(project),
+          AIM_DIRECT_ISSUE_PROMPT: step.directIssueFix ? getCfg('behavior.directIssuePrompt') : '',
           AIM_KEEP_WORKTREE_ON_RETRY: getCfg('behavior.keepWorktreeOnRetry') === false ? '0' : '1',
           AIM_MAX_RETRIES: String(getCfg('behavior.maxRetryAttempts') ?? 2),
           AIM_MAX_CHANGED_LINES: String(getCfg('behavior.maxChangedLines') ?? 1200),
@@ -575,7 +617,19 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           AIM_STRICT_REVIEW: getCfg('behavior.strictReview') ? '1' : '0',
         },
         onData: handleChunk,
-        onChild: onStepChild,
+        onChild: (child) => {
+          onStepChild(child);
+          step.canSkip = Boolean(canSkip && child?.connected);
+          if (step.canSkip) {
+            step.skipToken = randomUUID();
+            child.on('message', (message) => {
+              if (message !== 'commit-termine') return;
+              step.canSkip = false;
+              broadcast('steps', { queue: state.queue });
+            });
+            broadcast('steps', { queue: state.queue });
+          }
+        },
       });
       if (lineBuf) {
         if (lineBuf.includes(USAGE_MARKER)) {
@@ -591,6 +645,10 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
       }
       step.durationMs = Date.now() - t0;
       const logText = state.logsByStep[step.id] || '';
+      if (step.skipRequested && logText.includes('=== Résultat : étape passée ===')) {
+        markStepPassed(step);
+        return;
+      }
       const parsed = parseStepOutcome(logText, code, step.dryRun);
       step.outcome = parsed.outcome;
       step.detail = parsed.detail;
@@ -1270,11 +1328,11 @@ async function handleRequest(req, res) {
   if (req.method === 'GET' && url.pathname === '/api/pilot') {
     const provider = url.searchParams.get('provider');
     let hint = null;
-    if (pilot.mode !== 'off' && !state.running && Object.hasOwn(PROVIDER_LABELS, provider)) {
-      const change = suggestSwitch(await allUsages(), provider, url.searchParams.get('model') || '');
+    if (pilotMode() !== 'off' && !state.running && Object.hasOwn(PROVIDER_LABELS, provider)) {
+      const change = suggestSwitch(await allUsages(), provider, url.searchParams.get('model') || '', enabledProviders());
       if (change) hint = { ...change, message: switchText(change) };
     }
-    return sendJson(res, 200, { mode: pilot.mode, offer: pilotOffer, hint });
+    return sendJson(res, 200, { mode: pilotMode(), offer: pilotOffer, hint });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/pilot') {
@@ -1286,6 +1344,10 @@ async function handleRequest(req, res) {
       setOffer(null);
     } else if (pilotOffer && body.key === pilotOffer.key) {
       const offer = pilotOffer;
+      if (body.accept && !enabledProviders().includes(offer.to ?? offer.provider)) {
+        setOffer(null);
+        return sendJson(res, 409, { error: 'Ce moteur est désactivé dans les paramètres.' });
+      }
       if (body.accept && offer.kind === 'launch') pilot.launched[offer.key] = offer.left;
       else pilot.handled.push(offer.key);
       setOffer(null);
@@ -1294,7 +1356,7 @@ async function handleRequest(req, res) {
         if (error) return sendJson(res, 409, { error });
       } else if (body.accept && offer.kind === 'switch') {
         for (const step of state.queue) {
-          if (step.status === 'pending' && step.provider === offer.from) switchEngine(step, offer.to);
+          if (step.status === 'pending' && step.provider === offer.from) switchEngine(step, offer.to, enabledProviders());
         }
         if (offer.redo && state.running) state.queue.splice(state.activeStepIndex + 1, 0, offer.redo);
         broadcast('steps', { queue: state.queue });
@@ -1302,7 +1364,7 @@ async function handleRequest(req, res) {
       }
     }
     await persistPilot();
-    sendJson(res, 200, { ok: true, mode: pilot.mode });
+    sendJson(res, 200, { ok: true, mode: pilotMode() });
     pilotTick().catch((err) => console.error('Pilote :', err));
     return;
   }
@@ -1462,11 +1524,15 @@ async function handleRequest(req, res) {
             model: body.model,
             review: body.review,
             reviewProvider: body.reviewProvider,
+            reviewModel: body.reviewModel,
+            enabledProviders: enabledProviders(),
             bypassPipeline: body.bypassPipeline !== undefined ? Boolean(body.bypassPipeline) : defaultBypass,
             engines: body.engines,
             dryRun: body.dryRun,
           }, projects);
-          if (queue.length > 0) {
+          if (queue.some((step) => !allowedStep(step))) {
+            queueError = 'Un moteur IA sélectionné est désactivé dans les paramètres.';
+          } else if (queue.length > 0) {
             if (pilotOffer) setOffer(null);
             startQueue(queue);
             started = true;
@@ -1629,22 +1695,61 @@ async function handleRequest(req, res) {
       const body = await readJsonBody(req, res);
       if (!body) return;
       const defaultBypass = Boolean(appConfig.get('features.defaultBypassPipeline') ?? true);
+      let directFailures = [];
+      const directIssueFix = body.directIssueFix === true;
+      const projects = getProjects();
+      if (directIssueFix) {
+        if (appConfig.get('features.allowDirectIssueFix') === false) {
+          return sendJson(res, 403, { error: 'La correction directe est désactivée dans les paramètres.' });
+        }
+        const issue = body.specificIssue;
+        if (issue !== undefined && (!Number.isSafeInteger(issue) || issue < 1 || body.projects?.length !== 1)) {
+          return sendJson(res, 400, { error: 'Choisis un numéro d’issue valide dans un seul projet.' });
+        }
+        const selected = projects.filter((p) => Array.isArray(body.projects) && body.projects.includes(p.id));
+        const found = await Promise.all(selected.map(async (p) => {
+          if (issue) return [p.id, { issueNumbers: [issue] }];
+          const result = await runAsync('gh', [
+            'api', '--paginate', 'repos/{owner}/{repo}/issues?state=open&per_page=100',
+            '--jq', '.[] | select(.pull_request == null) | .number',
+          ], p.path, { timeoutMs: 60000 });
+          if (result.status !== 0) return [p.id, { error: p.name }];
+          const numbers = result.stdout.split(/\s+/).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0);
+          return [p.id, { issueNumbers: [...new Set(numbers)].sort((a, b) => a - b) }];
+        }));
+        directFailures = found.flatMap(([, entry]) => entry.error ? [entry.error] : []);
+        const perProject = Object.fromEntries(found.filter(([, entry]) => !entry.error));
+        // Ce lancement ne contient que les issues relevées au moment du clic.
+        Object.assign(body, {
+          projects: Object.keys(perProject), perProject, catalogIterations: 0, runIssues: false,
+          runPrs: false, specificTask: null, retryPatch: null, fixPr: null, bypassPipeline: true,
+        });
+      }
       const runParams = {
         ...body,
+        directIssueFix,
+        reviewProvider: body.reviewProvider ?? appConfig.get('behavior.defaultReviewProvider'),
+        reviewModel: body.reviewModel ?? appConfig.get('behavior.defaultReviewModel'),
+        enabledProviders: enabledProviders(),
         bypassPipeline: body.bypassPipeline !== undefined ? Boolean(body.bypassPipeline) : defaultBypass,
       };
-      const projects = getProjects();
       // La simulation et les lancements ciblés ne bouclent jamais.
-      const single = runParams.dryRun || runParams.fixPr || runParams.specificIssue || runParams.specificTask || runParams.retryPatch;
+      const single = directIssueFix || runParams.dryRun || runParams.fixPr || runParams.specificIssue || runParams.specificTask || runParams.retryPatch;
       const stop = single ? null : parseUntil(runParams.until);
       if (stop?.error) return sendJson(res, 400, { error: stop.error });
       const run = stop && new UntilRun(stop.until, runParams, projects);
       const queue = run ? run.start() : buildQueue(runParams, projects);
-      if (queue.length === 0) return sendJson(res, 400, { error: 'Aucune étape sélectionnée.' });
+      const warning = directFailures.length ? `Impossible de lister les issues de ${directFailures.join(', ')}.` : '';
+      if (queue.length === 0) {
+        return sendJson(res, 400, { error: warning || (directIssueFix ? 'Aucune issue ouverte à corriger.' : 'Aucune étape sélectionnée.') });
+      }
+      if (queue.some((step) => !allowedStep(step))) {
+        return sendJson(res, 400, { error: 'Un moteur IA sélectionné est désactivé dans les paramètres.' });
+      }
       const unreadable = run && checkReadable(stop.until, queue, await allUsages(true));
       if (unreadable) return sendJson(res, 400, { error: unreadable });
       // Seul un cycle complet et réel sert de modèle au pilote.
-      if (!runParams.dryRun && !runParams.fixPr && !runParams.specificIssue && !runParams.specificTask && !runParams.retryPatch) {
+      if (!single) {
         // Le pilote rejoue un seul tour : une date de fin passée n'aurait plus de sens.
         const { until, ...replay } = runParams;
         pilot.lastRun = replay;
@@ -1652,10 +1757,36 @@ async function handleRequest(req, res) {
       }
       if (pilotOffer) setOffer(null);
       startQueue(queue, run);
-      return sendJson(res, 200, { ok: true, count: queue.length });
+      return sendJson(res, 200, { ok: true, count: queue.length, warning });
     } finally {
       state.starting = false;
     }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/skip-step') {
+    if (appConfig.get('features.allowSkipStep') === false) {
+      return sendJson(res, 403, { error: 'Le passage d’étape est désactivé dans les paramètres.' });
+    }
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const step = state.running && state.queue.find((s) => s.id === body.stepId && s.skipToken === body.skipToken);
+    const child = step && state.activeChildren.get(step.id);
+    if (!step || step.status !== 'running' || !step.canSkip || !child?.pid || (step.kind !== 'prs' && !child.connected) || state.stopRequested) {
+      return sendJson(res, 409, { error: 'Cette étape ne peut plus être interrompue.' });
+    }
+    if (!step.skipRequested) {
+      step.skipRequested = true;
+      if (step.kind === 'prs') killChildProcess(child);
+      else child.send('passer-etape', (error) => {
+        if (error && step.status === 'running') {
+          step.skipRequested = false;
+          step.canSkip = false;
+          broadcast('steps', { queue: state.queue });
+        }
+      });
+      broadcast('steps', { queue: state.queue });
+    }
+    return sendJson(res, 200, { ok: true });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/stop') {
