@@ -185,6 +185,7 @@
     }
 
     // 5. Feature Flags (visibilité)
+    if (typeof applyModelResultsConfig === 'function') applyModelResultsConfig(values, { isPreview });
     const poolsEl = $('pools');
     if (poolsEl && typeof values['features.showNativeTerminals'] === 'boolean') {
       poolsEl.classList.toggle('hide-native-terminals', !values['features.showNativeTerminals']);

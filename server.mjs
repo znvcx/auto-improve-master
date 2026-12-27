@@ -13,7 +13,7 @@ import { runAsync, runSync, spawnStreaming } from './lib/exec.mjs';
 import { ensureWorkBranch, validateCommitMessage, workBranch } from './lib/git.mjs';
 import { mergePr, runPrAudit } from './lib/github.mjs';
 import { runPrFix } from './lib/pr-fix.mjs';
-import { getRun, listRuns, recoverRuns, saveRun } from './lib/history.mjs';
+import { getRun, listModelResults, listRuns, recoverRuns, saveRun } from './lib/history.mjs';
 import { securityHeaders, validateRequestSecurity } from './lib/http-security.mjs';
 import { ideaTitle, parseIssueNumberFromUrl, sanitizeIssueLabel, validateIdeaText } from './lib/idea.mjs';
 import { allowSleep, keepAwake } from './lib/keep-awake.mjs';
@@ -448,6 +448,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
   }
 
   state.activeStepIndex = state.queue.indexOf(step);
+  step.runnerStarted = false;
   step.status = 'running';
   state.logsByStep[step.id] = '';
   const t0 = Date.now();
@@ -465,7 +466,10 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     return;
   }
 
-  const onStepChild = (child) => setActiveChild(child, step.id);
+  const onStepChild = (child) => {
+    if (child?.pid) step.runnerStarted = true;
+    setActiveChild(child, step.id);
+  };
   let issueLookup;
   const resolveStepIssueUrl = () => {
     if (!step.issueNumber || step.issueUrl || issueLookup) return;
@@ -1144,6 +1148,11 @@ async function handleRequest(req, res) {
     });
   }
 
+  if (req.method === 'GET' && url.pathname === '/api/models/results') {
+    const results = await listModelResults(RUNS_DIR, appConfig.get('behavior.modelResultsRunLimit'));
+    return sendJson(res, 200, { results });
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/models/describe') {
     if (!appConfig.get('integrations.modelCardAiEnrich')) {
       return sendJson(res, 403, { error: 'L’enrichissement IA des fiches est désactivé dans les paramètres.' });
@@ -1653,9 +1662,13 @@ async function handleRequest(req, res) {
     const body = await readBody(req).catch(() => ({}));
     state.stopRequested = true;
     if (body.force) {
+      const activeSteps = runningStepsForCleanup();
+      for (const step of activeSteps) {
+        if (step.status === 'running') step.forceStopped = true;
+      }
       const children = new Set([...state.activeChildren.values(), ...(state.activeChild ? [state.activeChild] : [])]);
       for (const child of children) killChildProcess(child);
-      for (const activeStep of runningStepsForCleanup()) {
+      for (const activeStep of activeSteps) {
         if (activeStep?.projectPath && activeStep.kind !== 'prs' && activeStep.kind !== 'deploy') {
           await removeRunLock(activeStep.projectPath).catch((err) => {
             console.error(`Impossible de supprimer le verrou d'exécution de ${activeStep.projectId} :`, err);

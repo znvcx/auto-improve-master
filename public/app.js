@@ -399,6 +399,55 @@ function modelsOfPool(key) {
   return availableModels.providers?.[key] || [];
 }
 
+const DEFAULT_MODEL_RESULTS_LABEL = '{note}/100 · {tauxErreur} % d’erreurs · {total} étape(s)';
+let modelResults = new Map();
+let modelResultsRequest = 0;
+let modelResultsVisible = true;
+let modelResultsMinSteps = 1;
+let modelResultsRunLimit = 30;
+let modelResultsLabel = DEFAULT_MODEL_RESULTS_LABEL;
+
+function updateModelResults() {
+  for (const chip of pickerEl.querySelectorAll('[data-model]')) {
+    const result = modelResults.get(pool)?.get(chip.dataset.model);
+    const label = chip.querySelector('.model-result');
+    label.hidden = !modelResultsVisible || !result || result.total < modelResultsMinSteps;
+    if (label.hidden) {
+      label.textContent = '';
+      continue;
+    }
+    const fields = { note: result.score, tauxErreur: result.errorRate, total: result.total, succes: result.successes, echecs: result.failures };
+    label.textContent = modelResultsLabel.replace(/\{(note|tauxErreur|total|succes|echecs)\}/g, (_, key) => fields[key]);
+  }
+}
+
+async function loadModelResults() {
+  const request = ++modelResultsRequest;
+  try {
+    const res = await fetch('/api/models/results');
+    if (!res.ok) return;
+    const { results } = await res.json();
+    if (request !== modelResultsRequest) return;
+    modelResults = new Map(POOLS.map(({ provider }) => [provider, new Map()]));
+    for (const result of results) modelResults.get(result.provider)?.set(result.model, result);
+    updateModelResults();
+  } catch {
+    // Conserve la dernière mesure disponible.
+  }
+}
+
+function applyModelResultsConfig(values, { isPreview }) {
+  modelResultsVisible = values['features.showModelResults'] !== false;
+  modelResultsMinSteps = values['behavior.modelResultsMinSteps'] ?? 1;
+  modelResultsLabel = values['content.modelResultsLabel'] ?? DEFAULT_MODEL_RESULTS_LABEL;
+  updateModelResults();
+  const limit = values['behavior.modelResultsRunLimit'] ?? 30;
+  if (!isPreview && limit !== modelResultsRunLimit) {
+    modelResultsRunLimit = limit;
+    loadModelResults();
+  }
+}
+
 const EFFORTS = ['Low', 'Medium', 'High', 'XHigh'];
 const EFFORT_LABELS = { Low: 'Léger', Medium: 'Moyen', High: 'Élevé', XHigh: 'Maximal' };
 
@@ -564,7 +613,7 @@ function renderPicker() {
   const efforts = models
     .filter((m) => m.family === selected.family && m.effort)
     .sort((a, b) => EFFORTS.indexOf(a.effort) - EFFORTS.indexOf(b.effort));
-  const chip = (id, label, on, info = false) => `<button type="button" class="chip" data-model="${esc(id)}" aria-pressed="${on}"${info ? ' data-info' : ''}>${esc(label)}</button>`;
+  const chip = (id, label, on, info = false) => `<button type="button" class="chip" data-model="${esc(id)}" aria-pressed="${on}"${info ? ' data-info' : ''}><span>${esc(label)}</span><small class="model-result" hidden></small></button>`;
   const familyTarget = (family) => {
     const list = models.filter((m) => m.family === family);
     return (list.find((m) => m.effort === selected.effort) || list.find((m) => m.effort === 'Medium') || list[0]).id;
@@ -582,6 +631,7 @@ function renderPicker() {
     : '';
   const hasThird = models.some((m) => m.third);
   pickerEl.innerHTML = `${familyRow(hasThird ? 'Gemini' : 'Modèle', false)}${familyRow('Claude', true)}${effortRow}${renderTeamRow()}`;
+  updateModelResults();
   hideModelTip();
   renderLaunch();
 }
@@ -653,7 +703,7 @@ function showModelTip(chip) {
   }
 
   const footer = source ? `<p class="model-tip-source">${esc(source)}</p>` : '';
-  tipEl.innerHTML = `<strong>${esc(chip.textContent)}</strong>${body}${footer}`;
+  tipEl.innerHTML = `<strong>${esc(chip.firstElementChild.textContent)}</strong>${body}${footer}`;
   tipEl.hidden = false;
   tipTarget = chip;
   chip.setAttribute('aria-describedby', tipEl.id);
@@ -2601,6 +2651,7 @@ function connectEvents() {
       window.dispatchEvent(new CustomEvent('aim:config', { detail: data.appConfig }));
       updateBulkGit();
     }
+    loadModelResults();
   });
 
   es.addEventListener('queue', (e) => {
@@ -2706,6 +2757,7 @@ function connectEvents() {
     const usedEngines = queue.flatMap((s) => [s.provider, s.review]).filter(Boolean);
     if (usedEngines.length) refreshEngineUsages(usedEngines, true);
     refreshRecent();
+    loadModelResults();
     document.dispatchEvent(new CustomEvent('aim:run-end', { detail: JSON.parse(e.data) }));
   });
 

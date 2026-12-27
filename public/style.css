@@ -435,6 +435,7 @@ a.btn-primary { color: var(--accent-ink); }
 }
 .chip:hover { border-color: var(--accent); }
 .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.model-result:not([hidden]) { display: block; font-size: .78em; font-weight: 400; }
 
 .model-tip {
   position: fixed;

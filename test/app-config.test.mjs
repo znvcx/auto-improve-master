@@ -44,6 +44,35 @@ function makeMockReq({ method = 'GET', url = '/api/config', headers = {}, remote
   return stream;
 }
 
+test('app-config : réglages de la note des modèles validés et exposés à chaud', () => {
+  const dir = makeTmpDir();
+  try {
+    const configFile = path.join(dir, 'app-config.json');
+    const historyFile = path.join(dir, 'app-config-history.json');
+    const store = createAppConfigStore({ configFile, historyFile });
+    assert.equal(store.getPublic()['features.showModelResults'], true);
+    assert.equal(store.get('behavior.modelResultsRunLimit'), 30);
+    assert.equal(store.getPublic()['behavior.modelResultsMinSteps'], 1);
+    assert.equal(store.update({ 'behavior.modelResultsRunLimit': 31 }).ok, false);
+    assert.equal(store.update({ 'behavior.modelResultsMinSteps': 0 }).ok, false);
+    assert.equal(store.update({ 'content.modelResultsLabel': '' }).ok, false);
+
+    const values = {
+      'features.showModelResults': false,
+      'behavior.modelResultsRunLimit': 10,
+      'behavior.modelResultsMinSteps': 5,
+      'content.modelResultsLabel': '{succes}/{total} réussites',
+    };
+    assert.equal(store.update(values).ok, true);
+    for (const [key, value] of Object.entries(values)) {
+      assert.equal(store.get(key), value);
+      assert.equal(store.getPublic()[key], value);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('app-config : fallback sur DEFAULT_CONFIG si fichier absent ou corrompu', () => {
   const dir = makeTmpDir();
   try {
