@@ -7,6 +7,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import * as issues from '../lib/issues.mjs';
 import { getRun, saveRun } from '../lib/history.mjs';
+import { buildStepSummary } from '../lib/step-summary.mjs';
 
 const url = 'https://github.exemple.fr/equipe/projet/issues/42';
 const repli = 'https://github.com/autre/depot/issues/42';
@@ -76,9 +77,10 @@ for (const [kind, ghOk, outcome] of [
     const annonce = Promise.withResolvers();
     const consultations = [];
     const execution = runInNewContext(
-      extrait(serveur, 'async function runSingleStep(', 'async function executeQueue(')
+      extrait(serveur, 'function emitStepEnd(', 'function runnerSupports(')
+      + extrait(serveur, 'async function runSingleStep(', 'async function executeQueue(')
       + '\nrunSingleStep(step, [projet], new Set())', {
-        step, projet, state, exhaustedEngines: new Map(), pilotStep: async () => true, persistRun() {},
+        step, projet, state, buildStepSummary, exhaustedEngines: new Map(), pilotStep: async () => true, persistRun() {},
         ensureWorkBranch: async () => ({ ok: true }), workBranch: () => 'main',
         USAGE_MARKER: 'USAGE', QUOTA_MARKER: 'QUOTA',
         async spawnStreaming(_cmd, _args, _path, { onData }) {
