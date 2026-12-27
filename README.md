@@ -208,6 +208,7 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
 
 - **Page de nouveautés** : avec `"changelog": true` dans `scripts/auto-improve/config.json`, chaque commit automatique ajoute une phrase via `scripts/changelog.mjs` du projet.
 
+- **Tokens face au temps** : dans « Avec quelle IA ? », chaque réserve affiche sur une même règle les tokens et le temps restants, avec leur rapport en grand (×3 : trois fois plus de tokens que de temps, donc à utiliser avant la remise à zéro). Les 7 jours passent en premier ; le chiffre, la période principale et le seuil d'alerte se règlent dans **Paramètres**.
 - **IA conseillée** : dans « Avec quelle IA ? », l'IA qui a le plus de tokens restants sur la fenêtre de 7 jours, au regard du temps avant sa remise à zéro, avec un bouton pour la choisir.
 - **Répartition** : ajoute au moins deux modèles (« Répartir ») et les étapes du cycle leur sont confiées à tour de rôle. Une étape reste traitée par un seul modèle.
 - **Pilote par quota** (désactivé / suggère / automatique) : les moteurs sont utilisés jusqu'à 0 %. Un sous-agent coupé par le quota est refait avec un autre moteur. Quand un quota va être remis à zéro (dans l'heure pour 5 h, dans la journée pour 7 jours) avec des tokens restants, propose ou relance le dernier cycle, tant qu'il en consomme. Il n'agit que tant que le serveur tourne.

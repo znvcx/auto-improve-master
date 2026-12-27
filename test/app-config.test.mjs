@@ -824,3 +824,32 @@ test('app-config : paramètres du menu d’actions et de l’ouverture du dossie
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('app-config : présentation des réserves des IA', () => {
+  const dir = makeTmpDir();
+  try {
+    const store = createAppConfigStore({
+      configFile: path.join(dir, 'app-config.json'),
+      historyFile: path.join(dir, 'app-config-history.json'),
+    });
+    const pub = store.getPublic();
+    assert.equal(pub['appearance.quotaMetric'], 'ratio');
+    assert.equal(pub['appearance.quotaMainWindow'], 'week');
+    assert.equal(pub['behavior.quotaPaceMargin'], 10);
+
+    const bad = store.update({
+      'appearance.quotaMetric': 'autre',
+      'appearance.quotaMainWindow': 'mois',
+      'behavior.quotaPaceMargin': 0,
+    });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.errors.length, 3);
+
+    const ok = store.update({ 'appearance.quotaMetric': 'gap', 'behavior.quotaPaceMargin': 15 });
+    assert.equal(ok.ok, true);
+    assert.equal(store.getPublic()['appearance.quotaMetric'], 'gap');
+    assert.equal(store.getPublic()['behavior.quotaPaceMargin'], 15);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,5 +1,8 @@
 /* IA conseillée : celle qui a le plus de tokens sur 7 jours au regard du temps avant remise à zéro. */
 
+/** Rapport « % de tokens restants / % de temps restant » : 2 = deux fois plus de tokens que de temps. Sans échéance, le temps compte pour 100 %. */
+globalThis.paceRatio = (tokens, remMs, periodMs) => tokens / 100 / (remMs === null ? 1 : Math.max(0.01, remMs / periodMs));
+
 /**
  * `candidates` : [{ key, windows: [fenêtre 5 h, fenêtre 7 j] }].
  * Seule la fenêtre hebdomadaire classe les IA : « % de tokens restants / % de temps restant ».
@@ -16,7 +19,7 @@ globalThis.recommendEngine = (candidates, nowMs = Date.now()) => {
     const ms = week.resetsAt ? Date.parse(week.resetsAt) - nowMs : NaN;
     // Fenêtre non entamée ou déjà remise à zéro : aucune urgence.
     const remMs = ms > 0 && week.periodMs > 0 ? Math.min(ms, week.periodMs) : null;
-    const score = tokens / 100 / (remMs === null ? 1 : Math.max(0.01, remMs / week.periodMs));
+    const score = paceRatio(tokens, remMs, week.periodMs);
     if (!best || score > best.score) best = { key, tokens: Math.round(tokens), remMs, score };
   }
   return best;

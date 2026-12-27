@@ -558,6 +558,22 @@ function poolWindows(key) {
 }
 
 /* Tokens restants, temps restant avant remise à zéro, et lecture de l'écart entre les deux. */
+let quotaMetric = 'ratio';
+let quotaMainWindow = 'week';
+let paceMargin = 10;
+
+function applyQuotaConfig(values) {
+  const next = [
+    values['appearance.quotaMetric'] === 'gap' ? 'gap' : 'ratio',
+    values['appearance.quotaMainWindow'] === 'short' ? 'short' : 'week',
+    values['behavior.quotaPaceMargin'] ?? 10,
+  ];
+  if (next.join() === [quotaMetric, quotaMainWindow, paceMargin].join()) return;
+  [quotaMetric, quotaMainWindow, paceMargin] = next;
+  renderPools();
+  renderLaunch();
+}
+
 function windowStats(win) {
   if (!win || typeof win.usedPercent !== 'number') return null;
   const tokens = Math.max(0, Math.min(100, Math.round(100 - win.usedPercent)));
@@ -569,31 +585,73 @@ function windowStats(win) {
     time = Math.max(0, Math.min(100, Math.round((remMs / win.periodMs) * 100)));
   }
   let tone = 'ok';
+  let pace = 'even';
   let verdict = time === null ? 'Fenêtre non entamée' : 'Dans le rythme';
   if (tokens <= 10) {
     tone = 'bad';
     verdict = 'Presque épuisé';
-  } else if (time !== null && tokens < time - 10) {
+  } else if (time !== null && tokens < time - paceMargin) {
     tone = 'warn';
     verdict = 'Tu consommes trop vite';
-  } else if (time !== null && tokens >= time + 10) {
+  } else if (time !== null && tokens >= time + paceMargin) {
     verdict = 'Tu as de la marge';
   }
-  return { tokens, time, remMs, tone, verdict, resetsAt: win.resetsAt };
+  const gap = tokens - (time ?? 100);
+  if (time !== null && gap >= paceMargin) pace = 'ahead';
+  else if (time !== null && gap < -paceMargin) pace = 'behind';
+  // Échéance passée : le quota affiché est périmé, aucun rapport à en tirer.
+  const ratio = remMs === 0 ? null : paceRatio(Math.max(0, Math.min(100, 100 - win.usedPercent)), remMs, win.periodMs);
+  return { tokens, time, remMs, tone, verdict, pace, gap, ratio, resetsAt: win.resetsAt };
 }
 
-function renderWindow(title, win) {
+const fmtRatio = (ratio) => '×' + ratio.toLocaleString('fr-FR', ratio < 9.95
+  ? { minimumFractionDigits: 1, maximumFractionDigits: 1 }
+  : { maximumFractionDigits: 0 });
+
+/* Dernier dessin de chaque jauge : l'écart ne se déploie que si ses valeurs changent, pas à chaque rendu. */
+const PACE_REVEAL_MS = 900;
+const paceDrawn = new Map();
+
+function paceReveal(id, values) {
+  const last = paceDrawn.get(id);
+  const at = last?.values === values ? last.at : Date.now();
+  paceDrawn.set(id, { values, at });
+  const age = Date.now() - at;
+  // Un rendu pendant l'animation la reprend où elle en était.
+  return age < PACE_REVEAL_MS ? { cls: ' is-fresh', style: `;--age:-${age}ms` } : { cls: '', style: '' };
+}
+
+/* Tokens et temps restants sur une même règle : l'espace entre les deux repères est l'avance ou le retard. */
+function renderWindow(poolKey, kind, win) {
+  const week = kind === 'week';
+  const main = kind === quotaMainWindow;
+  const title = week ? 'Sur 7 jours' : 'Sur 5 heures';
+  const size = main ? ' is-main' : '';
   const s = windowStats(win);
-  if (!s) return `<span class="win"><span class="win-title">${title}</span><span class="reset">Pas de donnée</span></span>`;
+  if (!s) return `<span class="win${size}"><span class="win-title">${title}</span><span class="reset">Pas de donnée</span></span>`;
   const clock = fmtResetClock(s.resetsAt, s.remMs);
   const reset = s.remMs === null ? 'Aucune remise à zéro prévue' : `Remis à zéro dans ${fmtRemainingTime(s.remMs)} (${esc(clock)})`;
   const time = s.time ?? 100;
-  return `<span class="win tone-${s.tone}" title="${reset}">
-    <span class="win-title">${title}</span>
-    <span class="meter meter-tokens"><span>Tokens</span><span class="track"><i style="width:${s.tokens}%"></i></span><b>${s.tokens}%</b></span>
-    <span class="meter meter-time"><span>Temps</span><span class="track"><i style="width:${time}%"></i></span><b>${time}%</b></span>
-    <span class="verdict">${s.verdict}</span>
-    <span class="reset">${reset}</span>
+  const points = Math.abs(s.gap);
+  const unit = `point${points > 1 ? 's' : ''}`;
+  const ratio = s.ratio === null ? '–' : fmtRatio(s.ratio);
+  const gapText = s.gap === 0 ? 'Aucun écart' : `${points} ${unit} ${s.gap > 0 ? 'd’avance' : 'de retard'}`;
+  const [hero, second] = quotaMetric === 'gap'
+    ? [`${s.gap > 0 ? '+' : s.gap < 0 ? '−' : ''}${points}<small> ${unit}</small>`, `${ratio} tokens / temps`]
+    : [ratio, gapText];
+  const reveal = paceReveal(`${poolKey}|${kind}`, `${s.tokens}|${time}`);
+  const help = `${s.tokens} % de tokens restants pour ${time} % de temps restant. Une graduation vaut ${week ? 'un jour' : 'une heure'}. ${reset}`;
+  return `<span class="win${size} tone-${s.tone} pace-${s.pace}${reveal.cls}" style="--t:${s.tokens};--r:${time};--units:${week ? 7 : 5}${reveal.style}" title="${help}">
+    <span class="win-top"><span class="win-title">${title}</span><span class="reset">${reset}</span></span>
+    <span class="win-head">
+      <b class="pace-hero">${hero}</b>
+      <span class="pace-read"><span class="verdict">${s.verdict}</span><span class="pace-second">${main ? second : `${s.tokens}% tokens, ${time}% temps`}</span></span>
+    </span>
+    <span class="pace">
+      ${main ? `<span class="pace-label pace-label-tokens">Tokens <b>${s.tokens}%</b></span>` : ''}
+      <span class="pace-track" aria-hidden="true"><span class="pace-fill"><i class="pace-base"></i><i class="pace-gap"></i></span><i class="pace-pin pace-pin-time"></i><i class="pace-pin pace-pin-tokens"></i></span>
+      ${main ? `<span class="pace-label pace-label-time">Temps <b>${time}%</b></span>` : ''}
+    </span>
   </span>`;
 }
 
@@ -629,12 +687,13 @@ function renderPools() {
   poolsEl.innerHTML = allowedPools.map((p) => {
     const w = poolWindows(p.key);
     const on = p.key === pool;
+    const quotaId = p.key === 'agy' && isThirdParty(modelByPool.agy) ? 'agy-claude' : p.key;
     const scope = p.key === 'agy'
       ? `<span class="pool-scope">Quota des modèles ${isThirdParty(modelByPool.agy) ? 'Claude' : 'Gemini'}</span>`
       : '';
     const body = w.error
       ? `<span class="reset">${esc(w.error)}</span>`
-      : `<span class="windows">${renderWindow('Sur 5 heures', w.short)}${renderWindow('Sur 7 jours', w.long)}</span>`;
+      : `<span class="windows">${(quotaMainWindow === 'week' ? ['week', 'short'] : ['short', 'week']).map((kind) => renderWindow(quotaId, kind, kind === 'week' ? w.long : w.short)).join('')}</span>`;
     return `<div class="pool" role="radio" aria-checked="${on}" tabindex="0" data-pool="${p.key}">
       <span class="pool-name">
         <span class="pool-title"><strong>${esc(p.name)}</strong><small>${on ? 'Sélectionné' : `via ${p.via}`}</small></span>
@@ -2253,7 +2312,8 @@ btnShutdownPc?.addEventListener('click', async () => {
     showError('Un cycle ou une opération est déjà en cours. Utilise « Éteindre le PC à la fin ».');
     return;
   }
-  if (!window.confirm('Éteindre le PC maintenant ? Un court délai te permettra encore d’annuler.')) return;
+  if (window.__requireConfirmBeforeShutdown !== false
+    && !window.confirm('Éteindre le PC maintenant ? Un court délai te permettra encore d’annuler.')) return;
   showError('');
   await withButtonLoading(btnShutdownPc, 'Extinction…', async () => {
     const res = await postJson('/api/shutdown', {});

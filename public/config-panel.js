@@ -199,6 +199,7 @@
 
     // 5. Feature Flags (visibilité)
     if (typeof applyModelResultsConfig === 'function') applyModelResultsConfig(values, { isPreview });
+    if (typeof applyQuotaConfig === 'function') applyQuotaConfig(values);
     const poolsEl = $('pools');
     if (poolsEl && typeof values['features.showNativeTerminals'] === 'boolean') {
       poolsEl.classList.toggle('hide-native-terminals', !values['features.showNativeTerminals']);
@@ -280,6 +281,10 @@
     if (typeof values['behavior.yunohostDefaultSshHost'] === 'string') {
       window.__yunohostDefaultSshHost = values['behavior.yunohostDefaultSshHost'].trim();
     }
+    // Jamais en aperçu : un brouillon non enregistré ne doit pas retirer la confirmation.
+    if (!isPreview && typeof values['behavior.requireConfirmBeforeShutdown'] === 'boolean') {
+      window.__requireConfirmBeforeShutdown = values['behavior.requireConfirmBeforeShutdown'];
+    }
     const dockAdvanced = $('dock-advanced');
     if (dockAdvanced && typeof values['features.collapseAdvancedOptions'] === 'boolean') {
       if (!values['features.collapseAdvancedOptions']) dockAdvanced.open = true;
@@ -312,6 +317,13 @@
       setChecked('bypass-pipeline', 'bypassPipeline', values['features.defaultBypassPipeline']);
       setNum('catalog-iterations', 'catalog', values['behavior.defaultCatalogIterations']);
       setNum('max-issues', 'maxIssues', values['behavior.defaultMaxIssues']);
+      const autoScrollBtn = $('btn-autoscroll');
+      const autoScrollDefault = values['behavior.defaultAutoScroll'];
+      // Le clic garde l'état interne d'app.js et le bouton synchronisés.
+      if (autoScrollBtn && typeof autoScrollDefault === 'boolean'
+        && autoScrollBtn.getAttribute('aria-pressed') !== String(autoScrollDefault)) {
+        autoScrollBtn.click();
+      }
     }
     if (!isPreview) window.applyRunConfig?.(values);
   }

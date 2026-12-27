@@ -106,18 +106,17 @@
   .switch-power input:checked { background: color-mix(in srgb, var(--warn) 14%, transparent); border-color: var(--warn); }
   .switch-power input:checked::after { background: var(--warn); }
 
-  /* ---------- Jauges : un segment vaut 5 % (10 % à l'étroit), tokens et temps se comparent segment à segment ---------- */
-  .track {
-    --seg: 5%;
-    height: 11px;
+  /* ---------- Jauges : l'avance est la seule partie qui brille, découpée en segments ---------- */
+  .pace-fill {
+    --seg: calc(100% / var(--units) / 3);
     background: color-mix(in srgb, var(--time) 26%, transparent);
     mask: repeating-linear-gradient(90deg, #000 0 calc(var(--seg) - 2px), transparent calc(var(--seg) - 2px) var(--seg));
   }
-  @container (min-width: 370px) { .track { --seg: 10%; } }
-  .meter-time .track { height: 5px; }
-  .meter-time .track i { background: var(--time); }
-  .meter { grid-template-columns: 3.4rem minmax(0, 1fr) 4.4rem; }
-  .meter-tokens > b { font-size: 1.9rem; font-weight: 300; letter-spacing: -.04em; text-shadow: 0 0 14px color-mix(in srgb, var(--tone) 55%, transparent); }
+  .pace-ahead .pace-track { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--tone) 45%, transparent)); }
+  .pace-pin { width: 3px; }
+  .pace-hero { font-weight: 400; letter-spacing: -.05em; }
+  .is-main .pace-hero { font-weight: 300; letter-spacing: -.07em; }
+  .pace-ahead .pace-hero { text-shadow: 0 0 16px color-mix(in srgb, var(--tone) 55%, transparent); }
 
   /* ---------- Structure ---------- */
   .panel-head { padding-block: .65rem .55rem; }

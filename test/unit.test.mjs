@@ -1647,6 +1647,11 @@ test('IA conseillée : le plus de tokens pour le temps restant', async () => {
   assert.equal(pick([five(10, 0.2), seven(50, 6)], [five(90, 4), seven(20, 6)]).key, 'codex', 'la fenêtre de 5 h ne classe pas');
   assert.equal(pick([five(100, 1), seven(10, 1)], [five(80, 4), seven(80, 6)]).key, 'codex', 'bloqué sur 5 h : écarté');
   assert.equal(pick([five(0, 1), seven(100, 3)], [null, null]), null);
+
+  const day = 86400_000;
+  assert.equal(globalThis.paceRatio(60, 1.4 * day, 7 * day).toFixed(2), '3.00', '60 % de tokens pour 20 % de temps');
+  assert.equal(globalThis.paceRatio(80, null, 7 * day), 0.8, 'fenêtre non entamée : le temps compte pour 100 %');
+  assert.equal(globalThis.paceRatio(50, 0, 7 * day), 50, 'jamais de division par zéro');
 });
 
 test('répartition : les étapes alternent entre les modèles choisis', () => {
