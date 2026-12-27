@@ -1138,21 +1138,22 @@ function renderProjects() {
 const commitAllBtn = $('btn-commit-all');
 const pushAllBtn = $('btn-push-all');
 const fixAllIssuesBtn = $('btn-fix-all-issues');
-fixAllIssuesBtn.addEventListener('click', () => startSingleRun({
-  projects: directIssueTargets().map((p) => p.id),
-  directIssueFix: true,
-  dryRun: dryRunInput.checked,
-}, null, fixAllIssuesBtn));
+fixAllIssuesBtn.addEventListener('click', () => {
+  const projects = directIssueTargets().map((p) => p.id);
+  if (!projects.length) return;
+  return startSingleRun({ projects, directIssueFix: true, dryRun: dryRunInput.checked }, null, fixAllIssuesBtn)
+    .finally(updateBulkGit);
+});
 
 function directIssueTargets() {
-  return projectsData.filter((p) => p.githubUrl);
+  return selectedProjects().filter((p) => p.githubUrl);
 }
 const batchIssueBtn = $('btn-batch-issue');
 const deploySelectedBtn = $('btn-deploy-selected');
 
-/** Projets sur leur branche de travail, concernés par un commit ou un push groupé. */
+/** Projets cochés sur leur branche de travail, concernés par un commit ou un push groupé. */
 function bulkTargets(kind) {
-  return projectsData.filter((p) => p.exists && p.branch === p.workBranch && (kind === 'commit' ? p.dirty : p.ahead > 0));
+  return selectedProjects().filter((p) => p.branch === p.workBranch && (kind === 'commit' ? p.dirty : p.ahead > 0));
 }
 
 /** Projets actuellement cochés dans la liste. */
@@ -1179,13 +1180,15 @@ function deployBatchTargets() {
 function updateBulkGit() {
   const c = bulkTargets('commit').length;
   const u = bulkTargets('push').length;
+  const commitLabel = window.__commitSelectedLabel || 'Commiter la sélection';
+  const pushLabel = window.__pushSelectedLabel || 'Pousser la sélection';
   commitAllBtn.disabled = isRunning || c === 0;
   pushAllBtn.disabled = isRunning || u === 0;
-  commitAllBtn.textContent = c ? `Tout commiter (${c})` : 'Tout commiter';
-  pushAllBtn.textContent = u ? `Tout pousser (${u})` : 'Tout pousser';
+  commitAllBtn.textContent = c ? `${commitLabel} (${c})` : commitLabel;
+  pushAllBtn.textContent = u ? `${pushLabel} (${u})` : pushLabel;
   fixAllIssuesBtn.hidden = window.__allowDirectIssueFix === false;
   fixAllIssuesBtn.disabled = isRunning || !allowedPools.length || !directIssueTargets().length;
-  fixAllIssuesBtn.textContent = window.__directIssueFixAll || 'Tout corriger';
+  fixAllIssuesBtn.textContent = window.__directIssueFixAll || 'Corriger les issues de la sélection';
   if (batchIssueBtn) {
     const allowed = window.__allowBatchIssue !== false;
     batchIssueBtn.hidden = !allowed;
@@ -1234,8 +1237,8 @@ async function bulkGit(kind, btn) {
   });
 }
 
-commitAllBtn.addEventListener('click', () => bulkGit('commit', commitAllBtn));
-pushAllBtn.addEventListener('click', () => bulkGit('push', pushAllBtn));
+commitAllBtn.addEventListener('click', () => bulkGit('commit', commitAllBtn).finally(updateBulkGit));
+pushAllBtn.addEventListener('click', () => bulkGit('push', pushAllBtn).finally(updateBulkGit));
 
 async function deploySelectedProjects(btn) {
   const targets = deployBatchTargets();

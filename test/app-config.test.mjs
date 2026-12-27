@@ -11,6 +11,7 @@ import {
   createAppConfigStore,
   DEFAULT_CONFIG,
   SECRET_MASK,
+  sanitizeStoredConfig,
 } from '../lib/app-config.mjs';
 import { checkAdminAccess, handleAppConfigRoute } from '../lib/app-config-routes.mjs';
 import { validateRequestSecurity } from '../lib/http-security.mjs';
@@ -92,7 +93,7 @@ test('app-config : choix mémorisé du pilote et réglages du cycle applicables 
   assert.equal(step.reviewModel, 'sonnet');
 });
 
-test('app-config : infobulle de correction groupée validée et exposée à chaud', (t) => {
+test('app-config : textes des actions sur la sélection validés et exposés à chaud', (t) => {
   const dir = makeTmpDir();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const store = createAppConfigStore({
@@ -101,12 +102,39 @@ test('app-config : infobulle de correction groupée validée et exposée à chau
   });
   const key = 'content.directIssueFixAllTooltip';
   const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  for (const [id, actionKey] of [
+    ['btn-commit-all', 'content.commitSelectedLabel'],
+    ['btn-push-all', 'content.pushSelectedLabel'],
+    ['btn-fix-all-issues', 'content.directIssueFixAll'],
+  ]) {
+    const label = html.match(new RegExp(`id="${id}"[^>]*>([^<]+)</button>`))?.[1];
+    assert.match(label, /la sélection/);
+    assert.equal(label, store.getPublic()[actionKey]);
+    assert.equal(store.update({ [actionKey]: '' }).ok, false);
+    assert.equal(store.update({ [actionKey]: 'x'.repeat(61) }).ok, false);
+    assert.equal(store.update({ [actionKey]: 'Appliquer aux projets cochés' }).ok, true);
+    assert.equal(store.getPublic()[actionKey], 'Appliquer aux projets cochés');
+  }
+  assert.match(store.getPublic()[key], /issues GitHub ouvertes des projets cochés/);
   assert.equal(html.match(/id="btn-fix-all-issues"[^>]* title="([^"]+)"/)?.[1], store.getPublic()[key]);
   assert.equal(store.update({ [key]: '' }).ok, false);
   assert.equal(store.update({ [key]: 'x'.repeat(241) }).ok, false);
-  const tooltip = 'Traiter les issues ouvertes de tous les projets GitHub.';
+  const tooltip = 'Traiter les issues ouvertes des projets sélectionnés.';
   assert.equal(store.update({ [key]: tooltip }).ok, true);
   assert.equal(store.getPublic()[key], tooltip);
+});
+
+test('app-config : remplace les anciens textes par défaut de la correction groupée', () => {
+  const anciensTextes = {
+    'content.directIssueFixAll': 'Tout corriger',
+    'content.directIssueFixAllTooltip': 'Lancer la correction directe des issues GitHub ouvertes de tous les projets liés à GitHub, y compris les projets décochés.',
+  };
+  const { values } = sanitizeStoredConfig({ values: anciensTextes });
+  for (const key of Object.keys(anciensTextes)) assert.equal(values[key], DEFAULT_CONFIG[key]);
+
+  const textePersonnalise = 'Corriger les problèmes des projets cochés';
+  const personnalisee = sanitizeStoredConfig({ values: { 'content.directIssueFixAll': textePersonnalise } });
+  assert.equal(personnalisee.values['content.directIssueFixAll'], textePersonnalise);
 });
 
 test('app-config : réglages de la note des modèles validés et exposés à chaud', () => {
