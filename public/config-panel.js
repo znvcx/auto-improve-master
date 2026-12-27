@@ -234,7 +234,7 @@
     }
     if (typeof values['content.mapButtonLabel'] === 'string' && values['content.mapButtonLabel'].trim()) {
       window.__mapButtonLabel = values['content.mapButtonLabel'].trim();
-      document.querySelectorAll('.details [data-act="map"]').forEach((btn) => {
+      document.querySelectorAll('[data-act="map"]').forEach((btn) => {
         btn.textContent = window.__mapButtonLabel;
       });
     }

@@ -875,10 +875,8 @@ function renderPassStatsPanel(stats) {
   </div>`;
 }
 
-function renderDetails(p, idx) {
+function renderDetails(p) {
   const ov = perProjectOverrides[p.id] || {};
-  // Si le bouton est déjà sur la ligne du projet, inutile de le dupliquer dans « Détails ».
-  const canDeploy = p.deployType && p.deployType !== 'none' && p.deployButton === false;
   const next = p.nextTask ? `${p.nextTask.title} (${p.nextTask.area})` : 'aucune';
   const deploySha = p.deployment?.lastDeploy?.sha || p.deployment?.published?.sha;
   return `<div class="details">
@@ -893,14 +891,6 @@ function renderDetails(p, idx) {
       ${perProjectOverrides[p.id] ? '<button type="button" class="btn btn-sm" data-act="ov-reset">Revenir au réglage commun</button>' : ''}
     </div>
     <ul>${p.recentCommits.slice(0, 3).map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
-    <div class="row-actions row-actions-start">
-      <button type="button" class="btn btn-sm" data-act="tasks">Sous-agents (${p.tasksCount})</button>
-      <button type="button" class="btn btn-sm" data-act="map" title="Voir la carte du travail effectué">${esc(window.__mapButtonLabel || 'Voir la carte')}</button>
-      ${canDeploy ? renderDeployButton(p) : ''}
-      <button type="button" class="btn btn-sm" data-act="reset" ${isRunning ? 'disabled' : ''}>Repartir du 1er sous-agent</button>
-      <button type="button" class="btn btn-sm" data-act="up" ${idx === 0 ? 'disabled' : ''}>Monter dans la file</button>
-      <button type="button" class="btn btn-sm" data-act="down" ${idx === projectOrder.length - 1 ? 'disabled' : ''}>Descendre dans la file</button>
-    </div>
   </div>`;
 }
 
@@ -929,7 +919,7 @@ function renderProject(p, idx) {
   const menuLabel = window.__projectActionsMenuLabel || 'Actions';
   const openFolderLabel = window.__openFolderButtonLabel || 'Ouvrir le dossier';
   const isExpanded = expanded.has(p.id);
-  const hasDeployAction = Boolean(p.deployType && p.deployType !== 'none' && p.deployButton !== false);
+  const hasDeployAction = Boolean(p.deployType && p.deployType !== 'none');
   const gitActions = [
     p.hasLock ? '<button type="button" class="row-menu-item is-danger" role="menuitem" data-act="unlock">Déverrouiller</button>' : '',
     p.dirty ? `<button type="button" class="row-menu-item" role="menuitem" data-act="commit" ${off}>Commiter</button>` : '',
@@ -948,9 +938,16 @@ function renderProject(p, idx) {
       <div class="row-menu-group" role="group" aria-label="Projet">
         <button type="button" class="row-menu-item" role="menuitem" data-act="open-folder" title="Ouvrir ${esc(p.path)} dans l’explorateur de fichiers">${esc(openFolderLabel)}</button>
         <button type="button" class="row-menu-item" role="menuitem" data-act="idea">Idée</button>
+        <button type="button" class="row-menu-item" role="menuitem" data-act="tasks">Sous-agents (${p.tasksCount})</button>
+        <button type="button" class="row-menu-item" role="menuitem" data-act="map" title="Voir la carte du travail effectué">${esc(window.__mapButtonLabel || 'Voir la carte')}</button>
         <button type="button" class="row-menu-item more" role="menuitem" data-act="more" aria-expanded="${isExpanded}">${isExpanded ? 'Masquer les détails' : 'Détails'}</button>
       </div>
       ${gitActions ? `<div class="row-menu-group" role="group" aria-label="Git et déploiement">${gitActions}</div>` : ''}
+      <div class="row-menu-group" role="group" aria-label="File et cycle">
+        <button type="button" class="row-menu-item" role="menuitem" data-act="reset" ${isRunning ? 'disabled' : ''}>Repartir du 1er sous-agent</button>
+        <button type="button" class="row-menu-item" role="menuitem" data-act="up" ${idx === 0 ? 'disabled' : ''}>Monter dans la file</button>
+        <button type="button" class="row-menu-item" role="menuitem" data-act="down" ${idx === projectOrder.length - 1 ? 'disabled' : ''}>Descendre dans la file</button>
+      </div>
     </div>
   </details>`;
 
@@ -979,7 +976,7 @@ function renderProject(p, idx) {
       <div class="row-actions">${actions}</div>
     </div>
     ${renderOpenItems(p)}
-    ${expanded.has(p.id) ? renderDetails(p, idx) : ''}
+    ${expanded.has(p.id) ? renderDetails(p) : ''}
   </li>`;
 }
 
