@@ -465,6 +465,7 @@ function initialValues(info, entry) {
     name: entry?.name || info.suggestedName,
     color: entry?.color || info.suggestedColor || pickDistinctColor(otherProjectColors(entry?.id)),
     branch: entry?.branch || info.suggestedBranch,
+    url: entry?.url || '',
     stack: cfg.stack || '',
     contextFile: cfg.contextFile || 'README.md',
     projectRule: cfg.projectRule || '',
@@ -599,6 +600,8 @@ function projectFormBody() {
           </div>`,
           f.mode === 'add' ? 'Attribuée automatiquement pour bien se distinguer des autres projets (leurs teintes sont ajustées si besoin).' : '')}
       </div>
+      ${field('URL du projet (facultatif)', `<input id="su-url" type="url" maxlength="500" value="${esc(v.url || '')}" placeholder="https://mon-projet.exemple.org/" spellcheck="false">`,
+        'Ouverte dans un nouvel onglet quand tu cliques sur le nom du projet. Sinon, l’URL de la Vitrine ou le dépôt GitHub est utilisé en repli.')}
     </section>
 
     <section class="su-section">
@@ -708,12 +711,13 @@ function readProjectForm() {
   const deployType = setupBody.querySelector('input[name="su-deploy"]:checked')?.value || 'none';
   const current = {
     name: val('su-name').trim(), color: val('su-color'), branch: val('su-branch').trim(),
+    url: val('su-url').trim(),
     stack: val('su-stack').trim(), contextFile: val('su-context').trim(), projectRule: val('su-rule').trim(),
     jsLint: $('su-jslint').checked, phpLint: $('su-phplint').checked,
     commands: lines('su-commands').join('\n'), protectedPaths: lines('su-protected').join('\n'),
     deployType,
   };
-  const entry = { name: current.name, color: current.color, branch: current.branch, deployType };
+  const entry = { name: current.name, color: current.color, branch: current.branch, url: current.url, deployType };
   if (deployType !== 'none') entry.deployButton = Boolean($('su-deploy-button')?.checked ?? true);
   if (deployType === 'github-workflow') entry.workflow = val('su-workflow').trim();
   if (deployType === 'yunohost') {
@@ -770,7 +774,7 @@ async function saveProjectForm() {
 function flattenForm() {
   const val = (id) => $(id)?.value ?? '';
   return {
-    name: val('su-name'), color: val('su-color'), branch: val('su-branch'), stack: val('su-stack'), contextFile: val('su-context'),
+    name: val('su-name'), color: val('su-color'), branch: val('su-branch'), url: val('su-url'), stack: val('su-stack'), contextFile: val('su-context'),
     projectRule: val('su-rule'), jsLint: $('su-jslint')?.checked, phpLint: $('su-phplint')?.checked, commands: val('su-commands'),
     protectedPaths: val('su-protected'),
     deployType: setupBody.querySelector('input[name="su-deploy"]:checked')?.value || 'none',

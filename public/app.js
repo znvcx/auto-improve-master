@@ -801,6 +801,78 @@ function renderDeployButton(p) {
   return `<button type="button" class="btn btn-sm" data-act="deploy" title="${esc(title)}" ${isRunning || p.dirty || !onMain || !deployment?.eligible ? 'disabled' : ''}>${esc(label)}</button>`;
 }
 
+function passesBadgeLabel(total) {
+  const raw = String(window.__passesBadgeLabel || 'passes').trim() || 'passes';
+  if (total <= 1 && /s$/i.test(raw) && raw.length > 1) return raw.slice(0, -1);
+  return raw;
+}
+
+function fmtShortDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function buildPassStatsTooltip(stats) {
+  if (!stats) return '';
+  const parts = [`${stats.totalPasses} ${passesBadgeLabel(stats.totalPasses)}`];
+  const breakdown = [];
+  if (stats.commits) breakdown.push(`${stats.commits} commit${stats.commits > 1 ? 's' : ''}`);
+  if (stats.successRate !== null) breakdown.push(`${stats.successRate} % réussite`);
+  if (stats.noChange) breakdown.push(`${stats.noChange} sans changement`);
+  if (stats.failed) breakdown.push(`${stats.failed} échec${stats.failed > 1 ? 's' : ''}`);
+  if (stats.interrupted) breakdown.push(`${stats.interrupted} coupure${stats.interrupted > 1 ? 's' : ''}`);
+  if (stats.quotaHits) breakdown.push(`${stats.quotaHits} quota${stats.quotaHits > 1 ? 's' : ''}`);
+  if (breakdown.length) parts.push(`(${breakdown.join(' · ')})`);
+  if (stats.recentPasses > 0) {
+    parts.push(`· ${stats.recentPasses} sur ${stats.recentDays} j`);
+  }
+  if (stats.tokens > 0) {
+    parts.push(`· ${fmtTokens(stats.tokens)} tokens`);
+  }
+  return parts.join(' ');
+}
+
+function renderPassStatsPanel(stats) {
+  if (!stats) return '';
+  const total = stats.totalPasses || 0;
+  const recentLabel = `${stats.recentDays || 7} j`;
+  const lastDate = fmtShortDate(stats.lastPassAt);
+  const firstDate = fmtShortDate(stats.firstPassAt);
+  const kpis = [
+    { label: 'Total', value: String(total), sub: `${stats.catalogPasses || 0} cat. · ${stats.issuePasses || 0} iss.` },
+    { label: 'Réussite', value: stats.successRate !== null ? `${stats.successRate} %` : '—', sub: `${stats.commits || 0} commit${stats.commits > 1 ? 's' : ''}` },
+    { label: `Récents (${recentLabel})`, value: String(stats.recentPasses || 0), sub: `${stats.recentCommits || 0} commit${stats.recentCommits > 1 ? 's' : ''}` },
+    { label: 'Échecs / Sans ch.', value: `${stats.failed || 0} / ${stats.noChange || 0}`, sub: `${stats.interrupted || 0} coup. · ${stats.quotaHits || 0} quota` },
+  ];
+  if (stats.tokens > 0) {
+    kpis.push({
+      label: 'Tokens',
+      value: fmtTokens(stats.tokens),
+      sub: stats.avgTokensPerPass ? `~${fmtTokens(stats.avgTokensPerPass)} / passe` : '',
+    });
+  }
+  const foot = [
+    lastDate ? `Dernière passe : ${lastDate}` : '',
+    firstDate && firstDate !== lastDate ? `Depuis le ${firstDate}` : '',
+    !stats.persisted && total > 0 ? 'Calculé depuis l’historique actuel (sera figé au prochain cycle)' : '',
+  ].filter(Boolean).join(' · ');
+
+  return `<div class="pass-stats">
+    <div class="pass-stats-head">
+      <div class="pass-stats-title">
+        <strong>Statistiques des passes</strong>
+        ${foot ? `<span class="muted">${esc(foot)}</span>` : ''}
+      </div>
+      <button type="button" class="btn btn-sm evo-open-btn" data-act="evolution">Voir l’évolution</button>
+    </div>
+    <div class="pass-stats-grid">
+      ${kpis.map((k) => `<div class="pass-kpi"><span class="pass-kpi-label">${esc(k.label)}</span><b>${esc(k.value)}</b>${k.sub ? `<small>${esc(k.sub)}</small>` : ''}</div>`).join('')}
+    </div>
+  </div>`;
+}
+
 function renderDetails(p, idx) {
   const ov = perProjectOverrides[p.id] || {};
   // Si le bouton est déjà sur la ligne du projet, inutile de le dupliquer dans « Détails ».
@@ -810,6 +882,7 @@ function renderDetails(p, idx) {
   return `<div class="details">
     <p><span class="muted">Prochain sous-agent :</span> ${esc(next)}</p>
     ${p.deployment ? `<p class="muted">${esc(p.deployment.message)}${deploySha ? ` · <code>${esc(deploySha)}</code>` : ''}</p>` : ''}
+    ${p.passStats ? renderPassStatsPanel(p.passStats) : ''}
     <div class="override">
       <span class="muted">Réglage propre à ce projet</span>
       <label>Passes <input type="number" min="0" max="20" data-ov="catalogIterations" value="${ov.catalogIterations ?? ''}" placeholder="${esc(catalogInput.value)}"></label>
@@ -820,6 +893,7 @@ function renderDetails(p, idx) {
     <ul>${p.recentCommits.slice(0, 3).map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
     <div class="row-actions row-actions-start">
       <button type="button" class="btn btn-sm" data-act="tasks">Sous-agents (${p.tasksCount})</button>
+      <button type="button" class="btn btn-sm" data-act="map" title="Voir la carte du travail effectué">${esc(window.__mapButtonLabel || 'Voir la carte')}</button>
       ${canDeploy ? renderDeployButton(p) : ''}
       <button type="button" class="btn btn-sm" data-act="reset" ${isRunning ? 'disabled' : ''}>Repartir du 1er sous-agent</button>
       <button type="button" class="btn btn-sm" data-act="up" ${idx === 0 ? 'disabled' : ''}>Monter dans la file</button>
@@ -860,11 +934,28 @@ function renderProject(p, idx) {
     `<button type="button" class="btn btn-sm more" data-act="more" aria-expanded="${expanded.has(p.id)}">Détails</button>`,
   ].join('');
 
+  const passStats = p.passStats || null;
+  const passesCount = passStats ? (passStats.totalPasses || 0) : 0;
+  const passesBadge = `<button type="button" class="count count-passes" data-act="evolution" data-passes-count="${passesCount}" title="${esc(buildPassStatsTooltip(passStats))} · Cliquer pour voir la courbe d’évolution"><b>${passesCount}</b><span class="count-label">${esc(passesBadgeLabel(passesCount))}</span></button>`;
+
+  const titleUrl = window.__showProjectTitleLink === false ? null : (p.projectUrl || p.githubUrl || null);
+  const safeTitleUrl = titleUrl ? safeUrl(titleUrl) : '#';
+  const titleHint = p.projectUrlSource === 'project'
+    ? `Ouvrir le projet (${titleUrl})`
+    : p.projectUrlSource === 'vitrine'
+      ? `Ouvrir la page du projet depuis la Vitrine (${titleUrl})`
+      : p.projectUrlSource === 'github' || (!p.projectUrlSource && p.githubUrl)
+        ? `Ouvrir le dépôt GitHub (${titleUrl})`
+        : p.name;
+  const projectTitleHtml = safeTitleUrl !== '#'
+    ? `<a class="project-title-link" href="${esc(safeTitleUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(titleHint)}">${esc(p.name)}</a>`
+    : `<strong class="project-title-text">${esc(p.name)}</strong>`;
+
   return `<li class="project ${on ? '' : 'is-off'}" data-id="${esc(p.id)}" style="--accent-project:${esc(p.color)}">
     <div class="project-row">
       ${check}
-      <div class="project-name"><button type="button" class="project-map" data-act="map" title="Voir la carte du travail effectué">${esc(p.name)}</button><span class="flags">${flags}</span>${p.nextTask ? `<span class="next-task" title="${esc(p.nextTask.title)}">Prochain sous-agent : ${esc(p.nextTask.title)}</span>` : ''}</div>
-      <div class="counts">${count(p.openIssues.length, p.openIssues.length > 1 ? 'issues' : 'issue')}${count(p.openPrs.length, 'PR')}</div>
+      <div class="project-name">${projectTitleHtml}<span class="flags">${flags}</span>${p.nextTask ? `<span class="next-task" title="${esc(p.nextTask.title)}">Prochain sous-agent : ${esc(p.nextTask.title)}</span>` : ''}</div>
+      <div class="counts">${count(p.openIssues.length, p.openIssues.length > 1 ? 'issues' : 'issue')}${count(p.openPrs.length, 'PR')}${passesBadge}</div>
       <div class="row-actions">${actions}</div>
     </div>
     ${renderOpenItems(p)}
@@ -892,11 +983,13 @@ function renderProjects() {
 
   const issues = projectsData.reduce((n, p) => n + (p.openIssues?.length || 0), 0);
   const prs = projectsData.reduce((n, p) => n + (p.openPrs?.length || 0), 0);
+  const totalPasses = projectsData.reduce((n, p) => n + (p.passStats?.totalPasses || 0), 0);
   const blind = projectsData.filter((p) => p.ghError).length;
   const open = issues + prs === 0
     ? 'Aucune issue ni PR ouverte'
     : `${issues} issue${issues > 1 ? 's' : ''} et ${prs} PR à traiter`;
-  workSummary.textContent = blind ? `${open}, mais GitHub est injoignable pour ${blind} projet${blind > 1 ? 's' : ''}` : open;
+  const passesSuffix = totalPasses > 0 ? ` · ${totalPasses} ${passesBadgeLabel(totalPasses)} cumulées` : '';
+  workSummary.textContent = (blind ? `${open}, mais GitHub est injoignable pour ${blind} projet${blind > 1 ? 's' : ''}` : open) + passesSuffix;
   updateSelectionButtons();
   updateBulkGit();
   renderLaunch();
@@ -1135,6 +1228,7 @@ projectsEl.addEventListener('click', (e) => {
   else if (act === 'tasks') openTasksModal(p.id);
   else if (act === 'idea') openIdeaModal(p.id);
   else if (act === 'map') openMap(p.id);
+  else if (act === 'evolution' && typeof window.openEvolution === 'function') window.openEvolution(p.id);
   else if (act === 'patches') openPatchModal(p.id);
   else if (act === 'issue') openIssueModal(p.id, Number(btn.dataset.issue));
   else if (act === 'retry') retryPatch(p.id, btn.dataset.patch, null, btn);

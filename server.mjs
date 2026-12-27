@@ -25,6 +25,7 @@ import {
   expiringQuotas, loadPilot, nextExpiring, PILOT_MODES, PROVIDER_LABELS, quotaView, savePilot, stoppedByQuota, suggestSwitch,
 } from './lib/pilot.mjs';
 import { getProjectStatus, invalidateProjectStatusCache, loadProjects, removeRunLock } from './lib/projects.mjs';
+import { buildProjectEvolution, parsePassHistoryJsonl } from './lib/pass-stats.mjs';
 import { buildQueue, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
 import { createAppConfigStore } from './lib/app-config.mjs';
 import { handleAppConfigRoute } from './lib/app-config-routes.mjs';
@@ -1045,11 +1046,28 @@ async function handleRequest(req, res) {
     const force = url.searchParams.get('force') === '1';
     const projectId = url.searchParams.get('projectId');
     const cacheTtlMs = statusCacheMs();
+    let vitrineUrls = null;
+    try {
+      const rawVitrine = JSON.parse(fs.readFileSync(VITRINE_FILE, 'utf8'));
+      if (Array.isArray(rawVitrine?.items)) {
+        vitrineUrls = new Map();
+        for (const it of rawVitrine.items) {
+          if (it?.projectId && it?.url) vitrineUrls.set(it.projectId, it.url);
+        }
+      }
+    } catch {
+      vitrineUrls = null;
+    }
+    const passStatsOptions = {
+      includeInterruptedPasses: Boolean(appConfig.get('behavior.countInterruptedPasses')),
+      passStatsRecentDays: Number(appConfig.get('behavior.passStatsRecentDays')) || 7,
+      vitrineUrls,
+    };
     const projectsList = getProjects();
     if (projectId) {
       const target = projectsList.find((p) => p.id === projectId);
       if (!target) return sendJson(res, 404, { error: 'Projet introuvable.' });
-      const project = await getProjectStatus(target, deployConfig, { fast, force, cacheTtlMs });
+      const project = await getProjectStatus(target, deployConfig, { fast, force, cacheTtlMs, ...passStatsOptions });
       return sendJson(res, 200, {
         running: state.running,
         shutdownOnFinish: state.shutdownOnFinish,
@@ -1060,7 +1078,7 @@ async function handleRequest(req, res) {
       });
     }
     const projects = await Promise.all(
-      projectsList.map((project) => getProjectStatus(project, deployConfig, { fast, force, cacheTtlMs })),
+      projectsList.map((project) => getProjectStatus(project, deployConfig, { fast, force, cacheTtlMs, ...passStatsOptions })),
     );
     return sendJson(res, 200, {
       running: state.running,
@@ -1201,6 +1219,37 @@ async function handleRequest(req, res) {
     const map = buildMap(records.filter(Boolean), project.id, { tasks });
     await addCommitSummaries(project.path, map.stages.flatMap((s) => s.attempts).filter((a) => a.commit));
     return sendJson(res, 200, { project: { id: project.id, name: project.name }, ...map });
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/evolution') {
+    const project = getProjects().find((p) => p.id === url.searchParams.get('projectId'));
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    const keepFull = appConfig.get('behavior.keepFullPassHistory') !== false;
+    const [rawState, rawJsonl, rawTasks] = await Promise.all([
+      fs.promises.readFile(path.join(project.path, '.auto-improve', 'state.json'), 'utf8').catch(() => '{}'),
+      keepFull
+        ? fs.promises.readFile(path.join(project.path, '.auto-improve', 'pass-history.jsonl'), 'utf8').catch(() => '')
+        : Promise.resolve(''),
+      fs.promises.readFile(path.join(project.path, 'scripts', 'auto-improve', 'tasks.json'), 'utf8').catch(() => '[]'),
+    ]);
+    let runState = {};
+    let tasks = [];
+    try { runState = JSON.parse(rawState) || {}; } catch {}
+    try {
+      const parsed = JSON.parse(rawTasks);
+      if (Array.isArray(parsed)) tasks = parsed;
+    } catch {}
+    const evolution = buildProjectEvolution(runState, {
+      jsonlEntries: parsePassHistoryJsonl(rawJsonl),
+      tasks,
+      includeInterrupted: Boolean(appConfig.get('behavior.countInterruptedPasses')),
+      recentDays: Number(appConfig.get('behavior.passStatsRecentDays')) || 7,
+      maxPoints: Number(appConfig.get('behavior.evolutionChartMaxPoints')) || 200,
+    });
+    return sendJson(res, 200, {
+      project: { id: project.id, name: project.name, color: project.color },
+      ...evolution,
+    });
   }
 
   if (req.method === 'GET' && url.pathname === '/api/pilot') {

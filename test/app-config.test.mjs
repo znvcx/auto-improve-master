@@ -578,3 +578,85 @@ test('app-config : réglages UX nouveau projet, options avancées et YunoHost', 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('app-config : réglages des statistiques de passes par projet', () => {
+  const dir = makeTmpDir();
+  try {
+    const store = createAppConfigStore({
+      configFile: path.join(dir, 'app-config.json'),
+      historyFile: path.join(dir, 'app-config-history.json'),
+    });
+
+    assert.equal(store.get('features.showProjectPasses'), true);
+    assert.equal(store.getPublic()['features.showProjectPasses'], true);
+    assert.equal(store.get('content.passesBadgeLabel'), 'passes');
+    assert.equal(store.getPublic()['content.passesBadgeLabel'], 'passes');
+    assert.equal(store.get('behavior.countInterruptedPasses'), false);
+    assert.equal(store.getPublic()['behavior.countInterruptedPasses'], undefined);
+    assert.equal(store.get('behavior.passStatsRecentDays'), 7);
+    assert.equal(store.getPublic()['behavior.passStatsRecentDays'], undefined);
+    assert.equal(store.get('features.showEvolutionChart'), true);
+    assert.equal(store.getPublic()['features.showEvolutionChart'], true);
+    assert.equal(store.get('behavior.evolutionChartMaxPoints'), 200);
+    assert.equal(store.getPublic()['behavior.evolutionChartMaxPoints'], undefined);
+    assert.equal(store.get('behavior.keepFullPassHistory'), true);
+    assert.equal(store.getPublic()['behavior.keepFullPassHistory'], undefined);
+
+    const bad = store.update({
+      'behavior.passStatsRecentDays': 0,
+      'behavior.evolutionChartMaxPoints': 5,
+      'content.passesBadgeLabel': '',
+    });
+    assert.equal(bad.ok, false);
+
+    const ok = store.update({
+      'features.showProjectPasses': false,
+      'features.showEvolutionChart': false,
+      'content.passesBadgeLabel': 'cycles',
+      'behavior.countInterruptedPasses': true,
+      'behavior.passStatsRecentDays': 30,
+      'behavior.evolutionChartMaxPoints': 400,
+      'behavior.keepFullPassHistory': false,
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(store.get('features.showProjectPasses'), false);
+    assert.equal(store.get('features.showEvolutionChart'), false);
+    assert.equal(store.get('content.passesBadgeLabel'), 'cycles');
+    assert.equal(store.get('behavior.countInterruptedPasses'), true);
+    assert.equal(store.get('behavior.passStatsRecentDays'), 30);
+    assert.equal(store.get('behavior.evolutionChartMaxPoints'), 400);
+    assert.equal(store.get('behavior.keepFullPassHistory'), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('app-config : paramètres du lien de titre projet et du bouton Voir la carte', () => {
+  const dir = makeTmpDir();
+  try {
+    const store = createAppConfigStore({
+      configFile: path.join(dir, 'app-config.json'),
+      historyFile: path.join(dir, 'app-config-history.json'),
+    });
+
+    assert.equal(store.get('features.showProjectTitleLink'), true);
+    assert.equal(store.getPublic()['features.showProjectTitleLink'], true);
+    assert.equal(store.get('content.mapButtonLabel'), 'Voir la carte');
+    assert.equal(store.getPublic()['content.mapButtonLabel'], 'Voir la carte');
+
+    const bad = store.update({ 'content.mapButtonLabel': '' });
+    assert.equal(bad.ok, false);
+
+    const ok = store.update({
+      'features.showProjectTitleLink': false,
+      'content.mapButtonLabel': 'Carte',
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(store.get('features.showProjectTitleLink'), false);
+    assert.equal(store.get('content.mapButtonLabel'), 'Carte');
+    assert.equal(store.getPublic()['features.showProjectTitleLink'], false);
+    assert.equal(store.getPublic()['content.mapButtonLabel'], 'Carte');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -207,6 +207,35 @@
     if (typeof values['features.showStepSummary'] === 'boolean') {
       document.body.classList.toggle('hide-step-summary', !values['features.showStepSummary']);
     }
+    if (typeof values['features.showProjectPasses'] === 'boolean') {
+      document.body.classList.toggle('hide-project-passes', !values['features.showProjectPasses']);
+    }
+    if (typeof values['features.showEvolutionChart'] === 'boolean') {
+      document.body.classList.toggle('hide-evolution-chart', !values['features.showEvolutionChart']);
+    }
+    if (typeof values['features.showProjectTitleLink'] === 'boolean') {
+      window.__showProjectTitleLink = values['features.showProjectTitleLink'];
+      if (typeof renderProjects === 'function') renderProjects();
+    }
+    if (typeof values['content.mapButtonLabel'] === 'string' && values['content.mapButtonLabel'].trim()) {
+      window.__mapButtonLabel = values['content.mapButtonLabel'].trim();
+      document.querySelectorAll('.details [data-act="map"]').forEach((btn) => {
+        btn.textContent = window.__mapButtonLabel;
+      });
+    }
+    if (typeof values['content.passesBadgeLabel'] === 'string' && values['content.passesBadgeLabel'].trim()) {
+      const rawLabel = values['content.passesBadgeLabel'].trim();
+      window.__passesBadgeLabel = rawLabel;
+      document.querySelectorAll('.count-passes').forEach((badge) => {
+        const count = Number(badge.dataset.passesCount) || 0;
+        const labelEl = badge.querySelector('.count-label');
+        if (labelEl) {
+          labelEl.textContent = count <= 1 && /s$/i.test(rawLabel) && rawLabel.length > 1
+            ? rawLabel.slice(0, -1)
+            : rawLabel;
+        }
+      });
+    }
     const newProjectBtn = $('btn-new-project');
     if (newProjectBtn) {
       if (typeof values['features.showNewProjectButton'] === 'boolean') {
