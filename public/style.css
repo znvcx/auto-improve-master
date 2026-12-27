@@ -436,6 +436,7 @@ a.btn-primary { color: var(--accent-ink); }
 .chip:hover { border-color: var(--accent); }
 .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .model-result { margin-inline-start: .4em; font-size: .75em; font-weight: 400; }
+.model-picker:not(:hover):not(:focus-within) .model-result { visibility: hidden; }
 .chip[aria-pressed="false"] .model-result { color: var(--muted); }
 
 .model-tip {

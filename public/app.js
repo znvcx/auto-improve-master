@@ -399,7 +399,7 @@ function modelsOfPool(key) {
   return availableModels.providers?.[key] || [];
 }
 
-const DEFAULT_MODEL_RESULTS_BADGE = '{note}/100';
+const DEFAULT_MODEL_RESULTS_BADGE = '{note} %';
 const DEFAULT_MODEL_RESULTS_LABEL = '{succes} acceptées · {echecs} refusées · {tauxErreur} % de refus';
 let modelResults = new Map();
 let modelResultsRequest = 0;
@@ -416,14 +416,15 @@ function updateModelResults() {
     label.hidden = !modelResultsVisible || !result || result.total < modelResultsMinSteps;
     if (label.hidden) {
       label.textContent = '';
-      label.removeAttribute('title');
+      delete chip.dataset.resultDetail;
       continue;
     }
     const fields = { note: result.score, tauxErreur: result.errorRate, total: result.total, succes: result.successes, echecs: result.failures };
     const format = (template) => template.replace(/\{(note|tauxErreur|total|succes|echecs)\}/g, (_, key) => fields[key]);
     label.textContent = format(modelResultsBadge);
-    label.title = format(modelResultsLabel);
+    chip.dataset.resultDetail = format(modelResultsLabel);
   }
+  if (tipTarget && pickerEl.contains(tipTarget)) showModelTip(tipTarget, { refresh: true });
 }
 
 async function loadModelResults() {
@@ -444,7 +445,7 @@ async function loadModelResults() {
 function applyModelResultsConfig(values, { isPreview }) {
   modelResultsVisible = values['features.showModelResults'] !== false;
   modelResultsMinSteps = values['behavior.modelResultsMinSteps'] ?? 1;
-  modelResultsBadge = values['content.modelResultsBadge'] ?? DEFAULT_MODEL_RESULTS_BADGE;
+  modelResultsBadge = values['content.modelResultsBadge'] === '{note}/100' ? '{note}/100' : DEFAULT_MODEL_RESULTS_BADGE;
   modelResultsLabel = values['content.modelResultsLabel'] ?? DEFAULT_MODEL_RESULTS_LABEL;
   updateModelResults();
   const limit = values['behavior.modelResultsRunLimit'] ?? 30;
@@ -677,12 +678,15 @@ function formatSpecRows(specs) {
   return rows;
 }
 
-function showModelTip(chip) {
-  if (chip === tipTarget) return;
+function showModelTip(chip, { refresh = false } = {}) {
+  if (chip === tipTarget && !refresh) return;
   hideModelTip();
+  const detail = chip.dataset.resultDetail;
+  if (!chip.hasAttribute('data-info') && !detail) return;
   const id = chip.dataset.model;
-  const live = modelDescription(id);
-  const local = modelInfo(id);
+  const hasModelInfo = chip.hasAttribute('data-info');
+  const live = hasModelInfo ? modelDescription(id) : null;
+  const local = hasModelInfo ? modelInfo(id) : null;
   const specsRows = formatSpecRows(live?.specs);
   let body = '';
   let source = '';
@@ -704,12 +708,14 @@ function showModelTip(chip) {
         ? `<dl>${[...autoRows, ...specsRows].map(([label, val]) => `<dt>${esc(label)}</dt><dd>${esc(val)}</dd>`).join('')}</dl>`
         : '');
     source = live.sourceLabel || '';
-  } else {
+  } else if (hasModelInfo) {
     body = '<p>Pas encore de fiche pour ce modèle.</p>';
   }
 
   const footer = source ? `<p class="model-tip-source">${esc(source)}</p>` : '';
-  tipEl.innerHTML = `<strong>${esc(chip.firstElementChild.textContent)}</strong>${body}${footer}`;
+  const score = detail ? `<small class="model-result">${esc(chip.querySelector('.model-result').textContent)}</small>` : '';
+  const results = detail ? `<p class="model-tip-desc">${esc(detail)}</p>` : '';
+  tipEl.innerHTML = `<strong>${esc(chip.firstElementChild.textContent)}${score}</strong>${results}${body}${footer}`;
   tipEl.hidden = false;
   tipTarget = chip;
   chip.setAttribute('aria-describedby', tipEl.id);
@@ -725,7 +731,7 @@ function showModelTip(chip) {
 
 for (const [type, show] of [['mouseover', true], ['focusin', true], ['mouseout', false], ['focusout', false]]) {
   pickerEl.addEventListener(type, (e) => {
-    const chip = e.target.closest('[data-info]');
+    const chip = e.target.closest('[data-model]');
     if (!chip || chip.contains(e.relatedTarget)) return;
     if (show) showModelTip(chip);
     else hideModelTip();

@@ -53,17 +53,17 @@ test('app-config : réglages de la note des modèles validés et exposés à cha
     assert.equal(store.getPublic()['features.showModelResults'], true);
     assert.equal(store.get('behavior.modelResultsRunLimit'), 30);
     assert.equal(store.getPublic()['behavior.modelResultsMinSteps'], 1);
-    assert.equal(store.getPublic()['content.modelResultsBadge'], '{note}/100');
+    assert.equal(store.getPublic()['content.modelResultsBadge'], '{note} %');
     assert.equal(store.update({ 'behavior.modelResultsRunLimit': 31 }).ok, false);
     assert.equal(store.update({ 'behavior.modelResultsMinSteps': 0 }).ok, false);
     assert.equal(store.update({ 'content.modelResultsLabel': '' }).ok, false);
-    assert.equal(store.update({ 'content.modelResultsBadge': 'x'.repeat(81) }).ok, false);
+    assert.equal(store.update({ 'content.modelResultsBadge': '{succes}/{total}' }).ok, false);
 
     const values = {
       'features.showModelResults': false,
       'behavior.modelResultsRunLimit': 10,
       'behavior.modelResultsMinSteps': 5,
-      'content.modelResultsBadge': '{note} %',
+      'content.modelResultsBadge': '{note}/100',
       'content.modelResultsLabel': '{succes}/{total} réussites',
     };
     assert.equal(store.update(values).ok, true);
