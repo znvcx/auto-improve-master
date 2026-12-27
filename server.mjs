@@ -29,6 +29,7 @@ import { getProjectStatus, invalidateProjectStatusCache, loadProjects, removeRun
 import { buildProjectEvolution, parsePassHistoryJsonl } from './lib/pass-stats.mjs';
 import { buildQueue, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
 import { createAppConfigStore } from './lib/app-config.mjs';
+import { listThemes } from './lib/themes.mjs';
 import { handleAppConfigRoute } from './lib/app-config-routes.mjs';
 import {
   buildModelDescriptions,
@@ -1040,6 +1041,10 @@ async function handleRequest(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/api/health') {
     return sendJson(res, 200, { ok: true, bootId: SERVER_BOOT_ID, port: PORT });
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/themes') {
+    return sendJson(res, 200, { themes: listThemes() });
   }
 
   if (req.method === 'GET' && url.pathname === '/api/status') {

@@ -90,16 +90,15 @@
     if (!values || typeof values !== 'object') return;
     const root = document.documentElement;
 
-    // 1. Thème par défaut (n'écrase pas le choix manuel stocké sauf en prévisualisation)
+    // 1. Thème : le choix fait dans ce navigateur l'emporte, sauf si l'aperçu porte sur un autre thème par défaut
     const defaultTheme = values['appearance.defaultTheme'];
-    let manualTheme = null;
-    try { manualTheme = localStorage.getItem('aim.theme'); } catch { /* ignore */ }
-    if (defaultTheme && (isPreview || !manualTheme)) {
-      if (defaultTheme === 'system') delete root.dataset.theme;
-      else root.dataset.theme = defaultTheme;
+    if (defaultTheme) {
+      if (isPreview && defaultTheme !== cfgState.publicValues['appearance.defaultTheme']) window.aimTheme.apply(defaultTheme);
+      else window.aimTheme.applyDefault(isPreview ? cfgState.publicValues['appearance.defaultTheme'] : defaultTheme);
     }
 
-    // 2. Densité & animations
+    // 2. Disposition, densité & animations
+    if (values['appearance.layout']) root.dataset.layout = values['appearance.layout'];
     if (values['appearance.density']) root.dataset.density = values['appearance.density'];
     root.dataset.reduceMotion = values['appearance.reduceMotion'] ? 'true' : 'false';
 
@@ -113,12 +112,13 @@
     ensureRuntimeStyleEl().textContent = `
       :root {
         --accent: ${safeColor(accentLight, '#2f45d8')};
+        --accent-phosphore: ${safeColor(values['appearance.accentPhosphoreColor'], '#46e0f5')};
       }
       :root[data-theme="dark"] {
         --accent: ${safeColor(accentDark, '#93a2ff')};
       }
       @media (prefers-color-scheme: dark) {
-        :root:not([data-theme="light"]) {
+        :root:not([data-theme]) {
           --accent: ${safeColor(accentDark, '#93a2ff')};
         }
       }
@@ -399,7 +399,10 @@
         return `<div class="cfg-color-row">
           <input type="color" data-cfg-key="${k}" data-cfg-color-picker value="${esc(value || '#000000')}" aria-label="${esc(spec.label)}">
           <input id="${id}" class="cfg-input" type="text" data-cfg-key="${k}" value="${esc(value || '')}" maxlength="7" placeholder="#RRGGBB">
-        </div>`;
+        </div>
+        ${spec.presets?.length ? `<div class="cfg-swatches" role="group" aria-label="Teintes proposées">
+          ${spec.presets.map((p) => `<button type="button" class="btn btn-sm" data-cfg-swatch="${esc(p.value)}" data-cfg-swatch-key="${k}" aria-pressed="${String(value).toLowerCase() === p.value.toLowerCase()}"><i style="background:${esc(p.value)}"></i>${esc(p.label)}</button>`).join('')}
+        </div>` : ''}`;
       case 'range':
         return `<div class="cfg-range-row">
           <input type="range" data-cfg-key="${k}" min="${spec.min}" max="${spec.max}" step="${spec.step || 1}" value="${esc(value)}">
@@ -654,6 +657,8 @@
     cfgState.data = data.config;
     cfgState.draft = Object.fromEntries(Object.entries(data.config.values).map(([k, v]) => [k, cloneVal(v)]));
     cfgState.errors = {};
+    // Choisir un thème ici vaut choix : un ancien réglage de ce navigateur ne doit pas le masquer.
+    if (patch['appearance.defaultTheme']) window.aimTheme.forgetChoice();
     setFeedback(`Configuration enregistrée et appliquée (v${data.config.version}).`, 'ok');
     await loadPublicConfig();
     renderAll();
@@ -771,6 +776,10 @@
     }
     if (btn.dataset.cfgResetSec) {
       await resetScope(btn.dataset.cfgResetSec);
+      return;
+    }
+    if (btn.dataset.cfgSwatch) {
+      updateDraftValue(btn.dataset.cfgSwatchKey, btn.dataset.cfgSwatch);
       return;
     }
     if (btn.dataset.cfgListAdd) {

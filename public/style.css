@@ -14,6 +14,16 @@
   --warn: #9a5b00;
   --bad: #c0293a;
   --time: #8190a8;
+  /* Journal : sombre dans tous les thèmes. */
+  --log-ground: #0e1422;
+  --log-ink: #d3dcee;
+  --log-err: #ff9aa3;
+  --log-ok: #6fe0c4;
+  --log-head: #aab6ff;
+  --log-phase: #8ec8ff;
+  --log-tool: #7e8aa6;
+  --log-warn: #ffd080;
+  --log-add: #7ce6b5;
   --display: Bahnschrift, "DIN Alternate", "Segoe UI Variable Display", "Segoe UI", sans-serif;
   --text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
@@ -37,7 +47,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-theme]) {
     color-scheme: dark;
     --ground: #121827;
     --surface: #1c2436;
@@ -529,9 +539,7 @@ a.btn-primary { color: var(--accent-ink); }
   background: var(--bad);
 }
 .row-menu-panel {
-  position: absolute;
-  top: calc(100% + .35rem);
-  right: 0;
+  position: fixed; /* coordonnées posées par positionRowMenu() */
   z-index: 40;
   min-width: 12.5rem;
   padding: .3rem;
@@ -542,10 +550,6 @@ a.btn-primary { color: var(--accent-ink); }
   display: flex;
   flex-direction: column;
   gap: .15rem;
-}
-.row-menu.open-up > .row-menu-panel {
-  top: auto;
-  bottom: calc(100% + .35rem);
 }
 .row-menu-group {
   display: flex;
@@ -776,8 +780,8 @@ body.hide-step-summary .log-summary { display: none; }
 .log-actions { display: flex; flex-wrap: wrap; gap: .3rem; }
 .log {
   margin: 0;
-  background: #0e1422;
-  color: #d3dcee;
+  background: var(--log-ground);
+  color: var(--log-ink);
   border-radius: 10px;
   padding: .8rem;
   height: 420px;
@@ -786,14 +790,14 @@ body.hide-step-summary .log-summary { display: none; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.log-line-err { color: #ff9aa3; }
-.log-line-ok { color: #6fe0c4; }
-.log-line-head { color: #aab6ff; font-weight: 700; }
-.log-line-phase { color: #8ec8ff; font-weight: 600; }
-.log-line-tool { color: #7e8aa6; }
-.log-line-warn { color: #ffd080; }
-.log-line-diff-add { color: #7ce6b5; }
-.log-line-diff-del { color: #ff9aa3; }
+.log-line-err { color: var(--log-err); }
+.log-line-ok { color: var(--log-ok); }
+.log-line-head { color: var(--log-head); font-weight: 700; }
+.log-line-phase { color: var(--log-phase); font-weight: 600; }
+.log-line-tool { color: var(--log-tool); }
+.log-line-warn { color: var(--log-warn); }
+.log-line-diff-add { color: var(--log-add); }
+.log-line-diff-del { color: var(--log-err); }
 .log-banner {
   margin: 0 0 .55rem;
   padding: .45rem .65rem;
@@ -887,7 +891,6 @@ body.hide-step-summary .log-summary { display: none; }
 @media (max-width: 620px) {
   .project-row { grid-template-columns: auto minmax(0, 1fr) auto; }
   .row-actions { grid-column: 2 / -1; justify-content: flex-start; }
-  .row-menu-panel { left: 0; right: auto; }
   .open-items, .details { padding-left: 1rem; }
 }
 
@@ -905,6 +908,7 @@ body.hide-step-summary .log-summary { display: none; }
 
 @media (max-width: 1099px) {
   .status-running { order: 3; flex-basis: 100%; }
+  .steps.is-history .recent:nth-child(n + 10) { display: none; } /* la page défile : les 8 derniers cycles suffisent */
 }
 /* Écran large mais peu haut : le lancement se resserre pour laisser la place aux projets. */
 @media (min-width: 1100px) and (max-height: 880px) {
@@ -1389,3 +1393,50 @@ body.hide-evolution-chart .evo-open-btn { display: none; }
 .evo-row-body { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; font-size: .84rem; }
 .evo-row-text { overflow-wrap: anywhere; }
 .evo-row-meta { display: flex; gap: .5rem; font-size: .78rem; white-space: nowrap; }
+
+/* Projet sur lequel une IA travaille en ce moment. */
+.project.is-working { background: var(--accent-soft); }
+
+/* ---------- Grand écran en portrait : trois bandes pleine largeur ----------
+ * Réserves côte à côte, projets en colonnes de journal, puis étapes et journal qui prennent toute la hauteur restante. */
+@media (min-width: 1100px) and (min-height: 1500px) and (orientation: portrait) {
+  :root:not([data-layout="columns"]) {
+    .deck {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto auto minmax(0, 1fr);
+      grid-template-areas: "engine" "work" "run";
+    }
+    .engine { max-height: none; }
+    .pools { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; }
+    .pool { padding: .65rem .8rem .75rem; }
+    .pool-title { flex-direction: row; gap: .45rem; }
+
+    /* La file se lit de haut en bas, puis colonne suivante. Au-delà de la moitié de l'écran, le panneau
+     * défile (pas la liste : une hauteur bornée ferait déborder ses colonnes) et le lancement reste visible. */
+    .work { max-height: 52dvh; overflow-y: auto; }
+    .work > * { flex: none; }
+    .work .dock { position: sticky; bottom: 0; z-index: 1; }
+    .projects { overflow: visible; columns: 520px; column-gap: 0; column-rule: 1px solid var(--line); }
+    .project { break-inside: avoid; }
+    .projects > .empty { column-span: all; padding-inline: 1rem; }
+
+    .dock {
+      grid-template-columns: minmax(0, 25rem) minmax(0, 1fr) 300px;
+      align-items: center;
+      gap: .7rem 2rem;
+    }
+    .dock-passes { flex-wrap: nowrap; }
+    .stepper { flex: none; }
+    .dock-options, .dock-advanced { grid-column: 1 / 3; }
+    .form-error { grid-column: 1 / -1; }
+    .launch { grid-column: 3; grid-row: 1 / span 3; align-self: stretch; align-content: center; }
+
+    .run { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr); }
+    .run > * { grid-column: 1 / -1; }
+    .run > .steps { grid-row: 4; max-height: none; }
+    .run > .steps:not(.is-history) { grid-column: 1; padding-right: 0; }
+    .run > .steps.is-history { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 2rem; }
+    .steps.is-history > :not(.recent) { grid-column: 1 / -1; }
+    .run > .log-zone { grid-column: 2; grid-row: 4; }
+  }
+}

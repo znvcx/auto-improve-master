@@ -104,6 +104,32 @@ AIM n'écrit que `index.html` et `assets/`, et n'efface rien sur le serveur. Pou
 
 ---
 
+## Thèmes
+
+**Menu**, **Paramètres**, « Thème par défaut » : système, clair, sombre ou **Phosphore** (terminal rétrofuturiste : toute l'interface prend la teinte choisie dans « Couleur d'accent (thème Phosphore) »). Le bouton **Thème** du menu passe de l'un à l'autre.
+
+Un grand écran en portrait empile les panneaux sur toute la largeur. Pour garder les colonnes : « Disposition », « Colonnes ».
+
+Pour ajouter ton propre thème, dépose un fichier `public/themes/mon-theme.css` (minuscules, chiffres et tirets). Il apparaît dans la liste sans redémarrage :
+
+```css
+/* @theme Mon thème */
+:root[data-theme="mon-theme"] {
+  color-scheme: dark;
+  --ground: #14100c;      /* fond de page */
+  --surface: #1e1812;     /* panneaux */
+  --sunken: #18130e;      /* zones en creux */
+  --line: #3d3226;        /* bordures */
+  --ink: #f3e9dc;         /* texte */
+  --muted: #b3a28c;       /* texte secondaire */
+  --accent: #ffb454;      /* actions et sélection */
+  --accent-ink: #1e1200;  /* texte posé sur l'accent */
+  --accent-soft: #3a2a14; /* fond d'un élément sélectionné */
+}
+```
+
+Une variable absente garde sa valeur du thème clair : ajoute aussi `--ok`, `--warn`, `--bad` et `--time` pour un thème sombre. La liste complète est en haut de `public/style.css`, et `public/themes/phosphore.css` montre comment aller plus loin que les couleurs. Ton fichier n'empêche pas les mises à jour de l'outil.
+
 ## Ce que l'outil ajoute dans ton projet
 
 | Fichier | Rôle | À commiter ? |

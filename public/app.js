@@ -294,8 +294,19 @@ function baseTitle() {
   return names ? `${title} — ${names}` : title;
 }
 
+/* Signale, dans la liste des projets, ceux sur lesquels une IA travaille en ce moment. */
+function markWorkingProjects() {
+  const working = new Set(isRunning ? queue.filter((s) => s.status === 'running').map((s) => s.projectId) : []);
+  for (const li of projectsEl.querySelectorAll('.project[data-id]')) {
+    li.classList.toggle('is-working', working.has(li.dataset.id));
+  }
+}
+
 function updateBanner() {
   btnCancelShutdown.hidden = !shutdownPending;
+  const ended = queue.filter((s) => ['done', 'failed', 'skipped'].includes(s.status)).length;
+  document.documentElement.style.setProperty('--cycle-done', String(queue.length ? ended / queue.length : 0));
+  markWorkingProjects();
 
   if (isRunning && waiting) {
     statusBanner.className = 'status status-warn';
@@ -999,6 +1010,7 @@ function renderProjects() {
     .map((id, idx) => renderProject(projectsData.find((p) => p.id === id), idx))
     .join('');
   projectsEl.scrollTop = scroll;
+  markWorkingProjects();
   if (openMenuId) {
     const nextMenu = projectsEl.querySelector(`.row-menu[data-project-menu="${CSS.escape(openMenuId)}"]`);
     if (nextMenu) {
@@ -1230,30 +1242,41 @@ function moveProject(id, dir) {
   renderProjects();
 }
 
+/* Le menu flotte au-dessus des panneaux : une liste courte ou défilante ne le coupe pas. */
 function positionRowMenu(menu) {
   if (!menu?.open) return;
-  menu.classList.remove('open-up');
   const panel = menu.querySelector('.row-menu-panel');
-  if (!panel) return;
-  const scroller = menu.closest('.panel-scroll');
-  const bounds = scroller
-    ? scroller.getBoundingClientRect()
-    : { top: 0, bottom: window.innerHeight };
-  const panelRect = panel.getBoundingClientRect();
-  if (panelRect.bottom > bounds.bottom - 8) {
-    const triggerRect = menu.querySelector('.row-menu-trigger')?.getBoundingClientRect();
-    if (triggerRect && triggerRect.top - bounds.top > panelRect.height + 8) {
-      menu.classList.add('open-up');
-    }
-  }
+  const trigger = menu.querySelector('.row-menu-trigger')?.getBoundingClientRect();
+  if (!panel || !trigger) return;
+  panel.style.top = panel.style.left = '0'; // mesure sans contrainte du bord de l'écran
+  const { width, height } = panel.getBoundingClientRect();
+  const gap = 6;
+  const below = trigger.bottom + gap;
+  const fitsBelow = below + height <= window.innerHeight - gap;
+  const top = fitsBelow ? below : Math.max(gap, trigger.top - gap - height);
+  const left = Math.min(Math.max(gap, trigger.right - width), window.innerWidth - width - gap);
+  panel.style.top = `${Math.round(top)}px`;
+  panel.style.left = `${Math.round(left)}px`;
 }
+
+/* Au défilement, le menu suit son bouton et se ferme quand celui-ci sort de la liste. */
+function followOpenRowMenu() {
+  const menu = projectsEl.querySelector('.row-menu[open]');
+  if (!menu) return;
+  const trigger = menu.querySelector('.row-menu-trigger').getBoundingClientRect();
+  const list = projectsEl.getBoundingClientRect();
+  const panel = projectsEl.closest('.panel').getBoundingClientRect();
+  const top = Math.max(0, list.top, panel.top);
+  const bottom = Math.min(window.innerHeight, list.bottom, panel.bottom);
+  if (trigger.bottom < top || trigger.top > bottom) menu.open = false;
+  else positionRowMenu(menu);
+}
+window.addEventListener('scroll', followOpenRowMenu, true);
+window.addEventListener('resize', followOpenRowMenu);
 
 function closeAllRowMenus(except = null) {
   projectsEl.querySelectorAll('.row-menu[open]').forEach((menu) => {
-    if (menu !== except) {
-      menu.open = false;
-      menu.classList.remove('open-up');
-    }
+    if (menu !== except) menu.open = false;
   });
 }
 
@@ -1275,8 +1298,6 @@ projectsEl.addEventListener('toggle', (e) => {
   if (menu.open) {
     closeAllRowMenus(menu);
     positionRowMenu(menu);
-  } else {
-    menu.classList.remove('open-up');
   }
 }, true);
 
@@ -1289,7 +1310,6 @@ document.addEventListener('keydown', (e) => {
   const openMenu = projectsEl.querySelector('.row-menu[open]');
   if (!openMenu) return;
   openMenu.open = false;
-  openMenu.classList.remove('open-up');
   openMenu.querySelector('.row-menu-trigger')?.focus();
 });
 
@@ -1301,7 +1321,6 @@ projectsEl.addEventListener('click', (e) => {
   const parentMenu = btn.closest('.row-menu');
   if (parentMenu) {
     parentMenu.open = false;
-    parentMenu.classList.remove('open-up');
   }
   const one = { projects: [p.id], catalogIterations: 0, runIssues: false, runPrs: false, dryRun: dryRunInput.checked };
   const act = btn.dataset.act;
@@ -1530,7 +1549,7 @@ function renderRecent() {
   if (recentRuns.length === 0) {
     return '<li class="empty">Aucun cycle pour l’instant. Les étapes et le journal s’afficheront ici.</li>';
   }
-  const rows = recentRuns.slice(0, 8).map((r) => {
+  const rows = recentRuns.map((r) => {
     const tokens = Object.values(r.tokenUsageByModel || {}).reduce((n, u) => n + (u.totalTokens || 0), 0);
     const result = r.interrupted
       ? '<span class="bad">Interrompu</span>'
@@ -2213,14 +2232,7 @@ btnRefresh.addEventListener('click', () => {
   ]));
 });
 
-btnTheme.addEventListener('click', () => {
-  const root = document.documentElement;
-  const dark = root.dataset.theme
-    ? root.dataset.theme === 'dark'
-    : window.matchMedia('(prefers-color-scheme: dark)').matches;
-  root.dataset.theme = dark ? 'light' : 'dark';
-  try { localStorage.setItem('aim.theme', root.dataset.theme); } catch { /* non mémorisé */ }
-});
+window.aimTheme.bindButton(btnTheme);
 
 const topMenu = $('top-menu');
 if (topMenu) {
@@ -2612,6 +2624,7 @@ function connectEvents() {
 
   es.addEventListener('steps', (e) => {
     queue = JSON.parse(e.data).queue || queue;
+    updateBanner();
     renderSteps();
   });
 

@@ -1,13 +1,5 @@
 (() => {
-  const root = document.documentElement;
-  const btnTheme = document.getElementById('btn-theme');
-  btnTheme.addEventListener('click', () => {
-    const dark = root.dataset.theme
-      ? root.dataset.theme === 'dark'
-      : window.matchMedia('(prefers-color-scheme: dark)').matches;
-    root.dataset.theme = dark ? 'light' : 'dark';
-    try { localStorage.setItem('aim.theme', root.dataset.theme); } catch {}
-  });
+  window.aimTheme.bindButton(document.getElementById('btn-theme'));
 
   const faqBtn = document.getElementById('faq-toggle-all');
   const faqs = [...document.querySelectorAll('.about-faq')];

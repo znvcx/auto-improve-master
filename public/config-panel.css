@@ -328,6 +328,9 @@
   background: var(--surface);
   cursor: pointer;
 }
+.cfg-swatches { display: flex; flex-wrap: wrap; gap: .35rem; }
+.cfg-swatches .btn { display: inline-flex; align-items: center; gap: .4rem; }
+.cfg-swatches i { width: .8rem; height: .8rem; border-radius: 50%; }
 .cfg-range-row {
   display: flex;
   align-items: center;
