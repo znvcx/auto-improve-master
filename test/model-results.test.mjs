@@ -9,20 +9,32 @@ test('résultats des modèles : historique, fenêtre, fournisseurs et étapes ex
   const dir = await mkdtemp(path.join(tmpdir(), 'aim-model-results-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const modele = { provider: 'claude', model: 'sonnet' };
-  const reussite = { ...modele, status: 'done', outcome: 'commit' };
-  const echec = { ...modele, status: 'failed', outcome: 'échec' };
+  const reussite = { ...modele, review: 'codex', status: 'done', outcome: 'commit' };
+  const echec = { ...reussite, status: 'failed', outcome: 'échec' };
   const sonnetAgy = { ...reussite, provider: 'agy' };
+  const revue = 'Contre-expertise par Codex (gpt) …\n';
+  const accord = revue + 'VERDICT: OK\n';
+  const verdictFinal = (verdict, outcome = 'échec') => 'Contre-expertise finale : ' + verdict + '\n=== Résultat : ' + outcome + ' ===\n';
   const sauver = (id, steps, complete = true) => saveRun(dir, {
-    id, complete, logsByStep: {}, queue: steps.map((step, index) => ({ id: `etape-${index}`, ...step })),
+    id, complete,
+    logsByStep: Object.fromEntries(steps.map(({ log }, index) => ['etape-' + index, log || ''])),
+    queue: steps.map(({ log, ...step }, index) => ({ id: 'etape-' + index, ...step })),
   });
 
   assert.deepEqual(await listModelResults(dir), []);
   // Ancien cycle sans indicateur de lancement.
-  await sauver('run-01', [reussite]);
+  await sauver('run-01', [{ ...reussite, log: accord }]);
   await sauver('run-02', [
     { ...reussite, runnerStarted: true, outcome: 'rien à faire' },
-    { ...echec, runnerStarted: true }, sonnetAgy,
-    { ...reussite, model: 'sonnet:high' },
+    { ...reussite, log: revue + 'VERDICT: REJET\nNouvelle tentative (1/2) …\n' + accord + verdictFinal('acceptée', 'commit') },
+    { ...echec, detail: 'Refusé par la contre-expertise : retour arrière.' },
+    { ...sonnetAgy, log: accord },
+    { ...echec, model: 'sonnet:high', log: verdictFinal('refusée') },
+    { ...reussite, review: null, log: accord },
+    { ...reussite, log: 'VERDICT: OK\n' },
+    { ...reussite, log: accord + '[avertissement] Contre-expertise indisponible' },
+    { ...reussite, log: accord + 'Nouvelle tentative (1/2) …\n' },
+    { ...reussite, log: accord + verdictFinal('sans verdict', 'commit') },
     { ...reussite, dryRun: true },
     { ...reussite, status: 'skipped' },
     { ...reussite, outcome: 'en attente' },
@@ -30,7 +42,7 @@ test('résultats des modèles : historique, fenêtre, fournisseurs et étapes ex
     { ...echec, runnerStarted: false },
     { ...echec, outcome: 'quota épuisé' },
     { ...echec, detail: 'Coupée par le quota. Limite atteinte' },
-    { ...echec, forceStopped: true },
+    { ...echec, forceStopped: true, log: verdictFinal('refusée') },
     { status: 'done', outcome: 'déployé' },
   ]);
   await sauver('run-03', [{ ...echec, status: 'running' }], false);
@@ -38,7 +50,7 @@ test('résultats des modèles : historique, fenêtre, fournisseurs et étapes ex
   assert.deepEqual(await listModelResults(dir, 1), [
     { ...modele, successes: 1, failures: 1, total: 2, score: 50, errorRate: 50 },
     { provider: 'agy', model: 'sonnet', successes: 1, failures: 0, total: 1, score: 100, errorRate: 0 },
-    { provider: 'claude', model: 'sonnet:high', successes: 1, failures: 0, total: 1, score: 100, errorRate: 0 },
+    { provider: 'claude', model: 'sonnet:high', successes: 0, failures: 1, total: 1, score: 0, errorRate: 100 },
   ]);
   await recoverRuns(dir);
   await writeFile(path.join(dir, 'run-04.json'), '{');

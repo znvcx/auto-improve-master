@@ -399,12 +399,14 @@ function modelsOfPool(key) {
   return availableModels.providers?.[key] || [];
 }
 
-const DEFAULT_MODEL_RESULTS_LABEL = '{note}/100 · {tauxErreur} % d’erreurs · {total} étape(s)';
+const DEFAULT_MODEL_RESULTS_BADGE = '{note}/100';
+const DEFAULT_MODEL_RESULTS_LABEL = '{succes} acceptées · {echecs} refusées · {tauxErreur} % de refus';
 let modelResults = new Map();
 let modelResultsRequest = 0;
 let modelResultsVisible = true;
 let modelResultsMinSteps = 1;
 let modelResultsRunLimit = 30;
+let modelResultsBadge = DEFAULT_MODEL_RESULTS_BADGE;
 let modelResultsLabel = DEFAULT_MODEL_RESULTS_LABEL;
 
 function updateModelResults() {
@@ -414,10 +416,13 @@ function updateModelResults() {
     label.hidden = !modelResultsVisible || !result || result.total < modelResultsMinSteps;
     if (label.hidden) {
       label.textContent = '';
+      label.removeAttribute('title');
       continue;
     }
     const fields = { note: result.score, tauxErreur: result.errorRate, total: result.total, succes: result.successes, echecs: result.failures };
-    label.textContent = modelResultsLabel.replace(/\{(note|tauxErreur|total|succes|echecs)\}/g, (_, key) => fields[key]);
+    const format = (template) => template.replace(/\{(note|tauxErreur|total|succes|echecs)\}/g, (_, key) => fields[key]);
+    label.textContent = format(modelResultsBadge);
+    label.title = format(modelResultsLabel);
   }
 }
 
@@ -439,6 +444,7 @@ async function loadModelResults() {
 function applyModelResultsConfig(values, { isPreview }) {
   modelResultsVisible = values['features.showModelResults'] !== false;
   modelResultsMinSteps = values['behavior.modelResultsMinSteps'] ?? 1;
+  modelResultsBadge = values['content.modelResultsBadge'] ?? DEFAULT_MODEL_RESULTS_BADGE;
   modelResultsLabel = values['content.modelResultsLabel'] ?? DEFAULT_MODEL_RESULTS_LABEL;
   updateModelResults();
   const limit = values['behavior.modelResultsRunLimit'] ?? 30;

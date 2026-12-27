@@ -665,8 +665,8 @@ ${before.slice(0, 20000)}${before.length > 20000 ? '\n[diff tronqué : lis les f
       }
       // Le verdict qui compte est le dernier : un relecteur bavard (Codex) annonce parfois ses pistes en route.
       const verdict = [...answer.matchAll(/^\W*VERDICT\s*:\s*(OK|REJET)/gim)].at(-1)?.[1]?.toUpperCase();
-      if (code === 0 && verdict === 'OK') return { ok: true };
-      if (code === 0 && verdict === 'REJET') return { ok: false, reason: 'Refusé par la contre-expertise', output: answer, diff: before };
+      if (code === 0 && verdict === 'OK') return { ok: true, verdict: 'acceptée' };
+      if (code === 0 && verdict === 'REJET') return { ok: false, verdict: 'refusée', reason: 'Refusé par la contre-expertise', output: answer, diff: before };
     }
     // Relecteur muet deux fois : on ne bloque pas le travail sur sa panne, sauf en zone sensible.
     if (task.sensitive) return { ok: false, reason: 'Contre-expertise sans verdict', output: answer };
@@ -1382,8 +1382,10 @@ async function main() {
   let interrupted = false;
 
   const createdPatchIds = [];
+  let finalReviewVerdict = null;
 
   const attempt = async (previous, canRetry, isFirstAttempt = false) => {
+    finalReviewVerdict = null;
     fs.rmSync(SUMMARY_FILE, { force: true });
     const prompt = buildPrompt(task, issueMode ? [] : knownFindings()) + (previous ? retryContext(previous) : '');
     const code = await runClaude(prompt, logPath, { appendLog: !isFirstAttempt });
@@ -1478,6 +1480,7 @@ ${failOutput}`);
             // Le résumé est lu avant la relecture, qui ne doit pas pouvoir l'influencer.
             const summary = readSummary();
             const review = REVIEWER ? await reviewDiff(task, logPath, previous) : { ok: true };
+            finalReviewVerdict = review.verdict ?? null;
             if (review.quota) {
               interrupted = true;
               rollback(startHead);
@@ -1654,7 +1657,8 @@ ${failOutput}`);
   if (!forced && ((outcome !== 'échec' && !quotaHit) || stuck || abandoned)) state.next = (index + 1) % TASKS.length;
   saveState(state);
 
-  say(`\n=== Résultat : ${outcome} ===`);
+  if (REVIEWER) say(`\nContre-expertise finale : ${finalReviewVerdict ?? 'sans verdict'}`);
+  say(`${REVIEWER ? '' : '\n'}=== Résultat : ${outcome} ===`);
   if (stuck && !forced) say('Deuxième échec d\'affilée : le catalogue passe au sous-agent suivant.');
   if (abandoned && !forced) say('Troisième coupure d\'affilée : le catalogue passe au sous-agent suivant.');
   if (detail) say(detail);
