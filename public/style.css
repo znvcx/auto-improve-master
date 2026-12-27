@@ -481,7 +481,115 @@ a.btn-primary { color: var(--accent-ink); }
 .count b { font: 700 1.3rem var(--display); }
 .count.has { background: var(--accent); color: var(--accent-ink); }
 .count.unknown { background: transparent; border: 1px dashed var(--warn); color: var(--warn); }
-.row-actions { display: flex; gap: .35rem; justify-content: flex-end; flex-wrap: wrap; }
+.row-actions { display: flex; gap: .35rem; justify-content: flex-end; flex-wrap: wrap; align-items: center; }
+.row-menu { position: relative; }
+.row-menu-trigger {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  position: relative;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.row-menu-trigger::-webkit-details-marker { display: none; }
+.row-menu-trigger::before { content: none; }
+.row-menu-trigger::after {
+  content: "";
+  display: inline-block;
+  width: .36rem;
+  height: .36rem;
+  border-right: 1.75px solid currentColor;
+  border-bottom: 1.75px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform .15s ease;
+  opacity: .75;
+}
+.row-menu[open] > .row-menu-trigger {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.row-menu[open] > .row-menu-trigger::after {
+  transform: translateY(1px) rotate(-135deg);
+}
+.row-menu-trigger.has-alert {
+  box-shadow: inset 0 0 0 1px var(--bad);
+}
+.row-menu-trigger.has-warn {
+  box-shadow: inset 0 0 0 1px var(--warn);
+}
+.row-menu-dot {
+  width: .42rem;
+  height: .42rem;
+  border-radius: 50%;
+  background: var(--warn);
+  flex-shrink: 0;
+}
+.row-menu-trigger.has-alert .row-menu-dot {
+  background: var(--bad);
+}
+.row-menu-panel {
+  position: absolute;
+  top: calc(100% + .35rem);
+  right: 0;
+  z-index: 40;
+  min-width: 12.5rem;
+  padding: .3rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(10, 18, 36, .18);
+  display: flex;
+  flex-direction: column;
+  gap: .15rem;
+}
+.row-menu.open-up > .row-menu-panel {
+  top: auto;
+  bottom: calc(100% + .35rem);
+}
+.row-menu-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: .15rem 0;
+}
+.row-menu-group + .row-menu-group {
+  border-top: 1px solid var(--line);
+  padding-top: .3rem;
+  margin-top: .1rem;
+}
+.row-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .6rem;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+  font-weight: 500;
+  font-size: .86rem;
+  padding: .42rem .6rem;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.row-menu-item:hover:not(:disabled),
+.row-menu-item:focus-visible {
+  background: var(--sunken);
+}
+.row-menu-item.is-danger {
+  color: var(--bad);
+}
+.row-menu-item.is-danger:hover:not(:disabled),
+.row-menu-item.is-danger:focus-visible {
+  background: color-mix(in srgb, var(--bad) 10%, transparent);
+}
+.row-menu-item:disabled {
+  cursor: not-allowed;
+  opacity: .45;
+}
 .more[aria-expanded="true"] { background: var(--accent-soft); }
 
 .open-items { list-style: none; margin: 0; padding: 0 1rem .6rem 3rem; display: grid; gap: .3rem; }
@@ -779,6 +887,7 @@ body.hide-step-summary .log-summary { display: none; }
 @media (max-width: 620px) {
   .project-row { grid-template-columns: auto minmax(0, 1fr) auto; }
   .row-actions { grid-column: 2 / -1; justify-content: flex-start; }
+  .row-menu-panel { left: 0; right: auto; }
   .open-items, .details { padding-left: 1rem; }
 }
 
@@ -1066,6 +1175,7 @@ body.hide-step-summary .log-summary { display: none; }
 .su-ynh-summary { padding: .5rem .7rem; border-radius: 8px; background: var(--sunken); border: 1px solid var(--line); font-size: .85rem; line-height: 1.45; }
 
 body.hide-deploy-buttons [data-act="deploy"] { display: none; }
+body.hide-open-folder-buttons [data-act="open-folder"] { display: none; }
 .su-cmd-preview { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: var(--sunken); font-size: 12px; }
 .su-cmd-preview code { display: block; margin-top: 4px; word-break: break-all; }
 .su-deploy-common { margin-top: 10px; }

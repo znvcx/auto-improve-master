@@ -20,6 +20,7 @@ import { allowSleep, keepAwake } from './lib/keep-awake.mjs';
 import { buildMap } from './lib/mindmap.mjs';
 import { buildStepSummary } from './lib/step-summary.mjs';
 import { handleNativeLaunch } from './lib/native-launch.mjs';
+import { openLocalFolder } from './lib/open-folder.mjs';
 import { deletePatch, readPatch } from './lib/patches.mjs';
 import {
   expiringQuotas, loadPilot, nextExpiring, PILOT_MODES, PROVIDER_LABELS, quotaView, savePilot, stoppedByQuota, suggestSwitch,
@@ -1821,6 +1822,25 @@ async function handleRequest(req, res) {
       });
     } finally {
       state.maintenance = false;
+    }
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/open-folder') {
+    if (req.headers.origin !== new URL('http://' + req.headers.host).origin) {
+      return sendJson(res, 403, { error: 'L’origine doit correspondre à l’adresse locale du tableau de bord.' });
+    }
+    if (!appConfig.get('features.showOpenFolderButton')) {
+      return sendJson(res, 403, { error: 'L’ouverture du dossier local est désactivée dans les paramètres.' });
+    }
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const project = getProjects().find((p) => p.id === body.projectId);
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    try {
+      const result = await openLocalFolder(project.path);
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, err?.status || 500, { error: err?.message || 'Impossible d’ouvrir le dossier local.' });
     }
   }
 

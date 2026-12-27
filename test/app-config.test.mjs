@@ -660,3 +660,42 @@ test('app-config : paramètres du lien de titre projet et du bouton Voir la cart
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('app-config : paramètres du menu d’actions et de l’ouverture du dossier local', () => {
+  const dir = makeTmpDir();
+  try {
+    const store = createAppConfigStore({
+      configFile: path.join(dir, 'app-config.json'),
+      historyFile: path.join(dir, 'app-config-history.json'),
+    });
+
+    assert.equal(store.get('features.showOpenFolderButton'), true);
+    assert.equal(store.getPublic()['features.showOpenFolderButton'], true);
+    assert.equal(store.get('content.openFolderButtonLabel'), 'Ouvrir le dossier');
+    assert.equal(store.getPublic()['content.openFolderButtonLabel'], 'Ouvrir le dossier');
+    assert.equal(store.get('content.projectActionsMenuLabel'), 'Actions');
+    assert.equal(store.getPublic()['content.projectActionsMenuLabel'], 'Actions');
+
+    const bad = store.update({
+      'content.openFolderButtonLabel': '',
+      'content.projectActionsMenuLabel': 'x'.repeat(30),
+    });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.errors.length, 2);
+
+    const ok = store.update({
+      'features.showOpenFolderButton': false,
+      'content.openFolderButtonLabel': 'Explorateur',
+      'content.projectActionsMenuLabel': 'Options',
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(store.get('features.showOpenFolderButton'), false);
+    assert.equal(store.get('content.openFolderButtonLabel'), 'Explorateur');
+    assert.equal(store.get('content.projectActionsMenuLabel'), 'Options');
+    assert.equal(store.getPublic()['features.showOpenFolderButton'], false);
+    assert.equal(store.getPublic()['content.openFolderButtonLabel'], 'Explorateur');
+    assert.equal(store.getPublic()['content.projectActionsMenuLabel'], 'Options');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

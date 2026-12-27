@@ -217,6 +217,21 @@
       window.__showProjectTitleLink = values['features.showProjectTitleLink'];
       if (typeof renderProjects === 'function') renderProjects();
     }
+    if (typeof values['features.showOpenFolderButton'] === 'boolean') {
+      document.body.classList.toggle('hide-open-folder-buttons', !values['features.showOpenFolderButton']);
+    }
+    if (typeof values['content.openFolderButtonLabel'] === 'string' && values['content.openFolderButtonLabel'].trim()) {
+      window.__openFolderButtonLabel = values['content.openFolderButtonLabel'].trim();
+      document.querySelectorAll('[data-act="open-folder"]').forEach((btn) => {
+        btn.textContent = window.__openFolderButtonLabel;
+      });
+    }
+    if (typeof values['content.projectActionsMenuLabel'] === 'string' && values['content.projectActionsMenuLabel'].trim()) {
+      window.__projectActionsMenuLabel = values['content.projectActionsMenuLabel'].trim();
+      document.querySelectorAll('.row-menu-label').forEach((el) => {
+        el.textContent = window.__projectActionsMenuLabel;
+      });
+    }
     if (typeof values['content.mapButtonLabel'] === 'string' && values['content.mapButtonLabel'].trim()) {
       window.__mapButtonLabel = values['content.mapButtonLabel'].trim();
       document.querySelectorAll('.details [data-act="map"]').forEach((btn) => {

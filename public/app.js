@@ -788,7 +788,7 @@ function renderOpenItems(p) {
   return `<ul class="open-items">${issues}${prs}${bulk ? `<li class="open-bulk">${bulk}</li>` : ''}</ul>`;
 }
 
-function renderDeployButton(p) {
+function renderDeployButton(p, { menuItem = false } = {}) {
   const onMain = p.branch === p.workBranch;
   const label = window.__deployButtonLabel || 'Déployer en prod';
   const defaultTitle = p.deployType === 'github-workflow'
@@ -798,7 +798,9 @@ function renderDeployButton(p) {
   const sha = deployment?.lastDeploy?.sha || deployment?.published?.sha;
   const reason = deployment?.message ? `${deployment.message}${sha ? ` (${sha.slice(0, 7)})` : ''}` : defaultTitle;
   const title = !onMain ? `Impossible hors de la branche ${p.workBranch}` : (p.dirty ? 'Commite tes modifications avant de déployer' : reason);
-  return `<button type="button" class="btn btn-sm" data-act="deploy" title="${esc(title)}" ${isRunning || p.dirty || !onMain || !deployment?.eligible ? 'disabled' : ''}>${esc(label)}</button>`;
+  const cls = menuItem ? 'row-menu-item' : 'btn btn-sm';
+  const roleAttr = menuItem ? ' role="menuitem"' : '';
+  return `<button type="button" class="${cls}"${roleAttr} data-act="deploy" title="${esc(title)}" ${isRunning || p.dirty || !onMain || !deployment?.eligible ? 'disabled' : ''}>${esc(label)}</button>`;
 }
 
 function passesBadgeLabel(total) {
@@ -924,15 +926,33 @@ function renderProject(p, idx) {
       ? `<span class="count unknown"><b>?</b>${label}</span>`
       : `<span class="count ${n ? 'has' : ''}"><b>${n}</b>${label}</span>`);
   const off = isRunning || !onMain ? 'disabled' : '';
-  const actions = [
-    p.hasLock ? '<button type="button" class="btn btn-sm btn-danger" data-act="unlock">Déverrouiller</button>' : '',
-    p.dirty ? `<button type="button" class="btn btn-sm" data-act="commit" ${off}>Commiter</button>` : '',
-    p.patches?.length ? `<button type="button" class="btn btn-sm" data-act="patches">Correctifs refusés (${p.patches.length})</button>` : '',
-    '<button type="button" class="btn btn-sm" data-act="idea">Idée</button>',
-    p.ahead > 0 ? `<button type="button" class="btn btn-sm" data-act="push" ${off}>Pousser</button>` : '',
-    p.deployType && p.deployType !== 'none' && p.deployButton !== false ? renderDeployButton(p) : '',
-    `<button type="button" class="btn btn-sm more" data-act="more" aria-expanded="${expanded.has(p.id)}">Détails</button>`,
-  ].join('');
+  const menuLabel = window.__projectActionsMenuLabel || 'Actions';
+  const openFolderLabel = window.__openFolderButtonLabel || 'Ouvrir le dossier';
+  const isExpanded = expanded.has(p.id);
+  const hasDeployAction = Boolean(p.deployType && p.deployType !== 'none' && p.deployButton !== false);
+  const gitActions = [
+    p.hasLock ? '<button type="button" class="row-menu-item is-danger" role="menuitem" data-act="unlock">Déverrouiller</button>' : '',
+    p.dirty ? `<button type="button" class="row-menu-item" role="menuitem" data-act="commit" ${off}>Commiter</button>` : '',
+    p.ahead > 0 ? `<button type="button" class="row-menu-item" role="menuitem" data-act="push" ${off}>Pousser (${p.ahead})</button>` : '',
+    p.patches?.length ? `<button type="button" class="row-menu-item" role="menuitem" data-act="patches">Correctifs refusés (${p.patches.length})</button>` : '',
+    hasDeployAction ? renderDeployButton(p, { menuItem: true }) : '',
+  ].filter(Boolean).join('');
+  const pendingCount = (p.hasLock ? 1 : 0) + (p.dirty ? 1 : 0) + (p.ahead > 0 ? 1 : 0) + (p.patches?.length ? 1 : 0);
+  const menuAlertClass = p.hasLock ? ' has-alert' : pendingCount > 0 ? ' has-warn' : '';
+  const actions = `<details class="row-menu" data-project-menu="${esc(p.id)}">
+    <summary class="btn btn-sm row-menu-trigger${menuAlertClass}" aria-haspopup="menu" title="Options et actions pour ${esc(p.name)}">
+      <span class="row-menu-label">${esc(menuLabel)}</span>
+      ${pendingCount > 0 ? `<span class="row-menu-dot" aria-hidden="true"></span>` : ''}
+    </summary>
+    <div class="row-menu-panel" role="menu" aria-label="Actions pour ${esc(p.name)}">
+      <div class="row-menu-group" role="group" aria-label="Projet">
+        <button type="button" class="row-menu-item" role="menuitem" data-act="open-folder" title="Ouvrir ${esc(p.path)} dans l’explorateur de fichiers">${esc(openFolderLabel)}</button>
+        <button type="button" class="row-menu-item" role="menuitem" data-act="idea">Idée</button>
+        <button type="button" class="row-menu-item more" role="menuitem" data-act="more" aria-expanded="${isExpanded}">${isExpanded ? 'Masquer les détails' : 'Détails'}</button>
+      </div>
+      ${gitActions ? `<div class="row-menu-group" role="group" aria-label="Git et déploiement">${gitActions}</div>` : ''}
+    </div>
+  </details>`;
 
   const passStats = p.passStats || null;
   const passesCount = passStats ? (passStats.totalPasses || 0) : 0;
@@ -975,11 +995,20 @@ function renderProjects() {
   // Ne pas écraser une saisie en cours dans les réglages d'un projet.
   if (projectsEl.contains(document.activeElement) && document.activeElement.type === 'number') return;
 
+  const openMenuEl = projectsEl.querySelector('.row-menu[open]');
+  const openMenuId = openMenuEl ? openMenuEl.dataset.projectMenu : null;
   const scroll = projectsEl.scrollTop;
   projectsEl.innerHTML = projectOrder
     .map((id, idx) => renderProject(projectsData.find((p) => p.id === id), idx))
     .join('');
   projectsEl.scrollTop = scroll;
+  if (openMenuId) {
+    const nextMenu = projectsEl.querySelector(`.row-menu[data-project-menu="${CSS.escape(openMenuId)}"]`);
+    if (nextMenu) {
+      nextMenu.open = true;
+      positionRowMenu(nextMenu);
+    }
+  }
 
   const issues = projectsData.reduce((n, p) => n + (p.openIssues?.length || 0), 0);
   const prs = projectsData.reduce((n, p) => n + (p.openPrs?.length || 0), 0);
@@ -1204,18 +1233,87 @@ function moveProject(id, dir) {
   renderProjects();
 }
 
+function positionRowMenu(menu) {
+  if (!menu?.open) return;
+  menu.classList.remove('open-up');
+  const panel = menu.querySelector('.row-menu-panel');
+  if (!panel) return;
+  const scroller = menu.closest('.panel-scroll');
+  const bounds = scroller
+    ? scroller.getBoundingClientRect()
+    : { top: 0, bottom: window.innerHeight };
+  const panelRect = panel.getBoundingClientRect();
+  if (panelRect.bottom > bounds.bottom - 8) {
+    const triggerRect = menu.querySelector('.row-menu-trigger')?.getBoundingClientRect();
+    if (triggerRect && triggerRect.top - bounds.top > panelRect.height + 8) {
+      menu.classList.add('open-up');
+    }
+  }
+}
+
+function closeAllRowMenus(except = null) {
+  projectsEl.querySelectorAll('.row-menu[open]').forEach((menu) => {
+    if (menu !== except) {
+      menu.open = false;
+      menu.classList.remove('open-up');
+    }
+  });
+}
+
+async function openFolderProject(p, btn) {
+  showError('');
+  const prevDisabled = btn ? btn.disabled : false;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await postJson('/api/open-folder', { projectId: p.id });
+    if (!res.ok) showError(res.data?.error || 'Impossible d’ouvrir le dossier local.');
+  } finally {
+    if (btn) btn.disabled = prevDisabled;
+  }
+}
+
+projectsEl.addEventListener('toggle', (e) => {
+  const menu = e.target;
+  if (!(menu instanceof HTMLDetailsElement) || !menu.classList.contains('row-menu')) return;
+  if (menu.open) {
+    closeAllRowMenus(menu);
+    positionRowMenu(menu);
+  } else {
+    menu.classList.remove('open-up');
+  }
+}, true);
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.row-menu')) closeAllRowMenus();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const openMenu = projectsEl.querySelector('.row-menu[open]');
+  if (!openMenu) return;
+  openMenu.open = false;
+  openMenu.classList.remove('open-up');
+  openMenu.querySelector('.row-menu-trigger')?.focus();
+});
+
 projectsEl.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
   const p = projectsData.find((x) => x.id === btn.closest('[data-id]').dataset.id);
   if (!p) return;
+  const parentMenu = btn.closest('.row-menu');
+  if (parentMenu) {
+    parentMenu.open = false;
+    parentMenu.classList.remove('open-up');
+  }
   const one = { projects: [p.id], catalogIterations: 0, runIssues: false, runPrs: false, dryRun: dryRunInput.checked };
   const act = btn.dataset.act;
   if (act === 'more') {
     if (expanded.has(p.id)) expanded.delete(p.id); else expanded.add(p.id);
     renderProjects();
-    projectsEl.querySelector(`[data-id="${CSS.escape(p.id)}"] [data-act="more"]`)?.focus();
-  } else if (act === 'fix') startSingleRun({ ...one, specificIssue: Number(btn.dataset.issue) }, null, btn);
+    projectsEl.querySelector(`[data-id="${CSS.escape(p.id)}"] .row-menu-trigger`)?.focus();
+  } else if (act === 'open-folder') openFolderProject(p, btn);
+  else if (act === 'fix') startSingleRun({ ...one, specificIssue: Number(btn.dataset.issue) }, null, btn);
   else if (act === 'fix-all') startSingleRun({ ...one, runIssues: true, maxIssues: Math.min(10, p.autoIssuesCount) }, null, btn);
   else if (act === 'audit') startSingleRun({ ...one, runPrs: true }, null, btn);
   else if (act === 'fix-pr') startSingleRun({ ...one, fixPr: Number(btn.dataset.pr) }, null, btn);
