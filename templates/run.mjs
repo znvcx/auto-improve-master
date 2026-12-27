@@ -1500,7 +1500,14 @@ ${failOutput}`);
             if (git('diff', '--cached', '--name-only', '--', '.auto-improve').trim()) {
               git('reset', '-q', '--', '.auto-improve');
             }
-            git('commit', '-m', message);
+            try {
+              git('commit', '-m', message);
+            } catch (err) {
+              if (!CHANGELOG && /changelog/i.test(err.message || '')) {
+                throw new Error(`${err.message}\n\nAstuce : ce projet exige un changelog à chaque commit. Passe "changelog": true dans scripts/auto-improve/config.json.`);
+              }
+              throw err;
+            }
             outcome = 'commit';
             detail = `${git('rev-parse', '--short', 'HEAD').trim()} ${subject} (${lines} lignes, ${files.length} fichier(s))`;
             }

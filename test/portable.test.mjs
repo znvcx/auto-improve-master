@@ -70,6 +70,23 @@ test('buildConfig fournit tous les champs exigés par le runner', (t) => {
   for (const key of ['name', 'stack', 'contextFile', 'projectRule', 'protectedText']) assert.equal(typeof config[key], 'string');
   for (const key of ['protected', 'checks', 'allowedBash']) assert.ok(Array.isArray(config[key]));
   for (const re of config.protected) assert.doesNotThrow(() => new RegExp(re));
+  assert.equal(config.changelog, false);
+});
+
+test('detectStack suit une redirection @AGENTS.md dans CLAUDE.md', (t) => {
+  const dir = tmpDir(t);
+  fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '@AGENTS.md\n');
+  fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Guide\n');
+  assert.equal(detectStack(dir).contextFile, 'AGENTS.md');
+});
+
+test('buildConfig active changelog si scripts/changelog.mjs et public/changelog.json existent', (t) => {
+  const dir = tmpDir(t);
+  fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'public'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'scripts', 'changelog.mjs'), 'export function addEntry() {}\nexport function update() {}\n');
+  fs.writeFileSync(path.join(dir, 'public', 'changelog.json'), '[]\n');
+  assert.equal(buildConfig(dir, 'AvecChangelog').changelog, true);
 });
 
 test('onboardProject prépare un dépôt et l\'inscrit une seule fois', (t) => {
