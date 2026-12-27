@@ -171,6 +171,11 @@
     if (Number.isFinite(Number(values['behavior.batchIssueMaxProjects']))) {
       window.__batchIssueMaxProjects = Number(values['behavior.batchIssueMaxProjects']);
     }
+    const fixAllIssuesBtn = $('btn-fix-all-issues');
+    const fixAllIssuesTooltip = values['content.directIssueFixAllTooltip'];
+    if (fixAllIssuesBtn && typeof fixAllIssuesTooltip === 'string' && fixAllIssuesTooltip.trim()) {
+      fixAllIssuesBtn.title = fixAllIssuesTooltip.trim();
+    }
     if (!isPreview) {
       window.__allowDirectIssueFix = values['features.allowDirectIssueFix'] !== false;
       window.__allowSkipStep = values['features.allowSkipStep'] !== false;

@@ -92,6 +92,23 @@ test('app-config : choix mémorisé du pilote et réglages du cycle applicables 
   assert.equal(step.reviewModel, 'sonnet');
 });
 
+test('app-config : infobulle de correction groupée validée et exposée à chaud', (t) => {
+  const dir = makeTmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createAppConfigStore({
+    configFile: path.join(dir, 'app-config.json'),
+    historyFile: path.join(dir, 'app-config-history.json'),
+  });
+  const key = 'content.directIssueFixAllTooltip';
+  const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.equal(html.match(/id="btn-fix-all-issues"[^>]* title="([^"]+)"/)?.[1], store.getPublic()[key]);
+  assert.equal(store.update({ [key]: '' }).ok, false);
+  assert.equal(store.update({ [key]: 'x'.repeat(241) }).ok, false);
+  const tooltip = 'Traiter les issues ouvertes de tous les projets GitHub.';
+  assert.equal(store.update({ [key]: tooltip }).ok, true);
+  assert.equal(store.getPublic()[key], tooltip);
+});
+
 test('app-config : réglages de la note des modèles validés et exposés à chaud', () => {
   const dir = makeTmpDir();
   try {
