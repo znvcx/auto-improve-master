@@ -1374,6 +1374,14 @@ test('historique : un cycle coupé est récupéré et marqué interrompu', async
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+function cleanAimEnv(extra = {}) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('AIM_')) delete env[key];
+  }
+  return { ...env, ...extra };
+}
+
 // Le vrai run.mjs dans un dépôt jetable, avec un faux « claude » : le travail refusé doit être conservé.
 test('run.mjs conserve le correctif refusé puis retire le travail du dépôt', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-runner-'));
@@ -1398,7 +1406,7 @@ test('run.mjs conserve le correctif refusé puis retire le travail du dépôt', 
 cp.spawnSync = (c, a, o) => (c === 'claude' ? { status: 0 } : sync(c, a, o));
 cp.spawn = (c, a, o) => (c === 'claude' ? spawn(process.execPath, ['-e', "require('fs').writeFileSync('verrou','x')"], { cwd: o.cwd, stdio: o.stdio }) : spawn(c, a, o));
 require('node:module').syncBuiltinESMExports();`);
-  const res = spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs'], { cwd: dir, encoding: 'utf8' });
+  const res = spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs'], { cwd: dir, encoding: 'utf8', env: cleanAimEnv() });
   assert.equal(res.status, 1, res.stdout + res.stderr);
   const patches = fs.readdirSync(path.join(dir, '.auto-improve', 'patches'));
   // Un fichier protégé est renvoyé une fois à l'auteur : deux tentatives, donc un ou deux correctifs (selon la seconde d'horodatage).
@@ -1412,7 +1420,7 @@ require('node:module').syncBuiltinESMExports();`);
   // Un premier échec garde la tâche, le deuxième d'affilée passe à la suivante.
   const next = () => JSON.parse(fs.readFileSync(path.join(dir, '.auto-improve', 'state.json'), 'utf8')).next;
   assert.equal(next(), 0);
-  spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs'], { cwd: dir, encoding: 'utf8' });
+  spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs'], { cwd: dir, encoding: 'utf8', env: cleanAimEnv() });
   assert.equal(next(), 1);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.rmSync(fake, { force: true });
@@ -1458,7 +1466,7 @@ cp.spawn = (cmd, args, opts) => {
   return spawn(cmd, args, opts);
 };
 require('node:module').syncBuiltinESMExports();`);
-  const res = spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', '--review', 'agy'], { cwd: dir, encoding: 'utf8', timeout: 15_000 });
+  const res = spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', '--review', 'agy'], { cwd: dir, encoding: 'utf8', timeout: 15_000, env: cleanAimEnv() });
   assert.equal(res.status, 1, res.stdout + res.stderr);
   assert.equal(res.stdout.match(/VERDICT: REJET/g)?.length, 2, res.stdout);
   assert.match(res.stdout, /première version[\s\S]*Écrire deuxième version\.[\s\S]*deuxième version\r?\n[\s\S]*Deuxième rejet\./);
@@ -1472,7 +1480,7 @@ require('node:module').syncBuiltinESMExports();`);
   const resReset = spawnSync(
     process.execPath,
     ['--require', fake, 'scripts/auto-improve/run.mjs', '--review', 'agy'],
-    { cwd: dir, encoding: 'utf8', timeout: 15_000, env: { ...process.env, AIM_KEEP_WORKTREE_ON_RETRY: '0' } },
+    { cwd: dir, encoding: 'utf8', timeout: 15_000, env: cleanAimEnv({ AIM_KEEP_WORKTREE_ON_RETRY: '0' }) },
   );
   assert.equal(resReset.status, 1, resReset.stdout + resReset.stderr);
   assert.equal(git('status', '--porcelain'), '');
@@ -1688,7 +1696,7 @@ function runnerRepo(t, fakeSource, { sensitive = false, checks = [], checkTimeou
   const fake = path.join(dir, '.auto-improve', 'moteurs.cjs');
   fs.mkdirSync(path.dirname(fake));
   fs.writeFileSync(fake, fakeSource);
-  const run = (...extra) => spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', ...extra], { cwd: dir, encoding: 'utf8', timeout: 20_000 });
+  const run = (...extra) => spawnSync(process.execPath, ['--require', fake, 'scripts/auto-improve/run.mjs', ...extra], { cwd: dir, encoding: 'utf8', timeout: 20_000, env: cleanAimEnv() });
   const state = () => JSON.parse(fs.readFileSync(path.join(dir, '.auto-improve', 'state.json'), 'utf8'));
   return { dir, git, run, state };
 }
@@ -1982,4 +1990,31 @@ test('computeWindowStats, parseAgyUsageJson et extractClaudeTokenEntries ignoren
   assert.equal(fallback.length, 1);
   assert.equal(fallback[0].model, 'sonnet');
   assert.equal(fallback[0].totalTokens, 20);
+});
+
+test('buildQueue équilibre le nombre de passes sur les projets moins avancés', () => {
+  const list = [
+    { id: 'a', name: 'A', path: '/a' },
+    { id: 'b', name: 'B', path: '/b' },
+    { id: 'c', name: 'C', path: '/c' },
+  ];
+  const passCounts = { a: 10, b: 7, c: 8 };
+
+  // Sans l’option : ordre round-robin habituel, 2 passes par projet.
+  const regular = buildQueue({ projects: ['a', 'b', 'c'], catalogIterations: 2, passCounts }, list);
+  assert.deepEqual(regular.map((s) => s.projectId), ['a', 'b', 'c', 'a', 'b', 'c']);
+
+  // Avec l’option : les 6 passes vont d’abord rattraper B (7→10) et C (8→10), puis A (10→11).
+  const balanced = buildQueue({
+    projects: ['a', 'b', 'c'], catalogIterations: 2, balancePasses: true, passCounts,
+  }, list);
+  assert.deepEqual(balanced.map((s) => s.projectId), ['b', 'b', 'c', 'b', 'c', 'a']);
+  const countById = (id) => balanced.filter((s) => s.projectId === id).length;
+  assert.deepEqual({ a: countById('a'), b: countById('b'), c: countById('c') }, { a: 1, b: 3, c: 2 });
+
+  // Budget plus petit : seul les projets les moins avancés reçoivent une passe.
+  const catchUp = buildQueue({
+    projects: ['a', 'b', 'c'], catalogIterations: 1, balancePasses: true, passCounts: { a: 10, b: 7, c: 7 },
+  }, list);
+  assert.deepEqual(catchUp.map((s) => s.projectId), ['b', 'c', 'b']);
 });

@@ -10,6 +10,14 @@ import test from 'node:test';
 
 const TEMPLATE = path.join(import.meta.dirname, '..', 'templates', 'run.mjs');
 
+function cleanAimEnv(extra = {}) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('AIM_')) delete env[key];
+  }
+  return { ...env, ...extra };
+}
+
 const FRAMING = {
   resume: 'Le texte affiché est faux.',
   cadrage_conteste: 'L\'issue suppose que le texte vient du fichier exemple, pas de la configuration.',
@@ -101,7 +109,7 @@ require('node:module').syncBuiltinESMExports();`);
     cwd: dir,
     encoding: 'utf8',
     timeout: 30_000,
-    env: { ...process.env, FAKE_FRAMING: JSON.stringify(FRAMING), FAKE_INVESTIGATION: JSON.stringify(INVESTIGATION[scenario] ?? {}), FAKE_ISSUES: JSON.stringify(issues), ...env },
+    env: cleanAimEnv({ FAKE_FRAMING: JSON.stringify(FRAMING), FAKE_INVESTIGATION: JSON.stringify(INVESTIGATION[scenario] ?? {}), FAKE_ISSUES: JSON.stringify(issues), ...env }),
   });
   const ghCalls = () => {
     try {
@@ -146,7 +154,7 @@ test('passage d’étape : arrête le moteur puis restaure le projet et son verr
   const s = setup(t);
   const child = spawn(process.execPath, ['--require', s.fake, 'scripts/auto-improve/run.mjs'], {
     cwd: s.dir, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    env: { ...process.env, FAKE_FRAMING: '{}', FAKE_INVESTIGATION: '{}', FAKE_PAUSE: '1' },
+    env: cleanAimEnv({ FAKE_FRAMING: '{}', FAKE_INVESTIGATION: '{}', FAKE_PAUSE: '1' }),
   });
   t.after(() => { if (child.exitCode === null) child.kill(); });
   let output = '';
@@ -339,7 +347,7 @@ require('node:module').syncBuiltinESMExports();`);
     cwd: s.dir,
     encoding: 'utf8',
     timeout: 30_000,
-    env: { ...process.env, FAKE_FRAMING: JSON.stringify(FRAMING), FAKE_INVESTIGATION: JSON.stringify(INVESTIGATION.fix), FAKE_ISSUES: JSON.stringify([s.issue()]) },
+    env: cleanAimEnv({ FAKE_FRAMING: JSON.stringify(FRAMING), FAKE_INVESTIGATION: JSON.stringify(INVESTIGATION.fix), FAKE_ISSUES: JSON.stringify([s.issue()]) }),
   });
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.match(res.stdout, /Résultat : commit/);
@@ -418,7 +426,7 @@ test('limites de taille : s’appliquent à l’auto-amélioration, pas aux issu
     cwd: s2.dir,
     encoding: 'utf8',
     timeout: 30_000,
-    env: { ...process.env, FAKE_FRAMING: JSON.stringify(FRAMING), FAKE_INVESTIGATION: JSON.stringify(INVESTIGATION.fix), FAKE_ISSUES: '[]' },
+    env: cleanAimEnv({ FAKE_FRAMING: JSON.stringify(FRAMING), FAKE_INVESTIGATION: JSON.stringify(INVESTIGATION.fix), FAKE_ISSUES: '[]' }),
   });
   assert.equal(taskRes.status, 1, taskRes.stdout + taskRes.stderr);
   assert.match(taskRes.stdout, /Changement trop gros/);

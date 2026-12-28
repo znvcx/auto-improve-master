@@ -84,3 +84,29 @@ test('arrêt si un tour ne consomme rien, ou si le quota revient après l’heur
   const late = begin({ type: 'time', at: NOW + HOUR });
   assert.equal(late.run.prepare(late.queue, 0, usage(100, 10), NOW).action, 'end');
 });
+
+test('UntilRun équilibre les passes tour par tour jusqu’à égalité', () => {
+  const projects = [
+    { id: 'a', name: 'A', path: '/a' },
+    { id: 'b', name: 'B', path: '/b' },
+    { id: 'c', name: 'C', path: '/c' },
+  ];
+  const run = new UntilRun(
+    { type: 'quota', window: '5h' },
+    {
+      projects: ['a', 'b', 'c'],
+      provider: 'claude',
+      catalogIterations: 1,
+      runIssues: false,
+      runPrs: false,
+      balancePasses: true,
+      passCounts: { a: 10, b: 7, c: 8 },
+    },
+    projects,
+  );
+  assert.deepEqual(run.start().map((s) => s.projectId), ['b']);
+  assert.deepEqual(run.buildRound(2).map((s) => s.projectId), ['b', 'c']);
+  assert.deepEqual(run.buildRound(3).map((s) => s.projectId), ['b', 'c']);
+  assert.deepEqual(run.buildRound(4).map((s) => s.projectId), ['a', 'b', 'c']);
+  assert.deepEqual(run.buildRound(5).map((s) => s.projectId), ['a', 'b', 'c']);
+});

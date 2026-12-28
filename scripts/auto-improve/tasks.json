@@ -57,6 +57,13 @@
     "focus": "Relis public/index.html, public/app.js, public/config-panel.js, public/config-panel.css, public/setup.js, public/wrapup.js, public/mindmap.js, public/features.js et public/style.css : repère les boutons sans état désactivé/retour visuel pendant les appels API, les modales sans fermeture Échap ou aria-label, les libellés peu clairs ou les problèmes de mise en page. Corrige un ensemble ciblé de défauts avérés."
   },
   {
+    "id": "ux-parcours-utilisateur",
+    "area": "interface",
+    "title": "Évaluation du parcours utilisateur",
+    "scope": "report",
+    "focus": "Mets-toi dans la peau d'un vrai utilisateur (débutant et habitué) et parcours de bout en bout les principaux scénarios de l'application dans le code (vues, composants, routes, modales, formulaires, états et transitions). Repère les points bloquants et impasses (absence de bouton retour ou d'annulation, écran bloqué sans issue après une erreur ou une liste vide, action impossible à défaire, redirection perdue, étape manquante ou dépendance circulaire entre écrans), ainsi que les frictions d'interface (hiérarchie confuse, retours visuels absents, libellés ambigus, trop d'étapes pour une tâche courante, état perdu au changement de vue). Pour chaque problème vérifié dans le code, consigne le scénario utilisateur, l'endroit exact (fichier:ligne), l'impact concret et la correction recommandée."
+  },
+  {
     "id": "docs",
     "area": "documentation",
     "title": "Documentation à jour",

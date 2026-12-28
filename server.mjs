@@ -26,7 +26,7 @@ import {
   expiringQuotas, loadPilot, nextExpiring, PILOT_MODES, PROVIDER_LABELS, quotaView, savePilot, stoppedByQuota, suggestSwitch,
 } from './lib/pilot.mjs';
 import { getProjectStatus, invalidateProjectStatusCache, loadProjects, removeRunLock } from './lib/projects.mjs';
-import { buildProjectEvolution, parsePassHistoryJsonl } from './lib/pass-stats.mjs';
+import { buildProjectEvolution, computePassStatsSummary, parsePassHistoryJsonl } from './lib/pass-stats.mjs';
 import { buildQueue, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
 import { createAppConfigStore } from './lib/app-config.mjs';
 import { listThemes } from './lib/themes.mjs';
@@ -337,12 +337,35 @@ function startQueue(queue, run = null) {
   });
 }
 
+function readProjectPassCounts(projectsList) {
+  const includeInterrupted = Boolean(appConfig.get('behavior.countInterruptedPasses'));
+  const recentDays = Number(appConfig.get('behavior.passStatsRecentDays')) || 7;
+  const counts = {};
+  for (const project of projectsList) {
+    try {
+      const raw = fs.readFileSync(path.join(project.path, '.auto-improve', 'state.json'), 'utf8');
+      const summary = computePassStatsSummary(JSON.parse(raw), { includeInterrupted, recentDays });
+      counts[project.id] = summary.completedPasses;
+    } catch {
+      counts[project.id] = 0;
+    }
+  }
+  return counts;
+}
+
 /** Rejoue le dernier cycle lancé à la main avec le moteur donné. Retourne un message d'erreur ou null. */
 function launchFromPilot(provider) {
   if (state.running || state.starting || state.maintenance) return 'une opération est déjà en cours';
   // Sans « engines » : le pilote vise le seul quota qui va expirer.
   const { model, perProject, engines, ...base } = pilot.lastRun;
-  const queue = buildQueue({ ...base, perProject, provider, enabledProviders: enabledProviders() }, getProjects());
+  const projectsList = getProjects();
+  const balancePasses = base.balancePasses !== undefined
+    ? Boolean(base.balancePasses)
+    : Boolean(appConfig.get('features.defaultBalancePasses') ?? false);
+  const passCounts = balancePasses ? readProjectPassCounts(projectsList) : null;
+  const queue = buildQueue({
+    ...base, perProject, provider, balancePasses, ...(passCounts && { passCounts }), enabledProviders: enabledProviders(),
+  }, projectsList);
   if (queue.some((step) => !allowedStep(step))) return 'un moteur du cycle est désactivé dans les paramètres';
   if (queue.length === 0) return 'le dernier cycle ne contient aucune étape';
   startQueue(queue);
@@ -1725,6 +1748,9 @@ async function handleRequest(req, res) {
           runPrs: false, specificTask: null, retryPatch: null, fixPr: null, bypassPipeline: true,
         });
       }
+      const defaultBalancePasses = Boolean(appConfig.get('features.defaultBalancePasses') ?? false);
+      const balancePasses = body.balancePasses !== undefined ? Boolean(body.balancePasses) : defaultBalancePasses;
+      const passCounts = balancePasses ? readProjectPassCounts(projects) : null;
       const runParams = {
         ...body,
         directIssueFix,
@@ -1732,6 +1758,8 @@ async function handleRequest(req, res) {
         reviewModel: body.reviewModel ?? appConfig.get('behavior.defaultReviewModel'),
         enabledProviders: enabledProviders(),
         bypassPipeline: body.bypassPipeline !== undefined ? Boolean(body.bypassPipeline) : defaultBypass,
+        balancePasses,
+        ...(passCounts && { passCounts }),
       };
       // La simulation et les lancements ciblés ne bouclent jamais.
       const single = directIssueFix || runParams.dryRun || runParams.fixPr || runParams.specificIssue || runParams.specificTask || runParams.retryPatch;

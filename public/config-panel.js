@@ -315,6 +315,7 @@
       setChecked('run-prs', 'runPrs', values['features.defaultRunPrs']);
       setChecked('review', 'review', values['features.defaultReview']);
       setChecked('bypass-pipeline', 'bypassPipeline', values['features.defaultBypassPipeline']);
+      setChecked('balance-passes', 'balancePasses', values['features.defaultBalancePasses']);
       setNum('catalog-iterations', 'catalog', values['behavior.defaultCatalogIterations']);
       setNum('max-issues', 'maxIssues', values['behavior.defaultMaxIssues']);
       const autoScrollBtn = $('btn-autoscroll');

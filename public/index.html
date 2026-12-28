@@ -171,6 +171,7 @@
           <label class="switch"><input id="run-issues" type="checkbox" checked><span>Corriger les issues</span></label>
           <label class="switch" title="Activé par défaut : corrige les issues directement en une passe rapide (~2 min). Décoche uniquement pour lancer le pipeline complet (cadrage + enquête + plan) sur un problème lourd et conséquent."><input id="bypass-pipeline" type="checkbox" checked><span id="bypass-pipeline-label">Mode direct (sans pipeline)</span></label>
           <label class="switch"><input id="run-prs" type="checkbox" checked><span>Analyser les PR</span></label>
+          <label class="switch" title="Attribue les passes en priorité aux projets qui en ont le moins jusqu'à ce qu'ils soient au même niveau, puis alterne toujours sur les moins avancés."><input id="balance-passes" type="checkbox"><span>Équilibrer les passes</span></label>
         </div>
 
         <details id="dock-advanced" class="dock-advanced">

@@ -52,6 +52,13 @@
     "focus": "S'il y a une interface : vérifie les libellés des champs et boutons, la navigation au clavier, le contraste, les textes alternatifs et les messages vides ou d'erreur. Sinon, ne modifie rien."
   },
   {
+    "id": "ux-parcours-utilisateur",
+    "area": "interface",
+    "title": "Évaluation du parcours utilisateur",
+    "scope": "report",
+    "focus": "Mets-toi dans la peau d'un vrai utilisateur (débutant et habitué) et parcours de bout en bout les principaux scénarios de l'application dans le code (vues, composants, routes, modales, formulaires, états et transitions). Repère les points bloquants et impasses (absence de bouton retour ou d'annulation, écran bloqué sans issue après une erreur ou une liste vide, action impossible à défaire, redirection perdue, étape manquante ou dépendance circulaire entre écrans), ainsi que les frictions d'interface (hiérarchie confuse, retours visuels absents, libellés ambigus, trop d'étapes pour une tâche courante, état perdu au changement de vue). Si le projet n'a pas d'interface utilisateur ni de parcours interactif, ne consigne rien. Pour chaque problème vérifié dans le code, consigne le scénario utilisateur, l'endroit exact (fichier:ligne), l'impact concret et la correction recommandée."
+  },
+  {
     "id": "tests",
     "area": "tests",
     "title": "Un test sur une fonction importante",

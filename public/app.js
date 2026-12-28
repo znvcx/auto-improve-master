@@ -11,6 +11,7 @@ const maxIssuesInput = $('max-issues');
 const runIssuesInput = $('run-issues');
 const bypassPipelineInput = $('bypass-pipeline');
 const runPrsInput = $('run-prs');
+const balancePassesInput = $('balance-passes');
 const dryRunInput = $('dry-run');
 const shutdownInput = $('shutdown');
 const keepAwakeInput = $('keep-awake');
@@ -144,6 +145,7 @@ if (prefs.maxIssues !== undefined) maxIssuesInput.value = prefs.maxIssues;
 if (prefs.runIssues !== undefined) runIssuesInput.checked = prefs.runIssues;
 if (prefs.bypassPipeline !== undefined && bypassPipelineInput) bypassPipelineInput.checked = Boolean(prefs.bypassPipeline);
 if (prefs.runPrs !== undefined) runPrsInput.checked = prefs.runPrs;
+if (prefs.balancePasses !== undefined && balancePassesInput) balancePassesInput.checked = Boolean(prefs.balancePasses);
 
 reviewInput.checked = Boolean(prefs.review);
 
@@ -219,6 +221,7 @@ function savePrefs() {
       runIssues: runIssuesInput.checked,
       bypassPipeline: bypassPipelineInput ? bypassPipelineInput.checked : true,
       runPrs: runPrsInput.checked,
+      balancePasses: balancePassesInput ? balancePassesInput.checked : false,
       overrides: perProjectOverrides,
       review: reviewInput.checked,
       reviewProvider: reviewProviderChoice,
@@ -1663,6 +1666,7 @@ runForm.addEventListener('submit', async (e) => {
     runIssues: runIssuesInput.checked,
     maxIssues: Number(maxIssuesInput.value),
     runPrs: runPrsInput.checked,
+    balancePasses: balancePassesInput ? balancePassesInput.checked : false,
     dryRun: dryRunInput.checked,
     ...engineChoice(),
     until: untilChoice(),
