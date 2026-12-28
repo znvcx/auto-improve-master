@@ -184,6 +184,33 @@ function saveState(state) {
   fs.writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
 }
 
+function recordPassStat(stats, entry) {
+  if (!entry || typeof entry !== 'object') return;
+  const tok = Number(entry.tokens);
+  if (Number.isFinite(tok) && tok > 0) stats.tokens = (Number(stats.tokens) || 0) + Math.floor(tok);
+  if (entry.quota || entry.waiting) {
+    stats.quotaHits = (Number(stats.quotaHits) || 0) + 1;
+    return;
+  }
+  if (entry.interrupted) {
+    stats.interrupted = (Number(stats.interrupted) || 0) + 1;
+    return;
+  }
+  stats.totalPasses = (Number(stats.totalPasses) || 0) + 1;
+  if (String(entry.id || '').startsWith('issue-')) stats.issuePasses = (Number(stats.issuePasses) || 0) + 1;
+  else stats.catalogPasses = (Number(stats.catalogPasses) || 0) + 1;
+  const out = String(entry.outcome || '').trim().toLowerCase();
+  if (out === 'commit' || out === 'déployé') stats.commits = (Number(stats.commits) || 0) + 1;
+  else if (out === 'échec') stats.failed = (Number(stats.failed) || 0) + 1;
+  else if (out === 'rien à faire' || out === 'rien' || out === 'constat' || out === 'sans changement') {
+    stats.noChange = (Number(stats.noChange) || 0) + 1;
+  }
+  if (typeof entry.date === 'string' && entry.date) {
+    if (!stats.firstPassAt || entry.date < stats.firstPassAt) stats.firstPassAt = entry.date;
+    if (!stats.lastPassAt || entry.date > stats.lastPassAt) stats.lastPassAt = entry.date;
+  }
+}
+
 function printList(state) {
   say(`Catalogue : ${TASKS.length} sous-agents. Prochain : ${TASKS[state.next % TASKS.length].id}\n`);
   TASKS.forEach((t, i) => {
@@ -1530,7 +1557,14 @@ ${failOutput}`);
             if (git('diff', '--cached', '--name-only', '--', '.auto-improve').trim()) {
               git('reset', '-q', '--', '.auto-improve');
             }
-            git('commit', '-m', message);
+            try {
+              git('commit', '-m', message);
+            } catch (err) {
+              if (!CHANGELOG && /changelog/i.test(err.message || '')) {
+                throw new Error(`${err.message}\n\nAstuce : ce projet exige un changelog à chaque commit. Passe "changelog": true dans scripts/auto-improve/config.json.`);
+              }
+              throw err;
+            }
             stepCanBeCancelled = false;
             if (process.connected) process.send('commit-termine');
             outcome = 'commit';
@@ -1644,12 +1678,41 @@ ${failOutput}`);
   const abandoned = !quotaHit && interrupted && cutsInRow + 1 >= 3;
   // Le pipeline raconte le résultat sur l'issue (sauf quota : la tâche sera refaite).
   if (pipelineMeta && !stopped && !quotaHit) postComment(task.issue, resultComment(outcome, detail));
-  state.history.push({
+  // Mise à jour du compteur cumulatif de passes (survit à la troncature à 300 entrées de history).
+  // Migration automatique et idempotente depuis history si state.stats n'existe pas encore.
+  if (!state.stats || typeof state.stats !== 'object' || !Number.isFinite(Number(state.stats.totalPasses))) {
+    state.stats = {
+      totalPasses: 0,
+      commits: 0,
+      noChange: 0,
+      failed: 0,
+      interrupted: 0,
+      quotaHits: 0,
+      tokens: 0,
+      catalogPasses: 0,
+      issuePasses: 0,
+      firstPassAt: null,
+      lastPassAt: null,
+    };
+    for (const h of state.history || []) {
+      recordPassStat(state.stats, h);
+    }
+  }
+  const entry = {
     id: task.id, date: new Date().toISOString(), outcome, detail, tokens: tokensUsed, interrupted,
     ...(quotaHit ? { quota: true } : {}),
     ...(outcome === 'en attente' || stopped?.waiting ? { waiting: true } : {}),
     ...(pipelineMeta ? { pipeline: pipelineMeta } : {}),
-  });
+  };
+  recordPassStat(state.stats, entry);
+  // Conserve l'historique intégral des passes au-delà de la fenêtre de 300 entrées de state.json.
+  try {
+    fs.mkdirSync(DIR, { recursive: true });
+    fs.appendFileSync(path.join(DIR, 'pass-history.jsonl'), `${JSON.stringify(entry)}\n`, 'utf8');
+  } catch (err) {
+    say(`[avertissement] Historique détaillé non écrit : ${err instanceof Error ? err.message : String(err)}`);
+  }
+  state.history.push(entry);
   // 300 entrées au plus, mais les issues tentées restent : triedIssues s'en sert pour ne pas les reprendre.
   const keepFrom = state.history.length - 300;
   state.history = state.history.filter((h, i) => i >= keepFrom || String(h.id).startsWith('issue-'));
