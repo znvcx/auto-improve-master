@@ -1,8 +1,26 @@
 # Auto-Improve Master (AIM)
 
-Une IA (Claude, ChatGPT ou Gemini) qui entretient tes projets **en arrière-plan, par petites touches, une à la fois** : corriger un bug, combler une faille, ajouter un test, mettre la doc à jour… Chaque changement est vérifié par tes propres tests puis enregistré dans un commit sur ta machine. **Rien n'est envoyé sur GitHub sans ton clic.**
+**Tes projets s'améliorent pendant que tu fais autre chose.** Coche tes projets, choisis une IA (Claude, ChatGPT ou Gemini) et lance un cycle. AIM corrige un bug, ferme une faille, ajoute un test ou accélère une page, un petit changement à la fois. Tes propres tests vérifient chaque changement, et **rien n'est poussé sur GitHub sans ton accord**.
 
-Tout se pilote depuis une page web locale (`http://127.0.0.1:4100`) et tout se configure dans un assistant : aucun fichier à modifier à la main.
+![Un cycle en cours : les réserves de tokens à gauche, les projets au centre, le suivi en direct à droite](docs/cycle.webp)
+
+*Captures faites avec des projets inventés.*
+
+## Pourquoi tu vas l'aimer
+
+- **Tes tokens ne se perdent plus.** Ton abonnement se remet à zéro, que tu l'aies utilisé ou non. AIM compare les tokens et le temps qu'il te reste, te conseille l'IA à utiliser et peut relancer un cycle avant la remise à zéro.
+- **Trois IA dans une seule page.** Claude, ChatGPT et Gemini se partagent le travail. L'une peut relire ce que l'autre a écrit avant le commit.
+- **Des sous-agents spécialisés.** Sécurité, bugs, performance, interface, tests, documentation : chacun a sa mission, et ceux qui n'ont pas de sens pour ton projet sont ignorés.
+- **Tes issues GitHub se corrigent d'un clic.** L'IA lit l'issue, corrige, teste et raconte ce qu'elle a fait. S'il lui manque une décision, elle te pose la question.
+- **Tu gardes la main.** Un changement trop gros, qui casse un test ou qui touche un fichier protégé est annulé. Tu peux le relire dans « Correctifs refusés ».
+- **Ta journée se termine en un bouton.** « Fin de journée » met à jour, vérifie, commite, pousse et déploie tous tes projets, dans le bon ordre, après t'avoir montré son plan.
+- **Rien à installer en plus.** Aucune dépendance, aucun compte à créer, aucun serveur : la page tourne sur ton ordinateur.
+
+| La carte d'un projet : ce qui a été tenté, réussi ou refusé | Le thème Phosphore, pour les nostalgiques du terminal |
+| --- | --- |
+| ![La carte des passes d'un projet, regroupées par sous-agent](docs/carte.webp) | ![La même page dans le thème Phosphore](docs/phosphore.webp) |
+
+AIM fabrique aussi une [vitrine publique de tes projets](#6-vitrine-facultatif), avec des captures à jour. [zrx.one](https://zrx.one) est faite avec.
 
 > **Positionnement — Maintenance en arrière-plan uniquement**
 >
