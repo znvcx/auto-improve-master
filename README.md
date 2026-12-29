@@ -116,7 +116,7 @@ Un problème sur un projet n'arrête que ce projet. Le bouton ne force jamais ri
 **Vitrine**, dans le **Menu** en haut à droite, fabrique une page publique qui présente tes projets, avec des captures d'écran à jour. C'est un simple dossier de fichiers (HTML, CSS, images), sans serveur à installer.
 
 1. **La page** : le nom du site, le titre et le dossier où l'écrire sur ton PC.
-2. **Projets** : ajoute ceux que tu veux montrer. « En coulisses » raconte le travail qui ne se voit pas, avec les chiffres d'AIM tenus à jour. Pour chacun, AIM peut photographier l'écran tout seul (il ouvre l'adresse dans un Chrome ou un Edge vierge, en version ordinateur et téléphone), ou garder une image que tu choisis.
+2. **Projets** : ajoute ceux que tu veux montrer. L'accroche est toujours visible ; l'explication s'affiche à côté de l'écran, ou s'ouvre avec « En savoir plus » sur téléphone. La « Signature des projets » ajoute les chiffres d'AIM, tenus à jour. Pour chacun, AIM peut photographier l'écran tout seul (il ouvre l'adresse dans un Chrome ou un Edge vierge, en version ordinateur et téléphone), ou garder une image que tu choisis.
 3. **Mise en ligne** : ton serveur par SSH (YunoHost compris), un dépôt git (GitHub Pages, Netlify…), ta propre commande, ou rien si tu envoies le dossier toi-même.
 
 Ensuite, quand un projet a changé, il est coché d'office : **Refaire les captures**, compare l'ancienne et la nouvelle, puis mets en ligne. Une capture n'est jamais publiée sans ton accord, et si elle échoue, l'ancienne reste en place.

@@ -72,6 +72,20 @@
   }
 
   /**
+   * Place de l'écran regardé, à côté du texte. `dx`, `dy` : décalage ; `s` : taille ; `push` : recul du voisin de gauche, qui passerait sous le texte.
+   * Le téléphone dépasse de l'écran : une marge lui est gardée à droite.
+   */
+  function besideText({ vw, screenWidth, cy, beside, text }) {
+    if (!beside || !text || screenWidth <= 0) return { dx: 0, dy: 0, s: 1, push: 0, tilt: 0 };
+    const left = text.right + vw * .035;
+    const right = vw - Math.max(vw * .03, 26);
+    const wide = screenWidth * 1.1;
+    const s = clamp(Math.min((right - left) / wide, text.height * .86 / (screenWidth * .625)), .3, 1.15);
+    const dx = (left + right - screenWidth * s * .1) / 2 - vw / 2;
+    return { dx, dy: text.top + text.height / 2 - cy, s, push: dx * 1.5, tilt: -6 };
+  }
+
+  /**
    * Filtre d'inertie molette / pavé tactile : retourne -1, 0 ou 1.
    */
   function createWheelFilter({ cooldownMs = 650, gapMs = 160, minDelta = 3, burstThreshold = 40 } = {}) {
@@ -94,6 +108,7 @@
   const homeSection = sections[0];
   const room = document.querySelector('.room');
   const navLinks = [...document.querySelectorAll('.index a')];
+  const sheet = document.querySelector('.sheet');
   const still = matchMedia('(prefers-reduced-motion: reduce)');
 
   /* Indexation par id pour éviter tout couplage positionnel entre <main> et <nav class="index">. */
@@ -143,7 +158,7 @@
   if (sections.length > 0 && items.length > 0) {
     const rootEl = document.documentElement;
     const maxIndex = sections.length - 1;
-    let W = 0, vw = 0, vh = 0, cy = 0, narrow = false, walls = [];
+    let W = 0, vw = 0, vh = 0, cy = 0, narrow = false, beside = true, walls = [], spot = besideText({ beside: false });
     let pos = 0, last = 0, queued = false, active = -1, pendingFocus = -1;
     let intro = still.matches ? 1 : 0, lastRe = '', initialized = false;
     const mouse = { x: 0, y: 0 }, look = { x: 0, y: 0 };
@@ -158,9 +173,13 @@
       vh = homeSection?.offsetHeight || 0;
       const cs = getComputedStyle(rootEl);
       narrow = readCssNum(cs, '--stage-narrow', vw <= 820 ? 1 : 0) === 1;
+      beside = readCssNum(cs, '--stage-beside', narrow ? 0 : 1) === 1;
       if (!items.length) { W = 0; cy = 0; walls = []; return; }
       W = items[0].screen.offsetWidth;
       cy = items[0].screen.offsetTop + items[0].screen.offsetHeight / 2;
+
+      const box = projectSections[0].querySelector('.info')?.getBoundingClientRect();
+      spot = besideText({ vw: rootEl.clientWidth, screenWidth: W, cy, beside, text: box && { right: box.right, top: box.top, height: box.height } });
 
       const headHeight = document.querySelector('.home .info')?.offsetHeight || 0;
       const freePad = readCssNum(cs, '--wall-free-pad', narrow ? 150 : 185);
@@ -224,7 +243,11 @@
         const o = it.sectionIdx - Math.max(pos, 1), a = Math.abs(o);
         const A = walls[i];
         if (!A) return;
-        const B = walk(o, W, narrow);
+        const B = walk(o, W * spot.s, narrow && !beside);
+        B.x += spot.dx - (o < 0 ? smooth(Math.min(a, 1)) * spot.push : 0);
+        B.y = spot.dy;
+        B.s = spot.s;
+        B.ry += spot.tilt * (1 - smooth(Math.min(a, 1)));
         /* arrivée : les écrans s'allument l'un après l'autre */
         const lit = smooth(clamp(intro * 2.1 - i * Math.min(.14, 1.1 / items.length), 0, 1));
         const x = mix(A.x, B.x, enter), y = mix(A.y, B.y, enter), s = mix(A.s, B.s, enter);
@@ -339,7 +362,7 @@
     });
 
     addEventListener('keydown', e => {
-      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.altKey || e.ctrlKey || e.metaKey || sheet?.open) return;
       const d = { ArrowRight: 1, ArrowDown: 1, PageDown: 1, ArrowLeft: -1, ArrowUp: -1, PageUp: -1 }[e.key];
       if (d) {
         e.preventDefault();
@@ -353,7 +376,7 @@
        tactile (valeurs qui décroissent) est ignoré. */
     const wheelStep = createWheelFilter();
     addEventListener('wheel', e => {
-      if (e.ctrlKey) return;
+      if (e.ctrlKey || sheet?.open) return;
       e.preventDefault();
       pendingFocus = -1;
       const step = wheelStep(e.deltaX, e.deltaY, e.timeStamp);
@@ -362,7 +385,7 @@
 
     let touch = null;
     addEventListener('touchstart', e => {
-      if (e.target?.closest?.('.index')) { touch = null; return; }
+      if (sheet?.open || e.target?.closest?.('.index')) { touch = null; return; }
       pendingFocus = -1;
       touch = e.touches.length === 1 ? [e.touches[0].clientX, e.touches[0].clientY] : null;
     }, { passive: true });
@@ -376,6 +399,44 @@
       }
     }, { passive: true });
     addEventListener('touchcancel', () => { touch = null; }, { passive: true });
+
+    /* Petit écran : l'explication s'ouvre dans un volet qui défile seul, sans changer de projet. */
+    if (sheet?.showModal) {
+      for (const s of projectSections) {
+        const details = s.querySelector('.details'), links = s.querySelector('.links');
+        if (!details || !links) continue;
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'more';
+        more.textContent = sheet.dataset.more;
+        more.addEventListener('click', () => {
+          const title = document.createElement('p');
+          title.className = 'sheet-title';
+          title.textContent = s.querySelector('h2')?.textContent || '';
+          const close = document.createElement('button');
+          close.type = 'button';
+          close.className = 'sheet-close';
+          close.textContent = sheet.dataset.close;
+          close.addEventListener('click', () => sheet.close());
+          const head = document.createElement('div');
+          head.className = 'sheet-head';
+          head.append(title, close);
+          const body = [...s.querySelectorAll('.lead, .details, .links, .work')].map(el => el.cloneNode(true));
+          body.forEach(el => el.querySelector('.more')?.remove());
+          sheet.setAttribute('aria-label', title.textContent);
+          sheet.replaceChildren(head, ...body);
+          sheet.onclose = () => more.focus({ preventScroll: true });
+          sheet.showModal();
+          sheet.scrollTop = 0;
+        });
+        links.querySelector('.go')?.after(more);
+      }
+      sheet.addEventListener('click', e => { if (e.target === sheet) sheet.close(); });
+    }
+
+    const scrim = document.createElement('div');
+    scrim.className = 'scrim';
+    room?.after(scrim);
 
     /* La scène ne s'active qu'ici : si le script échoue avant, la page reste une liste lisible. */
     rootEl.classList.add('js');

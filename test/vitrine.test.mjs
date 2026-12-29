@@ -94,12 +94,14 @@ test('coulisses : lues dans l’état du projet, échappées, additionnées sur 
   const dir = path.join(s.base, 'projet');
   fs.mkdirSync(path.join(dir, '.auto-improve'), { recursive: true });
   fs.writeFileSync(path.join(dir, '.auto-improve', 'state.json'), JSON.stringify({ stats: { totalPasses: 7, commits: 3 } }));
-  const config = normalizeVitrine({ site: { about: 'Total {passes}.' }, items: [item({ projectId: 'p', behind: '<i>{passes} et {ameliorations}' }), item({ id: 'autre', behind: 'Vu {passes} fois.' })] });
+  const config = normalizeVitrine({ site: { about: 'Total {passes}.', workLine: '{passes} et {ameliorations}' }, items: [item({ projectId: 'p', details: 'Un.\n\n<i>Deux' }), item({ id: 'autre' })] });
   const stats = workStats(config, [{ id: 'p', path: dir }]);
   assert.deepEqual(stats, { app: { passes: 7, commits: 3 } });
   const html = renderPage(config, config.items, (n) => `assets/${n}`, stats);
-  assert.match(html, /<p class="behind">&lt;i&gt;7 et 3<\/p>/);
-  assert.equal(html.match(/class="behind"/g).length, 1, 'sans chiffres ni autre phrase, pas de paragraphe vide');
+  assert.match(html, /<p class="work">7 et 3<\/p>/);
+  assert.equal(html.match(/class="work"/g).length, 1, 'sans chiffres, pas de signature');
+  assert.match(html, /<p>Un\.<\/p>\s*<p>&lt;i&gt;Deux<\/p>/);
+  assert.equal(html.match(/class="details"/g).length, 1);
   assert.match(html, /<p>Total 7\.<\/p>/);
 });
 
@@ -121,7 +123,7 @@ function stageMath() {
   const start = source.indexOf("'use strict';");
   const end = source.indexOf('/* ---------- Scène ---------- */');
   assert.ok(start > 0 && end > start, 'repères de stage.js introuvables');
-  return vm.runInNewContext(`(() => { ${source.slice(start, end)} return { clamp, mix, smooth, computeWallLayout, walk, createWheelFilter }; })()`);
+  return vm.runInNewContext(`(() => { ${source.slice(start, end)} return { clamp, mix, smooth, computeWallLayout, walk, besideText, createWheelFilter }; })()`);
 }
 
 test('scène : stage.js est un script classique, lisible depuis le disque', () => {
@@ -145,6 +147,16 @@ test('scène : l’écran regardé est au centre, ses voisins sont symétriques'
   assert.deepEqual({ ...walk(0, 800, false) }, { x: 0, y: 0, s: 1, ry: 0, z: 0 });
   const [right, left] = [walk(1, 800, false), walk(-1, 800, false)];
   assert.ok(right.x > 0 && right.x === -left.x && right.ry === -left.ry && right.z === left.z);
+});
+
+test('scène : l’écran regardé tient à droite du texte, sans le toucher', () => {
+  const { besideText } = stageMath();
+  for (const [vw, vh, screenWidth] of [[1024, 768, 676], [1280, 680, 544], [1440, 900, 792], [1920, 1080, 950], [2560, 1440, 1267]]) {
+    const text = { right: Math.max(vw * .05, (vw - 1248) / 2) + Math.min(496, Math.max(384, vw * .33)), top: 74, height: vh - 144 };
+    const { dx, s } = besideText({ vw, screenWidth, cy: vh * .385, beside: true, text });
+    assert.ok(vw / 2 + dx - screenWidth * s / 2 > text.right && vw / 2 + dx + screenWidth * s * .6 < vw, `${vw} px`);
+  }
+  assert.equal(besideText({ vw: 390, screenWidth: 335, cy: 280, beside: false, text: {} }).dx, 0);
 });
 
 test('scène : un geste de molette avance d’un seul projet, sans suivre l’élan', () => {

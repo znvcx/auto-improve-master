@@ -23,6 +23,7 @@
   --stage-max-px: 1248;
   --screen-ratio: .625;
   --stage-narrow: 0;
+  --stage-beside: 1;
   --wall-free-pad: 185;
   --wall-top-offset: 78;
   --wall-side-ratio: .06;
@@ -83,6 +84,10 @@ html:not(.js) .project { margin-top: 6rem; }
 html:not(.js) .desk { width: 100%; height: auto; border-radius: 14px; margin-bottom: 1.6rem; }
 html:not(.js) :is(.phone, .tag, .index, .room) { display: none; }
 html:not(.js) .info p { margin-top: .8rem; max-width: 40em; }
+.lead { color: var(--text); text-wrap: balance; }
+.details p { text-wrap: pretty; }
+.work { font-size: .84em; }
+.sheet:not([open]) { display: none; }
 
 /* ---------- La scène ---------- */
 html.js { scroll-snap-type: y mandatory; }
@@ -190,15 +195,34 @@ html:not(.has-re) .reflect { visibility: hidden; }
   transition: opacity .3s, visibility 0s .3s;
 }
 .js section.on .info { visibility: visible; opacity: 1; transition: opacity .6s .12s; }
-.js .project .info > :is(h2) { grid-row: 1 / 3; align-self: end; padding-bottom: .06em; }
 .js .info p { max-width: 36em; }
-/* Les coulisses : sous le nom du projet, plus discret que sa présentation */
-.behind { font-size: .84em; line-height: 1.5; margin-top: 1.2em; }
-@media (min-width: 821px) {
-  .js .project .info > .links { grid-column: 2; grid-row: 2; }
-  .js .project .info:has(.behind) > h2 { grid-row: 1; }
-  .js .project .info > .behind { grid-column: 1; grid-row: 2; margin-top: 1em; }
+
+/* Un projet : le texte à gauche, l'écran à droite. Le dégradé éteint le voisin qui passe derrière le texte. */
+.scrim {
+  position: fixed;
+  z-index: 25;
+  inset: 0;
+  opacity: var(--re, 0);
+  pointer-events: none;
+  background: linear-gradient(90deg, rgb(7 9 14 / .88), rgb(7 9 14 / .74) 24%, rgb(7 9 14 / .3) 40%, transparent 54%);
 }
+.js .project .info {
+  left: var(--edge);
+  top: 4.6rem;
+  bottom: var(--nav);
+  width: clamp(24rem, 33vw, 31rem);
+  translate: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+}
+.js .project h2 { margin-left: -.05em; }
+.js .project .lead { margin-top: .75em; font-size: 1.2em; font-weight: 350; line-height: 1.4; }
+.details { display: grid; gap: .8em; margin-top: 1em; }
+.js .project .links { flex-wrap: nowrap; gap: 1.4rem; margin-top: 1.7em; white-space: nowrap; }
+.js .project .work { margin-top: 1.5em; opacity: .8; }
+.more { display: none; }
 .home .hint { margin-top: .9em; color: var(--text); }
 
 :root { --nav: 4.4rem; --cy: 38.5svh; --w: min(66vw, 88svh); }
@@ -241,42 +265,90 @@ html:not(.has-re) .reflect { visibility: hidden; }
 .index a:focus-visible { outline-offset: 2px; }
 .index a[aria-current]::after { scale: 1; }
 
-@media (max-width: 820px) {
+@media (max-width: 960px), (max-height: 600px) {
   :root {
     --stage-narrow: 1;
+    --stage-beside: 0;
     --wall-free-pad: 150;
     --wall-top-offset: 62;
     --wall-side-ratio: .05;
-    --w: min(82vw, 56svh);
-    --cy: 29svh;
+    --w: min(86vw, 58svh);
+    --cy: 33svh;
     --nav: 3.4rem;
   }
   .js .info { grid-template-columns: 1fr; row-gap: .8rem; }
-  .js .project .info > h2 { grid-row: auto; }
-  .js .behind { margin-top: .2em; }
+  .scrim { display: none; }
+  .js .project .info { left: var(--gutter); right: var(--gutter); top: auto; bottom: calc(var(--nav) + 1.2rem); width: auto; }
+  .js .project .lead { margin-top: .5em; font-size: 1.1em; }
+  .js .info > :is(.details, .work), .js .info .links > a:not(.go) { display: none; }
+  .js .project .links { gap: .7rem; margin-top: 1.2em; }
+  .more { display: block; }
   .js .home .info p { font-size: .94em; }
-  .links { display: grid; grid-template-columns: auto 1fr; justify-items: start; margin-top: .5em; }
-  .links .go { grid-column: 1 / -1; }
   .js .phone { width: 25%; right: -3%; bottom: -14%; }
   .js .tag { font-size: calc(var(--w) * .085); }
   /* sur téléphone, l'index reste lisible et défile horizontalement */
   .js .index { gap: 1.1rem; width: 100%; padding-inline: var(--gutter); }
   .index a { font-size: .88rem; padding-block: .85em; }
 }
-/* petit téléphone : la place va à la présentation et aux liens */
-@media (max-width: 820px) and (max-height: 760px) {
-  .js .behind { display: none; }
-}
-@media (max-width: 820px) and (max-height: 640px) {
-  :root { --w: min(78vw, 48svh); --cy: 27svh; }
+@media (max-width: 960px) and (max-height: 640px), (max-height: 600px) {
+  :root { --w: min(78vw, 50svh); --cy: 31svh; }
   h2 { font-size: 2.1rem; }
   body { font-size: .93rem; }
 }
-@media (min-width: 821px) and (max-height: 700px) {
+@media (min-width: 961px) and (max-width: 1150px) {
+  .js .index { gap: .9rem; }
+  .index a { font-size: .82rem; }
+}
+/* téléphone couché : le texte à gauche, l'écran à droite, comme sur ordinateur */
+@media (min-width: 600px) and (max-height: 600px) {
+  :root { --stage-beside: 1; }
+  .scrim { display: block; }
+  .js .project .info { left: var(--gutter); right: auto; top: 2.6rem; bottom: var(--nav); width: 44vw; }
+}
+@media (min-width: 961px) and (min-height: 601px) and (max-height: 820px) {
   :root { --nav: 3.2rem; --w: min(58vw, 80svh); --cy: 35svh; }
   h2 { font-size: 2.8rem; }
   body { font-size: .95rem; }
 }
+
+/* ---------- Le volet « En savoir plus » ---------- */
+.more, .sheet-close {
+  font: inherit;
+  font-weight: 400;
+  color: var(--text);
+  border: 1px solid rgb(255 255 255 / .38);
+  border-radius: 99px;
+  background: rgb(7 9 14 / .35);
+  padding: .68em 1.3em;
+  cursor: pointer;
+}
+.sheet {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 40rem;
+  max-height: 86svh;
+  margin: auto auto 0;
+  padding: 0 var(--gutter) calc(1.6rem + env(safe-area-inset-bottom));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  color: var(--text);
+  background: #10141d;
+  border: 0;
+  border-radius: 1.4rem 1.4rem 0 0;
+}
+.sheet::backdrop { background: rgb(4 6 10 / .62); touch-action: none; }
+html:has(.sheet[open]) { overflow: hidden; }
+.sheet-head { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; padding: 1.1rem 0 .8rem; background: linear-gradient(#10141d 82%, transparent); }
+.sheet-title { font-size: 1.7rem; font-weight: 300; letter-spacing: -.03em; color: var(--text); }
+.sheet-close { padding: .45em 1em; font-size: .92rem; }
+.sheet .links { margin-top: 1.5em; }
+.sheet .links .go { flex-basis: 100%; text-align: center; }
+.sheet .work { margin-top: 1.4em; }
+@media (prefers-reduced-motion: no-preference) {
+  .sheet[open] { animation: sheet-up .38s var(--ease); }
+  @keyframes sheet-up { from { translate: 0 3rem; opacity: 0; } }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root { scroll-behavior: auto; }
   *, *::before, *::after { transition: none !important; }
