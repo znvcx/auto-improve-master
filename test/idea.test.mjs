@@ -21,6 +21,11 @@ test('POST /api/idea crée une issue à partir du texte seul', async (t) => {
     if (fichier === path.join(racine, '.env')) return false;
     return existsSync(fichier);
   });
+  // Le réglage « garder le PC éveillé » de ce poste lancerait un processus de plus.
+  const lireFichier = fs.promises.readFile;
+  t.mock.method(fs.promises, 'readFile', (fichier, ...args) => fichier === path.join(racine, '.auto-improve', 'pilot.json')
+    ? Promise.resolve('{"keepAwake":false}')
+    : lireFichier(fichier, ...args));
   t.mock.method(fs, 'readFileSync', (fichier, ...args) => fichier === fichierProjets
     ? JSON.stringify([{ id: 'test', path: projet }])
     : readFileSync(fichier, ...args));

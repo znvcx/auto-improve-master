@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { allowSleep, keepAwake } from '../lib/keep-awake.mjs';
 
@@ -65,4 +66,11 @@ test('keepAwake ne lance rien hors de Windows', () => {
   const { spawn, procs } = fakeSpawn();
   keepAwake({ spawn, platform: 'linux' });
   assert.equal(procs.length, 0);
+});
+
+test('keepAwake n’empêche pas le programme de se terminer', { skip: process.platform !== 'win32' }, () => {
+  const url = new URL('../lib/keep-awake.mjs', import.meta.url).href;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', `import { keepAwake } from ${JSON.stringify(url)}; keepAwake();`], { timeout: 10000 });
+  assert.equal(run.error, undefined);
+  assert.equal(run.status, 0);
 });
