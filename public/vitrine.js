@@ -95,6 +95,7 @@
       </div>
       <div class="su-section">
         ${field('Présentation', `<textarea name="text" rows="3" maxlength="600">${esc(it.text)}</textarea>`, 'Une ou deux phrases : ce qu’on peut faire avec.')}
+        ${field('En coulisses', `<textarea name="behind" rows="3" maxlength="400">${esc(it.behind || '')}</textarea>`, 'Facultatif : le travail qui ne se voit pas. <code>{passes}</code> et <code>{ameliorations}</code> se remplacent par les chiffres d’AIM pour ce projet.')}
         ${canAsk ? '<div class="su-actions"><button type="button" class="btn btn-sm" data-suggest>Proposer un texte avec l’IA</button><small class="muted">L’IA sélectionnée lit le projet, sans rien y modifier.</small></div>' : ''}
         ${field('Autres liens', `<textarea name="links" rows="2" placeholder="Code source = https://github.com/…">${esc(it.links.map((l) => `${l.label} = ${l.url}`).join('\n'))}</textarea>`, 'Un par ligne, quatre au plus.')}
         ${check('openSource', it.openSource, 'Projet open source')}
@@ -140,6 +141,7 @@
       </div>
       <div class="su-section">
         ${field('Grand titre', text('headline', s.headline, 'maxlength="160"'), '<code>{nombre}</code> et <code>{libres}</code> se remplacent seuls par le nombre de projets et de projets open source.')}
+        ${field('Ta démarche', `<textarea name="about" rows="3" maxlength="600">${esc(s.about || '')}</textarea>`, 'Facultatif, affiché sur l’accueil. <code>{passes}</code> et <code>{ameliorations}</code> : le total de tous les projets montrés.')}
         ${field('Phrase d’accueil', text('intro', s.intro, 'maxlength="240"'))}
         ${field('Description pour les moteurs de recherche', text('description', s.description, 'maxlength="300" placeholder="Vide : la liste des projets"'))}
       </div>
@@ -269,6 +271,7 @@
       url: val('url'),
       openLabel: val('openLabel'),
       text: val('text'),
+      behind: val('behind'),
       links,
       openSource: form('openSource').checked,
       visible: form('visible').checked,
@@ -411,7 +414,7 @@
     } else if (tab === 'page') {
       const ok = await saveConfig((c) => {
         c.site = {
-          ...c.site, title: val('title'), url: val('siteUrl'), headline: val('headline'), intro: val('intro'), description: val('description'),
+          ...c.site, title: val('title'), url: val('siteUrl'), headline: val('headline'), intro: val('intro'), about: val('about'), description: val('description'),
           openLabel: val('openLabel'), lang: val('lang'), link: val('linkUrl') ? { label: val('linkLabel'), url: val('linkUrl') } : null,
           dir: val('dir'), adopt: form('adopt') ? form('adopt').checked : c.site.adopt && val('dir') === c.site.dir,
         };

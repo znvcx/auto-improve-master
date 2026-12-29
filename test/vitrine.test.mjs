@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { demoEnv, findBrowser, openBrowser, parseSteps, startDemo } from '../lib/capture.mjs';
 import {
-  buildSite, fillText, loadVitrine, normalizeVitrine, previewResponse, publishVitrine, remoteCommand, renderPage,
+  buildSite, fillText, fillWork, workStats, loadVitrine, normalizeVitrine, previewResponse, publishVitrine, remoteCommand, renderPage,
   resolvePending, saveUpload, savePending, saveVitrine, slugId, suggestText, vitrineStatus,
 } from '../lib/vitrine.mjs';
 
@@ -81,6 +81,26 @@ test('fillText : les nombres suivent le contenu', () => {
   const items = [{ openSource: true }, { openSource: false }];
   assert.equal(fillText('{nombre} projets, dont {libres} libre.', items), 'Deux projets, dont un libre.');
   assert.equal(fillText('{nombre} projects.', items, 'en'), '2 projects.');
+});
+
+test('coulisses : les chiffres d’AIM, ou rien', () => {
+  assert.equal(fillWork('Soigné. {passes} passages, {ameliorations} retenus.', { passes: 1234, commits: 56 }).replace(/\s/g, ' '), 'Soigné. 1 234 passages, 56 retenus.');
+  assert.equal(fillWork('Soigné. {passes} passages.', undefined), 'Soigné.');
+  assert.equal(fillWork('{passes} passages.', { passes: 0, commits: 0 }), '');
+});
+
+test('coulisses : lues dans l’état du projet, échappées, additionnées sur l’accueil', (t) => {
+  const s = setup(t);
+  const dir = path.join(s.base, 'projet');
+  fs.mkdirSync(path.join(dir, '.auto-improve'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.auto-improve', 'state.json'), JSON.stringify({ stats: { totalPasses: 7, commits: 3 } }));
+  const config = normalizeVitrine({ site: { about: 'Total {passes}.' }, items: [item({ projectId: 'p', behind: '<i>{passes} et {ameliorations}' }), item({ id: 'autre', behind: 'Vu {passes} fois.' })] });
+  const stats = workStats(config, [{ id: 'p', path: dir }]);
+  assert.deepEqual(stats, { app: { passes: 7, commits: 3 } });
+  const html = renderPage(config, config.items, (n) => `assets/${n}`, stats);
+  assert.match(html, /<p class="behind">&lt;i&gt;7 et 3<\/p>/);
+  assert.equal(html.match(/class="behind"/g).length, 1, 'sans chiffres ni autre phrase, pas de paragraphe vide');
+  assert.match(html, /<p>Total 7\.<\/p>/);
 });
 
 test('slugId évite les doublons et l’ancre de l’accueil', () => {

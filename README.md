@@ -20,7 +20,20 @@
 | --- | --- |
 | ![La carte des passes d'un projet, regroupées par sous-agent](docs/carte.webp) | ![La même page dans le thème Phosphore](docs/phosphore.webp) |
 
-AIM fabrique aussi une [vitrine publique de tes projets](#6-vitrine-facultatif), avec des captures à jour. [zrx.one](https://zrx.one) est faite avec.
+## Un gage de qualité
+
+Faire un prototype avec une IA prend un week-end. Le rendre fiable, rapide et sûr demande un travail de fond, celui que personne ne voit et que beaucoup sautent.
+
+J'ai une formation de développeur et une expérience professionnelle du métier. **Tous mes projets passent par AIM**, y compris AIM lui-même. Ses agents y reviennent en continu et cherchent ce qui peut être amélioré :
+
+- **la sécurité** : entrées non vérifiées, droits d'accès, secrets, dépendances ;
+- **le code** : bugs, doublons, code mort, lenteurs ;
+- **la structure** : tests manquants, documentation qui ne correspond plus ;
+- **l'usage** : accessibilité, messages d'erreur, parcours sur téléphone.
+
+Une idée n'est retenue que si elle passe les vérifications du projet. Les autres sont annulées, et beaucoup de passages se terminent sans changement : c'est bon signe. Tu peux voir le résultat, avec les chiffres de chaque projet, sur [zrx.one](https://zrx.one).
+
+AIM fabrique aussi une [vitrine publique de tes projets](#6-vitrine-facultatif), avec des captures à jour. La mienne est faite avec.
 
 > **Positionnement — Maintenance en arrière-plan uniquement**
 >
@@ -103,7 +116,7 @@ Un problème sur un projet n'arrête que ce projet. Le bouton ne force jamais ri
 **Vitrine**, dans le **Menu** en haut à droite, fabrique une page publique qui présente tes projets, avec des captures d'écran à jour. C'est un simple dossier de fichiers (HTML, CSS, images), sans serveur à installer.
 
 1. **La page** : le nom du site, le titre et le dossier où l'écrire sur ton PC.
-2. **Projets** : ajoute ceux que tu veux montrer. Pour chacun, AIM peut photographier l'écran tout seul (il ouvre l'adresse dans un Chrome ou un Edge vierge, en version ordinateur et téléphone), ou garder une image que tu choisis.
+2. **Projets** : ajoute ceux que tu veux montrer. « En coulisses » raconte le travail qui ne se voit pas, avec les chiffres d'AIM tenus à jour. Pour chacun, AIM peut photographier l'écran tout seul (il ouvre l'adresse dans un Chrome ou un Edge vierge, en version ordinateur et téléphone), ou garder une image que tu choisis.
 3. **Mise en ligne** : ton serveur par SSH (YunoHost compris), un dépôt git (GitHub Pages, Netlify…), ta propre commande, ou rien si tu envoies le dossier toi-même.
 
 Ensuite, quand un projet a changé, il est coché d'office : **Refaire les captures**, compare l'ancienne et la nouvelle, puis mets en ligne. Une capture n'est jamais publiée sans ton accord, et si elle échoue, l'ancienne reste en place.
