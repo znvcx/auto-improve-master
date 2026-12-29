@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { demoEnv, findBrowser, openBrowser, parseSteps, startDemo } from '../lib/capture.mjs';
 import {
   buildSite, fillText, loadVitrine, normalizeVitrine, previewResponse, publishVitrine, remoteCommand, renderPage,
@@ -94,6 +95,44 @@ test('renderPage échappe tout le contenu saisi', () => {
   assert.ok(!html.includes('<img onerror') && !html.includes('"><script>') && !html.includes('<b>x'));
 });
 
+// Les calculs de la scène tiennent dans la première partie de stage.js : on les évalue sans navigateur.
+function stageMath() {
+  const source = fs.readFileSync(path.join(ROOT, 'templates', 'vitrine', 'stage.js'), 'utf8');
+  const start = source.indexOf("'use strict';");
+  const end = source.indexOf('/* ---------- Scène ---------- */');
+  assert.ok(start > 0 && end > start, 'repères de stage.js introuvables');
+  return vm.runInNewContext(`(() => { ${source.slice(start, end)} return { clamp, mix, smooth, computeWallLayout, walk, createWheelFilter }; })()`);
+}
+
+test('scène : stage.js est un script classique, lisible depuis le disque', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'templates', 'vitrine', 'stage.js'), 'utf8');
+  assert.doesNotThrow(() => new vm.Script(source));
+});
+
+test('scène : le mur donne une place à chaque projet, à plat sur téléphone', () => {
+  const { computeWallLayout } = stageMath();
+  const desktop = { count: 9, vw: 1440, vh: 900, screenWidth: 792, cy: 346, headHeight: 110, narrow: false };
+  for (const bad of [{ count: 0 }, { vw: 0 }, { vh: 0 }, { screenWidth: 0 }]) assert.equal(computeWallLayout({ ...desktop, ...bad }).length, 0);
+  const wall = computeWallLayout(desktop);
+  assert.equal(wall.length, 9);
+  assert.ok(wall.every((p) => p.s > 0 && Number.isFinite(p.x) && Number.isFinite(p.y)));
+  const phone = computeWallLayout({ count: 9, vw: 390, vh: 844, screenWidth: 335, cy: 250, headHeight: 120, narrow: true });
+  assert.ok(phone.length === 9 && phone.every((p) => p.ry === 0 && p.z === 0));
+});
+
+test('scène : l’écran regardé est au centre, ses voisins sont symétriques', () => {
+  const { walk } = stageMath();
+  assert.deepEqual({ ...walk(0, 800, false) }, { x: 0, y: 0, s: 1, ry: 0, z: 0 });
+  const [right, left] = [walk(1, 800, false), walk(-1, 800, false)];
+  assert.ok(right.x > 0 && right.x === -left.x && right.ry === -left.ry && right.z === left.z);
+});
+
+test('scène : un geste de molette avance d’un seul projet, sans suivre l’élan', () => {
+  const step = stageMath().createWheelFilter();
+  const moves = [[120, 1000], [100, 1100], [45, 1600], [30, 1700], [-60, 1900], [2, 3000]].map(([d, t]) => step(0, d, t));
+  assert.deepEqual(moves, [1, 0, 0, 0, -1, 0]);
+});
+
 test('buildSite : seuls les projets visibles avec capture, et jamais une page étrangère sans accord', async (t) => {
   const s = setup(t, { items: [item(), item({ id: 'cache', visible: false }), item({ id: 'sans-image' })] });
   const built = await buildSite({ toolRoot: ROOT, config: s.config, backupDir: s.backupDir });
@@ -135,7 +174,8 @@ test('l’aperçu ne sert que les fichiers de la page', (t) => {
   const s = setup(t);
   fs.writeFileSync(path.join(s.base, 'secret.txt'), 'non');
   const page = previewResponse(ROOT, s.config, '/vitrine/');
-  assert.match(page.headers['Content-Security-Policy'], /'sha256-/);
+  assert.match(page.headers['Content-Security-Policy'], /script-src 'self';/);
+  assert.doesNotMatch(page.body.toString(), /<script(?![^>]*\bsrc=)/, 'aucun script en ligne');
   assert.ok(previewResponse(ROOT, s.config, '/vitrine/assets/shots/app.webp'));
   for (const p of ['/vitrine/assets/../../secret.txt', '/vitrine/assets/%2e%2e/%2e%2e/secret.txt', '/vitrine/assets/shots/..%5c..%5csecret.txt', '/vitrine/vitrine.json']) {
     assert.equal(previewResponse(ROOT, s.config, p), null, p);
