@@ -2524,8 +2524,11 @@ function renderTasksModal() {
         t.isNext ? 'Prochain' : '',
         t.scope === 'report' ? 'Audit en lecture seule' : 'Correction',
         t.sensitive ? 'Sensible' : '',
+        t.skipReason ? 'Sans objet ici' : '',
       ].filter(Boolean).join(', ');
-      const lastInfo = t.lastRun
+      const lastInfo = t.skipReason
+        ? `Ignoré pour ce projet : ${esc(t.skipReason)}`
+        : t.lastRun
         ? `Dernier passage : ${esc(t.lastRun.outcome)} (${esc(t.lastRun.date.slice(0, 10))})${t.lastRun.detail ? ` — ${esc(t.lastRun.detail)}` : ''}`
         : 'Jamais exécuté';
       const total = (project.tasks || []).length;

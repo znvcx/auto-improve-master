@@ -39,6 +39,7 @@ import {
   normalizeModelKey,
 } from './lib/model-descriptions.mjs';
 import { handleSetupRoute } from './lib/setup-routes.mjs';
+import { autoUpdateRunner } from './lib/onboard.mjs';
 import { fetchIssueThread, fetchIssueUrl, postIssueReply } from './lib/issues.mjs';
 import { shutdownServer, spawnDetachedServer } from './lib/server-control.mjs';
 import { cancelPcShutdown, schedulePcShutdown } from './lib/shutdown.mjs';
@@ -581,6 +582,10 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
         appendLog(step.id, `Bascule automatique de "${branchCheck.previousBranch}" vers "${branchCheck.branch}".\n\n`);
       }
 
+      if (!step.dryRun && typeof autoUpdateRunner === 'function' && appConfig.get('behavior.runnerAutoUpdate') !== false && autoUpdateRunner(HERE, step.projectPath, project.name)) {
+        appendLog(step.id, 'Script d’amélioration du projet mis à jour (commit séparé).\n\n');
+      }
+
       // Un ancien run.mjs ignore « --provider codex » et lancerait Claude avec un modèle GPT.
       const outdated = (step.provider === 'codex' && !runnerSupports(step.projectPath, 'handleCodexEvent'))
         || ((step.review || step.kind === 'retry') && !runnerSupports(step.projectPath, 'AIM_RUNNER_V2'))
@@ -638,6 +643,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           AIM_MAX_CHANGED_LINES: String(getCfg('behavior.maxChangedLines') ?? 1200),
           AIM_MAX_FILES: String(getCfg('behavior.maxChangedFiles') ?? 40),
           AIM_STRICT_REVIEW: getCfg('behavior.strictReview') ? '1' : '0',
+          AIM_PROFILE: getCfg('behavior.projectProfiling') === false ? '0' : '1',
         },
         onData: handleChunk,
         onChild: (child) => {

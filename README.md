@@ -136,8 +136,10 @@ Une variable absente garde sa valeur du thème clair : ajoute aussi `--ok`, `--w
 |---|---|---|
 | `scripts/auto-improve/run.mjs` | le script qui pilote l'IA et vérifie son travail | oui (l'assistant le fait) |
 | `scripts/auto-improve/config.json` | tes réglages : technologies, règles, vérifications, fichiers protégés, branche | oui |
-| `scripts/auto-improve/tasks.json` | le catalogue des sous-agents, générique au départ : adapte-le à ton projet | oui |
+| `scripts/auto-improve/tasks.json` | le catalogue des sous-agents, commun à tous les projets : il s’adapte tout seul (voir ci-dessous) | oui |
 | `.auto-improve/` | état, journaux, correctifs refusés (ajouté au `.gitignore`) | non |
+
+**Adaptation automatique.** À la première passe, l’outil détermine le type du projet (site statique, application avec serveur, bibliothèque…) et l’enregistre dans `.auto-improve/profile.json`. Les sous-agents sans objet sont ignorés, les autres reçoivent une précision adaptée. Le profil est refait quand la structure du projet change (nouveau dossier, type de fichier ou dépendance). Sans commande de vérification configurée, la syntaxe des fichiers JavaScript et PHP modifiés est tout de même contrôlée. Un ancien script de projet est mis à jour et commité seul avant la passe, si aucune modification n’est en cours. Ces deux automatismes se désactivent dans les réglages.
 
 ## Les garde-fous
 

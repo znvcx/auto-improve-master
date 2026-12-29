@@ -187,7 +187,7 @@ function renderEvolutionModal() {
   evoSubtitle.textContent = noteParts.join(' · ');
 
   const kpis = [
-    { label: 'Améliorations', value: String(stats.commits), sub: stats.successRate !== null ? `${stats.successRate} % des passes` : '—' },
+    { label: 'Améliorations', value: String(stats.commits), sub: stats.totalPasses ? `${Math.round((stats.commits / stats.totalPasses) * 100)} % des passes` : '—' },
     { label: 'Passes totales', value: String(stats.totalPasses), sub: `${stats.recentPasses} sur ${stats.recentDays} j` },
     { label: 'Domaines', value: String(areas.length), sub: areas[0] ? `Top : ${areas[0].area}` : '—' },
     { label: 'Sans ch. / Échecs', value: `${stats.noChange} / ${stats.failed}`, sub: stats.quotaHits ? `${stats.quotaHits} quota` : `${stats.interrupted} coup.` },

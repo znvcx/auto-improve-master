@@ -68,7 +68,7 @@ test('pass-stats : préfère state.stats persisté même quand history est tronq
   });
   assert.equal(summary.totalPasses, 420);
   assert.equal(summary.completedPasses, 420);
-  assert.equal(summary.successRate, 50);
+  assert.equal(summary.successRate, 86); // 6 passes sur 7 sans échec
   assert.equal(summary.avgTokensPerPass, 1000);
   assert.equal(summary.tokensPerCommit, 2000);
   assert.equal(summary.recentPasses, 1);
