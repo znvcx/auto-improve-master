@@ -1,0 +1,110 @@
+[
+  {
+    "id": "secu-entrees",
+    "area": "sécurité",
+    "title": "Validation des entrées, IPC et commandes",
+    "scope": "fix",
+    "sensitive": true,
+    "focus": "Repère les points d'entrée (arguments CLI, pont IPC / WebView2 / Electron preload, lecture de fichiers de config/JSON/XML, appels de processus externes, chemins et clés de registre) : vérifie la validation des données, l'absence d'injection de commande, de traversée de chemin, d'injection HTML/DOM et de secret écrit en dur."
+  },
+  {
+    "id": "secu-acces",
+    "area": "sécurité",
+    "title": "Droits OS, isolation et données sensibles",
+    "scope": "fix",
+    "sensitive": true,
+    "focus": "Vérifie les contrôles de droits et d'élévation (UAC/admin, tâches planifiées), l'isolation entre processus/UI (navigation WebView2/Electron, preload, écoute sur 127.0.0.1 uniquement), le chargement des binaires/DLL système par chemin absolu et l'absence de fuite de chemins personnels ou secrets dans les journaux, exports et messages d'erreur."
+  },
+  {
+    "id": "secu-dependances",
+    "area": "sécurité",
+    "title": "Dépendances, binaires embarqués et configuration",
+    "scope": "fix",
+    "sensitive": true,
+    "focus": "Vérifie les dépendances, l'intégrité des téléchargements et outils externes (HTTPS, empreinte SHA-256), la configuration de sécurité (CSP, CORS local, Electron fuses, signatures) et l'absence de secrets, jetons ou clés codés en dur dans le dépôt."
+  },
+  {
+    "id": "bugs-logique",
+    "area": "bugs",
+    "title": "Erreurs de logique et cas limites",
+    "scope": "fix",
+    "focus": "Cherche les erreurs de logique : conditions inversées, décalages d'un, valeurs nulles ou vides non gérées, dates et fuseaux horaires, arrondis, comparaisons de types et cas limites propres à l'OS ou au domaine."
+  },
+  {
+    "id": "bugs-erreurs",
+    "area": "bugs",
+    "title": "Gestion des erreurs, asynchrone et ressources",
+    "scope": "fix",
+    "focus": "Cherche les erreurs avalées sans trace, les promesses ou tâches non attendues, les codes de sortie externes non vérifiés, les ressources jamais libérées (fichiers, processus enfants, minuteurs, poignées système, écouteurs) et les messages d'erreur inutilisables pour l'utilisateur."
+  },
+  {
+    "id": "perf",
+    "area": "performance",
+    "title": "Réactivité et empreinte en arrière-plan",
+    "scope": "fix",
+    "focus": "Cherche un travail répété inutilement : boucles de sondage trop fréquentes, fichiers ou JSON relus sans cache, appels externes redondants, rendus/IPC superflus, blocages du thread UI ou allocations inutiles en tâche de fond. Ne corrige que ce qui a un effet mesurable."
+  },
+  {
+    "id": "interface",
+    "area": "interface",
+    "title": "Accessibilité et clarté de l'interface",
+    "scope": "fix",
+    "focus": "S'il y a une interface : vérifie les libellés des champs et boutons, la navigation au clavier et le focus, le contraste, les textes alternatifs, les états vides et les messages d'erreur ou de confirmation. Sinon, ne modifie rien."
+  },
+  {
+    "id": "ux-parcours-utilisateur",
+    "area": "interface",
+    "title": "Évaluation du parcours utilisateur",
+    "scope": "report",
+    "focus": "Mets-toi dans la peau d'un vrai utilisateur (débutant et habitué) et parcours de bout en bout les principaux scénarios du logiciel dans le code (premier lancement, prérequis ou matériel absent, fenêtres/modales, zone de notification, paramètres, actions irréversibles, fermeture/redémarrage). Repère les points bloquants, impasses et frictions d'interface. Si le projet n'a pas d'interface utilisateur, ne consigne rien. Pour chaque problème vérifié dans le code, consigne le scénario utilisateur, l'endroit exact (fichier:ligne), l'impact concret et la correction recommandée."
+  },
+  {
+    "id": "tests",
+    "area": "tests",
+    "title": "Un test sur une fonction importante",
+    "scope": "fix",
+    "focus": "Choisis une fonction importante et peu testée (calcul, validation, transformation de données, reprise sur erreur) et ajoute un test ciblé avec l'outil de test déjà en place. N'introduis pas de nouvel outil de test."
+  },
+  {
+    "id": "qualite",
+    "area": "qualité",
+    "title": "Code mort et duplications",
+    "scope": "fix",
+    "focus": "Cherche du code jamais appelé, des variables ou clés de traduction inutilisées, ou un bloc copié-collé à plusieurs endroits. Vérifie par une recherche dans tout le projet avant de supprimer quoi que ce soit."
+  },
+  {
+    "id": "donnees-etats",
+    "area": "données",
+    "title": "Persistance, reprise et intégrité des états",
+    "scope": "fix",
+    "focus": "Vérifie les lectures/écritures de fichiers de configuration et d'état (%APPDATA%/%LOCALAPPDATA%), validations avant sauvegarde, écritures atomiques/verrous, cohérence en cas de plantage ou d'interruption, et remise dans un état sûr à la fermeture ou mise en veille."
+  },
+  {
+    "id": "observabilite",
+    "area": "qualité",
+    "title": "Journaux et diagnostic des pannes",
+    "scope": "fix",
+    "focus": "Vérifie que les erreurs critiques sont journalisées avec un contexte utile (sans fuite de secrets ni de chemins personnels superflus), que les appels réseau ou processus externes ont des délais d'attente et des messages d'erreur actionnables."
+  },
+  {
+    "id": "docs",
+    "area": "documentation",
+    "title": "Documentation et portabilité à jour",
+    "scope": "fix",
+    "focus": "Compare le README et les commentaires importants au code réel : installation, prérequis, commandes de build et de test, options CLI, emplacements de réglages et comportements décrits. Corrige ce qui est faux ou obsolète."
+  },
+  {
+    "id": "audit-architecture",
+    "area": "méta",
+    "title": "Audit d'architecture",
+    "scope": "report",
+    "focus": "Parcours l'architecture du projet et consigne les problèmes structurels (couplages, responsabilités mélangées, risques de régression, cycle de vie des processus/matériel) qui mériteraient un chantier dédié."
+  },
+  {
+    "id": "meta-auto-improve",
+    "area": "méta",
+    "title": "Couverture et auto-amélioration du catalogue",
+    "scope": "report",
+    "focus": "Compare scripts/auto-improve/tasks.json et scripts/auto-improve/config.json à l'arborescence réelle du projet (git ls-files) et aux commits récents (git log -n 20) : liste systématiquement les dossiers, modules ou fichiers importants non couverts par aucun sous-agent, ainsi que les axes manquants. Consigne 1 à 3 propositions concrètes dans les constats."
+  }
+]
