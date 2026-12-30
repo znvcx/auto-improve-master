@@ -12,6 +12,8 @@
     "doctor": "node scripts/doctor.mjs",
     "add-project": "node scripts/add-project.mjs",
     "sync-runners": "node scripts/sync-runners.mjs",
+    "banc": "node scripts/banc.mjs",
+    "evoluer": "node scripts/evoluer.mjs",
     "test": "node --test"
   }
 }
