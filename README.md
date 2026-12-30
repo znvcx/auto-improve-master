@@ -2,7 +2,7 @@
 
 **Tes projets s'améliorent pendant que tu fais autre chose.** Coche tes projets, choisis une IA (Claude, ChatGPT ou Gemini) et lance un cycle. AIM corrige un bug, ferme une faille, ajoute un test ou accélère une page, un petit changement à la fois. Tes propres tests vérifient chaque changement, et **rien n'est poussé sur GitHub sans ton accord**.
 
-![Un cycle en cours : les réserves de tokens à gauche, les projets au centre, le suivi en direct à droite](docs/cycle.webp)
+![L'écran de lancement : l'objectif, les projets et l'IA à gauche, le programme et les protections à droite](docs/cycle.webp)
 
 *Captures faites avec des projets inventés.*
 
@@ -18,9 +18,9 @@
 - **Ta journée se termine en un bouton.** « Fin de journée » met à jour, vérifie, commite, pousse et déploie tous tes projets, dans le bon ordre, après t'avoir montré son plan.
 - **Rien à installer en plus.** Aucune dépendance, aucun compte à créer, aucun serveur : la page tourne sur ton ordinateur.
 
-| La carte d'un projet : ce qui a été tenté, réussi ou refusé | Le thème Phosphore, pour les nostalgiques du terminal |
+| La carte d'un projet : ce qui a été tenté, réussi ou refusé | Une Cure en cours, dans le thème Phosphore |
 | --- | --- |
-| ![La carte des passes d'un projet, regroupées par sous-agent](docs/carte.webp) | ![La même page dans le thème Phosphore](docs/phosphore.webp) |
+| ![La carte des passes d'un projet, regroupées par sous-agent](docs/carte.webp) | ![Le suivi d'une Cure dans le thème Phosphore : les corrections menées en parallèle se séparent puis se rejoignent, comme des branches Git](docs/phosphore.webp) |
 
 ## Un gage de qualité
 
@@ -89,19 +89,27 @@ Au premier lancement, l'assistant **Configuration** s'ouvre de lui-même (il res
 
 ### 4. Premier cycle
 
-L'écran de lancement propose trois objectifs. Seuls les réglages utiles à l'objectif choisi restent visibles ; le reste est dans « Réglages détaillés ».
+L'écran de lancement pose trois questions, puis résume ta réponse en une phrase au-dessus du bouton **Lancer** :
+
+- **Que veux-tu faire ?** Trois objectifs, décrits plus bas. Seuls les réglages utiles à l'objectif choisi restent visibles ; le reste est dans « Réglages détaillés ».
+- **Sur quels projets ?** Chaque projet signale ce qui l'attend (commits à pousser, question de l'IA, correctif refusé). Clique sur le signal pour agir, ou sur « 2 issues » pour ouvrir la liste. Le menu « Agir sur les projets cochés » commite, pousse, déploie ou corrige les issues en une fois.
+- **Avec quelle IA ?** L'IA conseillée est celle dont les tokens risquent le plus d'être perdus. « Relecture, répartition et pilote » contient la contre-expertise, le partage du travail entre plusieurs IA et la surveillance des quotas.
+
+À droite, **Ce qui va se passer** montre le programme exact avant de lancer, étape par étape. Clique sur une étape pour en savoir plus. En dessous, « Ce qui protège ton code » donne l'état de chaque garde-fou ; clique sur l'un d'eux pour le régler. Pendant le cycle, ce panneau devient le suivi en direct.
+
+**Tu cherches quelque chose ?** `Ctrl K` (`⌘ K` sur Mac) ouvre la recherche : actions, projets et réglages, avec l'explication de chacun.
 
 | Objectif | Quand le choisir |
 |---|---|
 | **Entretien** | de petites améliorations régulières, un sous-agent à la fois |
 | **Cure** | remettre un projet à niveau en une fois : audit, corrections par gravité, tests, bilan |
-| **Issues** | corriger les issues GitHub ouvertes |
+| **Issues** | corriger les issues GitHub ouvertes par AIM, la plus ancienne d'abord |
 
 Pour commencer, garde **Entretien**, ferme l'assistant, puis :
 
-1. en haut à gauche, choisis une IA ;
-2. coche ton projet, garde **1 passe** et active **Simulation** (dans « Réglages détaillés ») : tu vois quel sous-agent serait appelé, sans rien modifier ;
-3. décoche Simulation et lance. Le résultat s'affiche dans « Suivi » ;
+1. coche ton projet ;
+2. choisis une IA, garde **1 passe** et active **Simulation** (dans « Réglages détaillés ») : tu vois quel sous-agent serait appelé, sans rien modifier ;
+3. décoche Simulation et lance. Le résultat s'affiche en direct à droite ;
 4. relis le commit (`git log -p -1` dans ton projet), puis clique sur **Pousser** quand tu es d'accord.
 
 **Reprendre dans l’outil natif.** Dans « Avec quelle IA ? », clique sur le terminal du moteur, choisis le dossier et confirme le mode. Sous Windows, une nouvelle fenêtre PowerShell reste ouverte après la sortie du moteur. Sur macOS et Linux, le dialogue fournit la commande à exécuter dans un terminal.
@@ -150,7 +158,7 @@ AIM n'écrit que `index.html` et `assets/`, et n'efface rien sur le serveur. Pou
 La Cure s'adresse à un projet que tu veux rendre nettement plus solide en une fois. Coche-le, choisis **Cure**, fixe le nombre maximal de corrections et lance. AIM enchaîne :
 
 1. **Épreuve du réel**, si le projet a une démonstration locale : AIM la lance, parcourt ses pages dans un navigateur, saisit des valeurs piégées et envoie des requêtes hostiles. Il relève les erreurs, les failles visibles et les pages lentes. Seule une adresse de ton ordinateur est acceptée, et les requêtes d'écriture du navigateur sont bloquées.
-2. **Audit** : quatre auditeurs en lecture seule (sécurité, bugs, performance, robustesse) travaillent en parallèle. Un contre-enquêteur essaie ensuite de réfuter chaque constat. Ce qui ne tient pas est écarté.
+2. **Audit** : quatre auditeurs en lecture seule (sécurité, bugs, données, performance) travaillent en parallèle. Un contre-enquêteur essaie ensuite de réfuter chaque constat. Ce qui ne tient pas est écarté.
 3. **Mesure des tests** : AIM injecte de petits bugs dans une copie du projet et compte ceux que tes tests attrapent.
 4. **Corrections**, des plus graves aux moins graves, chacune dans son commit avec sa preuve.
 5. **Tests renforcés** : l'IA écrit des tests pour les bugs injectés qui étaient passés inaperçus. Ils sont gardés s'ils en attrapent au moins un.
@@ -177,6 +185,15 @@ Une Cure consomme bien plus de tokens qu'une passe d'entretien. Commence par un 
 **Menu**, **Paramètres**, « Thème par défaut » : système, clair, sombre ou **Phosphore** (terminal rétrofuturiste : toute l'interface prend la teinte choisie dans « Couleur d'accent (thème Phosphore) »). Le bouton **Thème** du menu passe de l'un à l'autre.
 
 Un grand écran en portrait empile les panneaux sur toute la largeur. Pour garder les colonnes : « Disposition », « Colonnes ».
+
+Quatre réglages pour adapter l'écran à tes habitudes :
+
+| Réglage | Effet |
+|---|---|
+| Détail des quotas | la jauge complète pour l'IA choisie seulement, ou pour toutes |
+| Modèles visibles d’emblée | les autres s'affichent en un clic |
+| Agrandir le suivi pendant un cycle | masque les choix de lancement tant que le cycle tourne |
+| Déplier les issues et les PR | ouvre d'office la liste sous chaque projet |
 
 Pour ajouter ton propre thème, dépose un fichier `public/themes/mon-theme.css` (minuscules, chiffres et tirets). Il apparaît dans la liste sans redémarrage :
 
