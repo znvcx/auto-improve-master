@@ -141,9 +141,11 @@
       </div>
       <div class="su-section">
         ${field('Grand titre', text('headline', s.headline, 'maxlength="160"'), '<code>{nombre}</code> et <code>{libres}</code> se remplacent seuls par le nombre de projets et de projets open source.')}
-        ${field('Ta démarche', `<textarea name="about" rows="3" maxlength="600">${esc(s.about || '')}</textarea>`, 'Facultatif, affiché sur l’accueil. <code>{passes}</code> et <code>{ameliorations}</code> : le total de tous les projets montrés.')}
+        ${field('Ta démarche', `<textarea name="about" rows="6" maxlength="900">${esc(s.about || '')}</textarea>`, 'Facultatif, affiché sur l’accueil. Une ligne vide sépare deux paragraphes. <code>{passes}</code> et <code>{ameliorations}</code> : le total de tous les projets montrés.')}
         ${field('Signature des projets', text('workLine', s.workLine || '', 'maxlength="160" placeholder="Entretenu par AIM : {passes} passages, {ameliorations} améliorations retenues"'), 'Facultatif, sous chaque projet suivi par AIM, avec ses propres chiffres.')}
-        ${field('Phrase d’accueil', text('intro', s.intro, 'maxlength="240"'))}
+        ${field('Bouton de l’accueil', text('enterLabel', s.enterLabel, 'maxlength="40"'))}
+        ${field('Titre de la vue d’ensemble', text('wallTitle', s.wallTitle, 'maxlength="80"'))}
+        ${field('Phrase de la vue d’ensemble', text('intro', s.intro, 'maxlength="240"'))}
         ${field('Description pour les moteurs de recherche', text('description', s.description, 'maxlength="300" placeholder="Vide : la liste des projets"'))}
       </div>
       <div class="su-section su-grid">
@@ -415,7 +417,7 @@
     } else if (tab === 'page') {
       const ok = await saveConfig((c) => {
         c.site = {
-          ...c.site, title: val('title'), url: val('siteUrl'), headline: val('headline'), intro: val('intro'), about: val('about'), workLine: val('workLine'), description: val('description'),
+          ...c.site, title: val('title'), url: val('siteUrl'), headline: val('headline'), intro: val('intro'), enterLabel: val('enterLabel'), wallTitle: val('wallTitle'), about: val('about'), workLine: val('workLine'), description: val('description'),
           openLabel: val('openLabel'), lang: val('lang'), link: val('linkUrl') ? { label: val('linkLabel'), url: val('linkUrl') } : null,
           dir: val('dir'), adopt: form('adopt') ? form('adopt').checked : c.site.adopt && val('dir') === c.site.dir,
         };

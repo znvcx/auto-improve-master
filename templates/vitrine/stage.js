@@ -1,5 +1,5 @@
 /* La vitrine : des écrans sur un mur courbe. Le défilement déplace la caméra :
-   vue d'ensemble d'abord, puis un arrêt devant chaque projet. */
+   l'accueil d'abord, puis la vue d'ensemble, puis un arrêt devant chaque projet. */
 /* Un script classique, sans module : AIM photographie la page depuis le disque, où les modules sont bloqués. */
 (() => {
   'use strict';
@@ -151,7 +151,7 @@
       reflectSrc,
       reflectLoaded: false,
       phone: s.querySelector('.phone'),
-      sv: '', zi: '', dim: '', tag: '', ph: '', pv: '', lo: '', lv: '',
+      sv: '', op: '', zi: '', dim: '', tag: '', ph: '', pv: '', lo: '', lv: '',
     };
   });
 
@@ -181,7 +181,7 @@
       const box = projectSections[0].querySelector('.info')?.getBoundingClientRect();
       spot = besideText({ vw: rootEl.clientWidth, screenWidth: W, cy, beside, text: box && { right: box.right, top: box.top, height: box.height } });
 
-      const headHeight = document.querySelector('.home .info')?.offsetHeight || 0;
+      const headHeight = document.querySelector('.wall .info')?.offsetHeight || 0;
       const freePad = readCssNum(cs, '--wall-free-pad', narrow ? 150 : 185);
       const topOffset = readCssNum(cs, '--wall-top-offset', narrow ? 62 : 78);
       const sideRatio = readCssNum(cs, '--wall-side-ratio', narrow ? .05 : .06);
@@ -231,7 +231,10 @@
         look.x = mix(look.x, mouse.x, l); look.y = mix(look.y, mouse.y, l);
         intro = Math.min(1, intro + dt / 1.7);
       }
-      const enter = smooth(clamp(pos, 0, 1)), P = W * 1.9;
+      /* Avant le premier projet vient la vue d'ensemble ; les écrans n'apparaissent qu'en quittant l'accueil. */
+      const first = items[0].sectionIdx;
+      const enter = smooth(clamp(pos - (first - 1), 0, 1)), P = W * 1.9;
+      const reveal = first > 1 ? smooth(clamp(pos, 0, 1)) : 1;
       const re = smooth(clamp(enter * 2 - 1, 0, 1)), reStr = re.toFixed(3);
       if (reStr !== lastRe) {
         lastRe = reStr;
@@ -240,7 +243,7 @@
       }
 
       items.forEach((it, i) => {
-        const o = it.sectionIdx - Math.max(pos, 1), a = Math.abs(o);
+        const o = it.sectionIdx - Math.max(pos, first), a = Math.abs(o);
         const A = walls[i];
         if (!A) return;
         const B = walk(o, W * spot.s, narrow && !beside);
@@ -249,11 +252,11 @@
         B.s = spot.s;
         B.ry += spot.tilt * (1 - smooth(Math.min(a, 1)));
         /* arrivée : les écrans s'allument l'un après l'autre */
-        const lit = smooth(clamp(intro * 2.1 - i * Math.min(.14, 1.1 / items.length), 0, 1));
+        const lit = smooth(clamp(Math.min(intro, reveal) * 2.1 - i * Math.min(.14, 1.1 / items.length), 0, 1));
         const x = mix(A.x, B.x, enter), y = mix(A.y, B.y, enter), s = mix(A.s, B.s, enter);
         const z = mix(A.z - (1 - lit) * 160, B.z, enter), ry = mix(A.ry, B.ry, enter);
         const front = (1 - Math.min(a, 1)) * enter;
-        const seen = enter < .5 || a < 2.6;
+        const seen = reveal > .001 && (enter < .5 || a < 2.6);
         const sv = seen ? 'visible' : 'hidden';
         if (sv !== it.sv) { it.sv = sv; it.screen.style.visibility = sv; }
         if (seen) {
@@ -262,6 +265,8 @@
             it.reflect.style.backgroundImage = it.reflectSrc;
           }
           const st = it.screen.style;
+          const op = Math.min(1, reveal * 1.6).toFixed(3);
+          if (op !== it.op) { it.op = op; st.opacity = op; }
           st.transform =
             `translate3d(${x.toFixed(2)}px,${y.toFixed(2)}px,0) perspective(${P.toFixed(0)}px) translateZ(${z.toFixed(2)}px) ` +
             `rotateY(${(ry + look.x * mix(3, 5, front)).toFixed(3)}deg) rotateX(${(-look.y * 3).toFixed(3)}deg) scale(${s.toFixed(4)})`;
@@ -282,7 +287,8 @@
             }
           }
         }
-        const lo = mix(lit * .17, clamp(1 - a, 0, 1), enter);
+        /* sur l'accueil, seule la lueur des écrans les annonce */
+        const lo = mix(intro * .17, clamp(1 - a, 0, 1), enter);
         const lv = lo > .0005 ? 'visible' : 'hidden';
         if (lv !== it.lv) { it.lv = lv; it.light.style.visibility = lv; }
         if (lv === 'visible') {

@@ -24,7 +24,7 @@
   --screen-ratio: .625;
   --stage-narrow: 0;
   --stage-beside: 1;
-  --wall-free-pad: 185;
+  --wall-free-pad: 150;
   --wall-top-offset: 78;
   --wall-side-ratio: .06;
   --edge: max(var(--gutter), (100vw - var(--stage-max)) / 2);
@@ -223,7 +223,24 @@ html:not(.has-re) .reflect { visibility: hidden; }
 .js .project .links { flex-wrap: nowrap; gap: 1.4rem; margin-top: 1.7em; white-space: nowrap; }
 .js .project .work { margin-top: 1.5em; opacity: .8; }
 .more { display: none; }
-.home .hint { margin-top: .9em; color: var(--text); }
+.hint { color: var(--text); }
+
+/* L'accueil : la présentation seule, au centre. L'index n'arrive qu'avec les écrans. */
+.js .home .info {
+  top: 4.6rem;
+  bottom: var(--nav);
+  width: min(100vw - 2 * var(--gutter), 44rem);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+}
+.js .home p { margin-top: 1.1em; }
+.js .home .links { margin-top: 2em; }
+.js .index { transition: opacity .4s, visibility 0s; }
+html.js:has(.home.on) .index { opacity: 0; visibility: hidden; transition: opacity .3s, visibility 0s .3s; }
+.js .wall h2 { font-size: clamp(1.7rem, 1.2rem + 1.4vw, 2.6rem); }
 
 :root { --nav: 4.4rem; --cy: 38.5svh; --w: min(66vw, 88svh); }
 .js .index {
@@ -269,7 +286,7 @@ html:not(.has-re) .reflect { visibility: hidden; }
   :root {
     --stage-narrow: 1;
     --stage-beside: 0;
-    --wall-free-pad: 150;
+    --wall-free-pad: 120;
     --wall-top-offset: 62;
     --wall-side-ratio: .05;
     --w: min(86vw, 58svh);
@@ -283,7 +300,8 @@ html:not(.has-re) .reflect { visibility: hidden; }
   .js .info > :is(.details, .work), .js .info .links > a:not(.go) { display: none; }
   .js .project .links { gap: .7rem; margin-top: 1.2em; }
   .more { display: block; }
-  .js .home .info p { font-size: .94em; }
+  .js .home p { font-size: .94em; margin-top: .8em; }
+  .js .home .links { margin-top: 1.3em; }
   .js .phone { width: 25%; right: -3%; bottom: -14%; }
   .js .tag { font-size: calc(var(--w) * .085); }
   /* sur téléphone, l'index reste lisible et défile horizontalement */
