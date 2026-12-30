@@ -110,3 +110,44 @@ test('UntilRun équilibre les passes tour par tour jusqu’à égalité', () => 
   assert.deepEqual(run.buildRound(4).map((s) => s.projectId), ['a', 'b', 'c']);
   assert.deepEqual(run.buildRound(5).map((s) => s.projectId), ['a', 'b', 'c']);
 });
+
+test('pace : continue tant que tokens restants > temps restant et s’arrête quand tokens ≤ temps', () => {
+  assert.deepEqual(parseUntil({ type: 'pace', window: '7d' }, NOW), { until: { type: 'pace', window: '7d' } });
+  assert.ok(parseUntil({ type: 'pace', window: 'invalid' }, NOW).error);
+
+  const usageWithTime = (fiveUsed, fiveTimeLeft, sevenUsed, sevenTimeLeft, fiveReset = 3 * HOUR, sevenReset = 72 * HOUR) => ({
+    claude: {
+      available: true,
+      fiveHour: { usedPercent: fiveUsed, timeRemainingPercent: fiveTimeLeft, resetsAt: new Date(NOW + fiveReset).toISOString() },
+      sevenDay: { usedPercent: sevenUsed, timeRemainingPercent: sevenTimeLeft, resetsAt: new Date(NOW + sevenReset).toISOString() },
+    },
+  });
+
+  // Vérification de lisibilité du temps restant
+  assert.ok(checkReadable(
+    { type: 'pace', window: '7d' },
+    [{ provider: 'claude' }],
+    usage(20, 30), // sans timeRemainingPercent
+  ));
+  assert.equal(checkReadable(
+    { type: 'pace', window: '7d' },
+    [{ provider: 'claude' }],
+    usageWithTime(20, 50, 30, 50),
+  ), null);
+
+  // tokens 70% > temps 50% -> continue
+  const { run, queue } = begin({ type: 'pace', window: '7d' }, { ...PARAMS, runPrs: false });
+  assert.equal(run.prepare(queue, 0, usageWithTime(20, 50, 30, 50), NOW).action, 'run');
+  finish(run, queue[0], usageWithTime(20, 50, 30, 50));
+
+  // tokens 50% === temps 50% -> arrêt
+  const stoppedEq = run.prepare(queue, 1, usageWithTime(20, 50, 50, 50), NOW);
+  assert.equal(stoppedEq.action, 'end');
+  assert.match(stoppedEq.reason, /50 %.*50 %/);
+
+  // tokens 40% < temps 60% -> arrêt immédiat
+  const lower = begin({ type: 'pace', window: '5h' }, { ...PARAMS, runPrs: false });
+  const stoppedLow = lower.run.prepare(lower.queue, 0, usageWithTime(60, 60, 10, 50), NOW);
+  assert.equal(stoppedLow.action, 'end');
+  assert.match(stoppedLow.reason, /40 %.*60 %/);
+});

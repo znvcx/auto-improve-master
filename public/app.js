@@ -161,22 +161,28 @@ function nextClock(clock = '07:00') {
 }
 
 untilTypeInput.value = prefs.untilType || 'count';
-untilWindowInput.value = prefs.untilWindow || '5h';
+untilWindowInput.value = prefs.untilWindow || window.__defaultUntilWindow || '7d';
 untilAtInput.value = nextClock(prefs.untilClock);
 
 const UNTIL_HELP = {
   time: 'Un tour après l’autre. Si un quota se vide, attend sa remise à zéro. L’étape commencée avant l’heure se termine.',
   '5h': 'Un tour après l’autre jusqu’à 0 % sur 5 heures (ou jusqu’à sa remise à zéro).',
   '7d': 'Vide la fenêtre de 5 heures, attend sa remise à zéro, reprend, jusqu’à 0 % sur la semaine.',
+  'pace-5h': 'Continue tant que le % de tokens restants dépasse le % de temps restant sur 5 heures.',
+  'pace-7d': 'Continue tant que le % de tokens restants dépasse le % de temps restant sur 7 jours (attend la fenêtre 5 h si besoin).',
 };
 
 function renderUntil() {
   const type = untilTypeInput.value;
+  const usesWindow = type === 'quota' || type === 'pace';
   untilAtInput.hidden = type !== 'time';
-  untilWindowInput.hidden = type !== 'quota';
+  untilWindowInput.hidden = !usesWindow;
   $('passes-field').hidden = type !== 'count';
   $('until-help').hidden = type === 'count';
-  $('until-help').textContent = UNTIL_HELP[type === 'quota' ? untilWindowInput.value : type] || '';
+  const helpKey = type === 'quota'
+    ? untilWindowInput.value
+    : (type === 'pace' ? `pace-${untilWindowInput.value}` : type);
+  $('until-help').textContent = UNTIL_HELP[helpKey] || '';
 }
 renderUntil();
 
@@ -201,7 +207,7 @@ function untilChoice() {
     const at = new Date(untilAtInput.value);
     return { type, at: Number.isNaN(at.getTime()) ? null : at.toISOString() };
   }
-  return type === 'quota' ? { type, window: untilWindowInput.value } : { type };
+  return (type === 'quota' || type === 'pace') ? { type, window: untilWindowInput.value } : { type };
 }
 
 function fmtClock(at) {
@@ -1618,7 +1624,9 @@ function renderLaunch() {
     : (dryRunInput.checked ? 'Simuler le cycle' : 'Lancer le cycle');
   const end = untilTypeInput.value === 'time'
     ? `jusqu’à ${untilAtInput.value ? fmtClock(untilAtInput.value) : '?'}`
-    : `jusqu’à 0 % ${untilWindowInput.value === '5h' ? 'sur 5 h' : 'sur la semaine'}`;
+    : (untilTypeInput.value === 'pace'
+      ? `tant que tokens % > temps % (${untilWindowInput.value === '5h' ? '5 h' : '7 j'})`
+      : `jusqu’à 0 % ${untilWindowInput.value === '5h' ? 'sur 5 h' : 'sur la semaine'}`);
   let detail = loop
     ? `${ids.length} projet${ids.length > 1 ? 's' : ''}, ${steps} étape${steps > 1 ? 's' : ''} par tour, ${end}, avec ${modelName}`
     : `${ids.length} projet${ids.length > 1 ? 's' : ''}, jusqu’à ${steps} étape${steps > 1 ? 's' : ''} avec ${modelName}`;
@@ -1869,6 +1877,7 @@ function renderSteps() {
           <div class="step-summary-row"><span class="step-summary-k">Objectif</span><span class="step-summary-v">${esc(summary.objective)}</span></div>
           <div class="step-summary-row"><span class="step-summary-k">Atteint</span><span class="achieved-badge is-${esc(summary.achieved)}">${esc(summary.achievedLabel)}</span></div>
           ${summary.reason ? `<div class="step-summary-row is-reason"><span class="step-summary-k">Raison</span><span class="step-summary-v">${esc(summary.reason)}</span></div>` : ''}
+          ${step.failureAnalysis ? `<div class="step-summary-row failure-analysis-badge"><span class="step-summary-k">Cause</span><span class="achieved-badge ${step.failureAnalysis.classification === 'structural' ? 'is-structural' : (step.failureAnalysis.classification === 'normal' ? 'is-normal' : 'is-none')}">${step.failureAnalysis.classification === 'structural' ? 'Structurel' : (step.failureAnalysis.classification === 'normal' ? 'Normal' : 'Indispo')}</span></div>` : ''}
         </div>`;
       return `<li class="step ${step.id === selectedStepId ? 'is-selected' : ''} ${step.status === 'running' ? 'is-running' : ''}">
         <button type="button" class="step-open" data-step-id="${esc(step.id)}" title="${esc(step.detail || summary.objective)}">
@@ -1887,6 +1896,56 @@ function renderSteps() {
   }
 }
 
+let viewingRunId = null;
+
+function renderFailureAnalysis(step) {
+  const fa = step?.failureAnalysis;
+  if (!fa) return '';
+  const isStructural = fa.classification === 'structural';
+  const isNormal = fa.classification === 'normal';
+  const badgeClass = isStructural ? 'is-structural' : (isNormal ? 'is-normal' : 'is-none');
+  const badgeLabel = isStructural
+    ? 'Échec structurel / évitable'
+    : (isNormal ? 'Échec normal' : 'Analyse indisponible');
+  const issueHref = fa.issueUrl && /^https?:\/\//i.test(fa.issueUrl) ? fa.issueUrl : '';
+  const actionHtml = isStructural
+    ? (issueHref
+      ? `<a class="btn btn-sm" href="${esc(issueHref)}" target="_blank" rel="noopener noreferrer">Issue #${esc(fa.issueNumber || 'créée')} ↗</a>`
+      : `<button type="button" class="btn btn-sm" data-create-failure-issue="${esc(step.id)}">Créer une issue GitHub</button>`)
+    : '';
+  return `<div class="failure-analysis-box ${isStructural ? 'is-structural' : ''}">
+    <div class="failure-analysis-head">
+      <span class="achieved-badge ${badgeClass}">${esc(badgeLabel)}</span>
+      ${fa.provider ? `<span class="muted">${esc(fa.provider)}${fa.model ? ` · ${esc(fa.model)}` : ''}</span>` : ''}
+    </div>
+    ${fa.cause ? `<div><strong>Cause :</strong> ${esc(fa.cause)}</div>` : ''}
+    ${fa.recommendation ? `<div><strong>Piste :</strong> ${esc(fa.recommendation)}</div>` : ''}
+    ${fa.error ? `<div class="muted">${esc(fa.error)}</div>` : ''}
+    ${fa.issueError ? `<div class="bad">${esc(fa.issueError)}</div>` : ''}
+    ${actionHtml ? `<div class="failure-analysis-actions">${actionHtml}</div>` : ''}
+  </div>`;
+}
+
+async function createIssueFromFailure(stepId, btn) {
+  const step = queue.find((s) => s.id === stepId);
+  if (!step || !step.failureAnalysis) return;
+  await withButtonLoading(btn, 'Création…', async () => {
+    const res = await postJson('/api/failure-analysis/issue', {
+      stepId,
+      ...(viewingRunId ? { runId: viewingRunId } : {}),
+    });
+    if (!res.ok) {
+      showError(res.data.error || 'Impossible de créer l’issue GitHub.');
+      return;
+    }
+    step.failureAnalysis.issueUrl = res.data.url;
+    step.failureAnalysis.issueNumber = res.data.number;
+    delete step.failureAnalysis.issueError;
+    renderSteps();
+    renderLog();
+  });
+}
+
 async function loadRun(id, btn) {
   const showLoadError = (message) => {
     if (historyModal.open) historyModalError.textContent = message;
@@ -1902,6 +1961,7 @@ async function loadRun(id, btn) {
         return;
       }
       if (isRunning) return;
+      viewingRunId = data.run.id || id;
       queue = data.run.queue || [];
       logsByStep = data.run.logsByStep || {};
       tokenUsageByModel = data.run.tokenUsageByModel || {};
@@ -1920,6 +1980,11 @@ async function loadRun(id, btn) {
 }
 
 stepsList.addEventListener('click', async (e) => {
+  const failureIssueBtn = e.target.closest('[data-create-failure-issue]');
+  if (failureIssueBtn) {
+    createIssueFromFailure(failureIssueBtn.dataset.createFailureIssue, failureIssueBtn);
+    return;
+  }
   const skip = e.target.closest('[data-skip-step]');
   if (skip) {
     await withButtonLoading(skip, null, async () => {
@@ -1944,6 +2009,13 @@ stepsList.addEventListener('click', async (e) => {
   renderSteps();
   renderLog();
   stepsList.querySelector(`[data-step-id="${CSS.escape(step.dataset.stepId)}"]`)?.focus();
+});
+
+logOutput.addEventListener('click', (e) => {
+  const failureIssueBtn = e.target.closest('[data-create-failure-issue]');
+  if (failureIssueBtn) {
+    createIssueFromFailure(failureIssueBtn.dataset.createFailureIssue, failureIssueBtn);
+  }
 });
 
 function getCurrentLogText() {
@@ -2007,7 +2079,8 @@ function formatLogHtml(rawText, viewKey = '') {
       + `<div class="log-summary-row"><strong>Objectif initial :</strong> ${esc(s.objective)}</div>`
       + `<div class="log-summary-row"><strong>Objectif atteint ?</strong> <span class="achieved-badge is-${esc(s.achieved)}">${esc(s.achievedLabel)}</span></div>`
       + (s.reason ? `<div class="log-summary-row"><strong>Raison :</strong> ${esc(s.reason)}</div>` : '')
-      + `</div>`,
+      + `</div>`
+      + renderFailureAnalysis(step),
     );
   } else {
     const summary = extractLogSummary(rawText);
@@ -2807,6 +2880,7 @@ function connectEvents() {
 
   es.addEventListener('queue', (e) => {
     const data = JSON.parse(e.data);
+    viewingRunId = null;
     queue = data.queue || [];
     logsByStep = {};
     tokenUsageByModel = {};

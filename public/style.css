@@ -812,6 +812,38 @@ a.btn-primary { color: var(--accent-ink); }
 .achieved-badge.is-partial { background: color-mix(in srgb, #d97706 18%, transparent); color: #b45309; }
 .achieved-badge.is-running { background: var(--accent-soft); color: var(--accent); }
 .achieved-badge.is-none, .achieved-badge.is-skipped, .achieved-badge.is-pending { background: var(--sunken); color: var(--muted); }
+.achieved-badge.is-structural { background: color-mix(in srgb, #d97706 18%, transparent); color: #b45309; }
+.achieved-badge.is-normal { background: var(--sunken); color: var(--muted); }
+.failure-analysis-box {
+  margin: 0 0 .5rem;
+  padding: .5rem .65rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--sunken);
+  font-size: .82rem;
+  white-space: normal;
+  display: grid;
+  gap: .25rem;
+}
+.failure-analysis-box.is-structural {
+  border-color: color-mix(in srgb, #d97706 45%, var(--border));
+  background: color-mix(in srgb, #d97706 8%, var(--sunken));
+}
+.failure-analysis-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  flex-wrap: wrap;
+}
+.failure-analysis-actions {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  margin-top: .2rem;
+}
+body.hide-failure-analysis .failure-analysis-box,
+body.hide-failure-analysis .failure-analysis-badge { display: none; }
 .log-summary { display: grid; gap: .22rem; }
 .log-summary-row { white-space: normal; }
 body.hide-step-summary .step-summary,

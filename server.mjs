@@ -19,6 +19,7 @@ import { ideaTitle, parseIssueNumberFromUrl, sanitizeIssueLabel, validateIdeaTex
 import { allowSleep, keepAwake } from './lib/keep-awake.mjs';
 import { buildMap } from './lib/mindmap.mjs';
 import { buildStepSummary } from './lib/step-summary.mjs';
+import { analyzeStepFailure, createFailureIssue, shouldAnalyzeFailure } from './lib/failure-analysis.mjs';
 import { handleNativeLaunch } from './lib/native-launch.mjs';
 import { openLocalFolder } from './lib/open-folder.mjs';
 import { deletePatch, readPatch } from './lib/patches.mjs';
@@ -700,8 +701,34 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     await issueLookup;
     if (typeof invalidateProjectStatusCache === 'function') invalidateProjectStatusCache(project.path);
     const idx = state.queue.indexOf(step);
-    if (run) run.afterStep(step, await allUsages(true), state.logsByStep[step.id] || '');
+    const stepLogText = state.logsByStep[step.id] || '';
+    if (run) run.afterStep(step, await allUsages(true), stepLogText);
     else await pilotRedo(step, idx).catch((err) => console.error('Pilote :', err));
+    if (typeof shouldAnalyzeFailure === 'function' && shouldAnalyzeFailure(step) && getCfg('features.failureAnalysis') !== false) {
+      const configuredProvider = String(getCfg('behavior.failureAnalysisProvider') || '').trim();
+      const configuredModel = String(getCfg('behavior.failureAnalysisModel') || '').trim();
+      const timeoutSec = Number(getCfg('behavior.failureAnalysisTimeoutSec')) || 90;
+      const analysis = await analyzeStepFailure({
+        step,
+        logText: stepLogText,
+        projectPath: project.path,
+        provider: configuredProvider || step.provider,
+        model: configuredModel || undefined,
+        timeoutMs: timeoutSec * 1000,
+      });
+      step.failureAnalysis = analysis;
+      if (analysis.classification === 'structural' && getCfg('behavior.failureAnalysisAutoIssue') === true) {
+        const label = getCfg('behavior.failureAnalysisIssueLabel') || 'source:auto-improve';
+        const created = await createFailureIssue({ projectPath: project.path, step, analysis, label });
+        if (!created.error && created.url) {
+          step.failureAnalysis.issueUrl = created.url;
+          step.failureAnalysis.issueNumber = created.number;
+          if (typeof invalidateProjectStatusCache === 'function') invalidateProjectStatusCache(project.path);
+        } else if (created.error) {
+          step.failureAnalysis.issueError = created.error;
+        }
+      }
+    }
     emitStepEnd(step);
   } finally {
     state.activeChildren.delete(step.id);
@@ -1447,6 +1474,54 @@ async function handleRequest(req, res) {
     const result = await postIssueReply(project.path, body.number, body.text);
     if (!result.error) invalidateProjectStatusCache(project.path);
     return result.error ? sendJson(res, 400, { error: result.error }) : sendJson(res, 200, { ok: true, url: result.url });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/failure-analysis/issue') {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const stepId = String(body.stepId || '').trim();
+    const runId = body.runId ? String(body.runId).trim() : '';
+    if (!stepId) return sendJson(res, 400, { error: 'Étape manquante.' });
+
+    let step = null;
+    let savedRun = null;
+    if (runId) {
+      savedRun = await getRun(RUNS_DIR, runId);
+      step = savedRun?.queue?.find((s) => s.id === stepId) || null;
+    } else {
+      step = state.queue.find((s) => s.id === stepId) || null;
+    }
+    if (!step || !step.failureAnalysis) {
+      return sendJson(res, 404, { error: 'Évaluation d’échec introuvable pour cette étape.' });
+    }
+    if (step.failureAnalysis.issueUrl) {
+      return sendJson(res, 200, {
+        ok: true,
+        url: step.failureAnalysis.issueUrl,
+        number: step.failureAnalysis.issueNumber || null,
+        alreadyCreated: true,
+      });
+    }
+    const project = getProjects().find((p) => p.id === step.projectId);
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+
+    const label = appConfig.get('behavior.failureAnalysisIssueLabel') || 'source:auto-improve';
+    const created = await createFailureIssue({ projectPath: project.path, step, analysis: step.failureAnalysis, label });
+    if (created.error) return sendJson(res, 500, { error: created.error });
+
+    step.failureAnalysis.issueUrl = created.url;
+    step.failureAnalysis.issueNumber = created.number;
+    delete step.failureAnalysis.issueError;
+    if (savedRun) {
+      const tmpFile = path.join(RUNS_DIR, `${savedRun.id}.json.tmp`);
+      const finalFile = path.join(RUNS_DIR, `${savedRun.id}.json`);
+      fs.writeFileSync(tmpFile, `${JSON.stringify(savedRun, null, 2)}\n`, 'utf8');
+      fs.renameSync(tmpFile, finalFile);
+    } else {
+      broadcast('steps', { queue: state.queue });
+    }
+    invalidateProjectStatusCache(project.path);
+    return sendJson(res, 200, { ok: true, url: created.url, number: created.number });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/idea') {

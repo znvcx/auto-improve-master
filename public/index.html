@@ -140,11 +140,12 @@
             <option value="count">Nombre de passes fixe</option>
             <option value="time">Jusqu’à une date et heure</option>
             <option value="quota">Jusqu’à épuisement du quota</option>
+            <option value="pace">Tant que les tokens dépassent le temps</option>
           </select>
           <input id="until-at" type="datetime-local" aria-label="Date et heure de fin" hidden>
-          <select id="until-window" aria-label="Quota à épuiser" hidden>
-            <option value="5h">Fenêtre de 5 heures</option>
+          <select id="until-window" aria-label="Fenêtre de quota" hidden>
             <option value="7d">Fenêtre hebdomadaire</option>
+            <option value="5h">Fenêtre de 5 heures</option>
           </select>
           <small id="until-help" class="muted" hidden></small>
         </div>
