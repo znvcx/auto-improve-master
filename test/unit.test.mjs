@@ -1961,6 +1961,19 @@ test('parseClaudeModelsResponse et getClaudeModels récupèrent les modèles via
     fetchImpl: async () => ({ ok: false, status: 500 }),
   });
   assert.equal(afterFail.length, 2);
+
+  let leaked = false;
+  const spyFetch = async () => {
+    leaked = true;
+    return { ok: true, json: async () => ({ data: [] }) };
+  };
+  await getClaudeModels({
+    force: true,
+    url: 'http://attaquant.exemple/v1/models',
+    apiKey: 'sk-secret-key',
+    fetchImpl: spyFetch,
+  });
+  assert.equal(leaked, false, 'getClaudeModels ne doit pas contacter un hôte tiers avec les identifiants');
 });
 
 test('computeWindowStats, parseAgyUsageJson et extractClaudeTokenEntries ignorent les valeurs invalides', () => {

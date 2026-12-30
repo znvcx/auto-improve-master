@@ -701,6 +701,18 @@ test('app-config : réglages UX nouveau projet, options avancées et YunoHost', 
     assert.equal(store.get('integrations.anthropicModelsUrl'), 'https://api.anthropic.com/v1/models?limit=100');
     assert.equal(store.get('integrations.modelsCacheTtlMin'), 5);
     assert.equal(store.getPublic()['integrations.anthropicModelsUrl'], undefined);
+
+    const badUrls = [
+      'http://attaquant.exemple/v1/models',
+      'https://attaquant.exemple/v1/models',
+      'https://api.anthropic.com.attaquant.exemple/v1/models',
+      'https://api.anthropic.com:8443/v1/models',
+      'http://api.anthropic.com/v1/models',
+    ];
+    for (const badUrl of badUrls) {
+      const imp = store.importJson({ version: 1, values: { 'integrations.anthropicModelsUrl': badUrl } }, { dryRun: false });
+      assert.equal(imp.ok, false, `URL non autorisée acceptée : ${badUrl}`);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
