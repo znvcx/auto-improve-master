@@ -41,9 +41,9 @@ ${engine}`;
   write('.auto-improve/moteur.cjs', script);
   const fake = path.join(dir, '.auto-improve', 'faux.cjs');
   fs.writeFileSync(fake, `const cp = require('node:child_process'); const { spawn, spawnSync } = cp;
-const moteur = (c) => /^(claude|codex)(\\.exe)?$/.exec(require('node:path').basename(c))?.[1];
+const moteur = (c) => /^(claude|codex|agy)(\\.exe)?$/.exec(require('node:path').basename(c))?.[1];
 cp.spawnSync = (c, a, o) => (moteur(c) ? { status: 0 } : c === 'gh' ? { status: 1, stdout: '', stderr: '' } : spawnSync(c, a, o));
-cp.spawn = (c, a, o) => (moteur(c) ? spawn(process.execPath, [${JSON.stringify(path.join(dir, '.auto-improve', 'moteur.cjs'))}], { ...o, env: { ...process.env, FAUX_NOM: moteur(c) } }) : spawn(c, a, o));
+cp.spawn = (c, a, o) => (moteur(c) ? spawn(process.execPath, [${JSON.stringify(path.join(dir, '.auto-improve', 'moteur.cjs'))}, ...a], { ...o, env: { ...(o.env ?? process.env), FAUX_NOM: moteur(c) } }) : spawn(c, a, o));
 require('node:module').syncBuiltinESMExports();`);
   const journal = path.join(dir, '.auto-improve', 'consignes.jsonl');
   const env = (extra = {}) => ({

@@ -863,6 +863,9 @@ test('réglages de la Cure : valeurs par défaut, bornes et choix validés', () 
     assert.equal(store.get('behavior.preuve'), 'souple');
     assert.equal(store.get('behavior.defaultRunMode'), 'entretien');
     assert.equal(store.get('behavior.essaimAgents'), 3);
+    assert.equal(store.get('behavior.gardien'), 'cure');
+    assert.equal(store.get('behavior.cureMaxTokens'), 15);
+    assert.equal(store.get('features.isolationGemini'), true);
     const clean = sanitizeStoredConfig({ 'behavior.preuve': 'laxiste', 'behavior.engineConcurrency': 50, 'behavior.cureCorrections': 12 }).values;
     assert.equal(clean['behavior.preuve'], 'souple');
     assert.equal(clean['behavior.engineConcurrency'], 2);

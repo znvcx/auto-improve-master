@@ -127,9 +127,11 @@ async function main() {
       fs.writeFileSync(path.join(dir, '.auto-improve', 'cible.json'), JSON.stringify(job.c));
     }
     const active = jobs.filter((j) => j.dir);
+    // Le plafond de tokens restant est partagé entre les agents.
+    const share = Math.floor((Number(process.env.AIM_TOKENS_MAX) || 0) / Math.max(1, active.length));
     await Promise.all(active.map((job, i) => run(job.dir, ['--cible', '.auto-improve/cible.json', ...engineArgs(job.p)], {
       tag: tournament ? job.p : `agent ${i + 1}`,
-      env: { AIM_BRANCH: 'HEAD', AIM_BASELINE: '0', AIM_LIVRAISON: job.out, AIM_DIRECT_ISSUE_PROMPT: '' },
+      env: { AIM_BRANCH: 'HEAD', AIM_BASELINE: '0', AIM_LIVRAISON: job.out, AIM_TOKENS_MAX: share ? String(share) : '', AIM_DIRECT_ISSUE_PROMPT: '' },
     })));
     if (skipped) return console.log('=== Résultat : étape passée ===');
 

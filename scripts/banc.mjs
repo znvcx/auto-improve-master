@@ -82,7 +82,7 @@ export async function runBench({ projet = 'boutique', provider = 'claude', model
         text += `${line}\n`;
         if (line.includes(USAGE_MARKER)) mergeTokenUsage(usage, parseUsageMarkerLine(line) ?? []);
         else if (line.includes('__AIM_QUOTA__')) quota = true;
-        else if (/Résultat :|^- \[|^Preuve|^Filet|\] Preuve|^Erreur/.test(line)) log(`  ${line}`);
+        else if (/Résultat :|^- \[|^Preuve|^Filet|\] Preuve|Gardien : |^Erreur/.test(line)) log(`  ${line}`);
       }
     };
     for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', onData);

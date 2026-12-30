@@ -215,10 +215,26 @@ Une variable absente garde sa valeur du thème clair : ajoute aussi `--ok`, `--w
 - Un changement trop gros, qui touche un **fichier protégé** ou qui fait échouer **tes vérifications** est entièrement annulé. Il reste consultable dans « Correctifs refusés ».
 - **Projet déjà en échec** : les vérifications sont lancées avant l'IA, une fois par version du code. Si elles échouent, la passe sert d'abord à les réparer.
 - **Preuve par le test** : pour un bug, une faille ou une lenteur, AIM retire la correction, relance le test et vérifie qu'il échoue. Le résultat est écrit dans le commit. En mode souple (par défaut), une correction sans preuve est redemandée une fois, puis acceptée avec une mention. En mode strict, elle est refusée.
+- **Gardien des comportements** : pendant une Cure, une IA cherche ce que la correction aurait changé en dehors du défaut visé et l'écrit sous forme de test. AIM lance ce test sur l'ancien et le nouveau code. Si l'écart est réel, la correction est renvoyée à son auteur, puis refusée s'il persiste. Un écart indispensable doit être annoncé (« Changement voulu ») et il est écrit dans le commit. Le gardien ne voit que ce qu'il pense à tester : relis quand même les commits.
 - **Tests affaiblis** : un changement qui supprime ou désactive un test est refusé.
 - Option **Contre-expertise** : une seconde IA relit le changement avant le commit. Si elle le refuse (ou si tes vérifications échouent), l'auteur reprend **une fois** son travail en connaissant la raison du refus.
+- **Plafond de tokens** : une Cure s'arrête à 15 millions de tokens par projet, cache compris (réglable). L'étape en cours se termine, donc le total peut dépasser un peu le plafond, puis AIM fait le bilan.
+- **IA isolée** : voir ci-dessous.
 - Quota d'un moteur épuisé : la tâche est arrêtée **sans compter comme un échec**, et les étapes suivantes de ce moteur sont sautées au lieu d'échouer une à une.
 - **Pousser** et **Fin de journée** envoient les commits locaux. Un déploiement GitHub Actions utilise le code déjà poussé. Une publication YunoHost ajoute le commit de version et son tag.
+
+### Ce que chaque IA peut faire sur ton ordinateur
+
+| IA | Fichiers modifiables | Commandes |
+|---|---|---|
+| **ChatGPT (Codex)** | le projet | dans son bac à sable, sans réseau |
+| **Gemini (Antigravity)** | le projet et le dossier temporaire | dans le bac à sable du système : ni réseau, ni écriture ailleurs |
+| **Claude** | le projet | une liste fermée (tests, lint, lecture) ; pas de bac à sable sous Windows |
+
+- Sous Windows, le bac à sable de Gemini demande Windows 11 24H2 à jour. Sans lui, ses commandes sont refusées et AIM lance les vérifications lui-même.
+- Le moteur ne reçoit ni le jeton GitHub, ni celui de npm, ni les clés des autres IA. Il peut lire les fichiers du projet, y compris son `.env`.
+- Un hook ou un réglage Git dangereux ajouté par l'IA est retiré et la passe annulée.
+- **Limite à connaître** : AIM lance ensuite les tests du projet hors du bac à sable, y compris ceux que l'IA vient d'écrire. Pour un dépôt dont tu ne connais pas les auteurs, travaille dans une machine virtuelle.
 
 ## Tes données restent chez toi
 
@@ -337,11 +353,14 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
   | Corrections par Cure | 9 (1 à 30) |
   | Agents en parallèle sur un projet | 3 (1 à 6) |
   | Projets en parallèle par moteur | 2 (1 à 4) |
+  | Plafond de tokens par Cure | 15 millions (0 : sans limite) |
+  | Gardien des comportements | pendant une Cure (ou désactivé, à chaque passe) |
+  | Isoler Gemini | activé |
   | Preuve par le test | souple (ou désactivée, stricte) |
   | Temps de chaque mesure des tests | 240 s |
   | Épreuve du réel, tournoi, vérification avant la passe, leçons, contagion, repos, consigne du banc | activés |
 
-  Un projet peut fixer ses propres valeurs dans son `config.json` : `preuve`, `baseline`, `lecons`, `repos`, `mutationSec`. `testCible` donne la commande qui lance seulement certains tests, avec `{fichiers}` à la place de leur liste.
+  Un projet peut fixer ses propres valeurs dans son `config.json` : `preuve`, `baseline`, `lecons`, `repos`, `mutationSec`, `gardien`, `isolation`, `maxTokensPerRun` (au-delà, pas de nouvelle tentative dans la même passe). `testCible` donne la commande qui lance seulement certains tests, avec `{fichiers}` à la place de leur liste.
 - **Coupure** : l'historique est écrit au fil du cycle ; Windows ne se met pas en veille automatiquement pendant l'exécution.
 
 ## Licence

@@ -28,7 +28,7 @@ import {
 } from './lib/pilot.mjs';
 import { getProjectStatus, invalidateProjectStatusCache, loadProjects, removeRunLock } from './lib/projects.mjs';
 import { buildProjectEvolution, computePassStatsSummary, parsePassHistoryJsonl } from './lib/pass-stats.mjs';
-import { buildQueue, nextSteps, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
+import { buildQueue, cureTokensLeft, nextSteps, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
 import { createAppConfigStore } from './lib/app-config.mjs';
 import { createTelemetry } from './lib/telemetry.mjs';
 import { listThemes } from './lib/themes.mjs';
@@ -507,6 +507,16 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     return;
   }
 
+  // Plafond d'une Cure : plus aucun appel à l'IA pour ce projet, mais le bilan et l'épreuve ont lieu.
+  const tokensLeft = step.kind === 'cure' ? cureTokensLeft(state.queue, step.projectId, (Number(appConfig.get('behavior.cureMaxTokens')) || 0) * 1_000_000) : Infinity;
+  if (tokensLeft === 0 && !step.sansIA && !step.dryRun) {
+    step.status = 'skipped';
+    step.outcome = 'plafond atteint';
+    step.detail = 'Plafond de tokens de la Cure atteint (Paramètres › Cure & preuves)';
+    emitStepEnd(step);
+    return;
+  }
+
   // En boucle, c'est le quota du moteur choisi qui décide : le pilote ne le remplace pas.
   const hasQuota = run || await pilotStep(step).catch((err) => { console.error('Pilote :', err); return true; });
   if (state.stopRequested) {
@@ -693,6 +703,9 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           AIM_CONSIGNE: typeof evolvedInstruction === 'function' ? evolvedInstruction() : '',
           AIM_PROJET: step.projectId,
           AIM_MOTIFS: getCfg('features.contagion') === false || typeof MOTIFS_FILE === 'undefined' ? '' : MOTIFS_FILE,
+          AIM_ISOLATION: getCfg('features.isolationGemini') === false ? '0' : '1',
+          AIM_GARDIEN: String(getCfg('behavior.gardien') ?? 'cure'),
+          ...(step.kind === 'cure' && Number.isFinite(tokensLeft) && { AIM_TOKENS_MAX: String(tokensLeft) }),
           AIM_NAVIGATEUR: String(getCfg('vitrine.browserPath') ?? ''),
         },
         onData: handleChunk,
