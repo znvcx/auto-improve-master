@@ -29,6 +29,7 @@ import { getProjectStatus, invalidateProjectStatusCache, loadProjects, removeRun
 import { buildProjectEvolution, computePassStatsSummary, parsePassHistoryJsonl } from './lib/pass-stats.mjs';
 import { buildQueue, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
 import { createAppConfigStore } from './lib/app-config.mjs';
+import { createTelemetry } from './lib/telemetry.mjs';
 import { listThemes } from './lib/themes.mjs';
 import { handleAppConfigRoute } from './lib/app-config-routes.mjs';
 import {
@@ -74,6 +75,13 @@ const MODEL_CARDS_CACHE_FILE = path.join(HERE, '.auto-improve', 'model-cards-cac
 const appConfig = createAppConfigStore({
   configFile: APP_CONFIG_FILE,
   historyFile: APP_CONFIG_HISTORY_FILE,
+});
+// Hors des Paramètres : ni l'import, ni une remise à zéro ne peuvent répondre à la place de l'utilisateur.
+const telemetry = createTelemetry({
+  app: 'auto-improve-master',
+  version: JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version,
+  file: path.join(HERE, '.auto-improve', 'participation.json'),
+  url: process.env.AIM_PING_URL ?? 'https://ping.zrx.one/',
 });
 const deployConfig = { getConfig: (key) => appConfig.get(key) };
 const pilotIntervalMs = () => Number(appConfig.get('performance.pilotIntervalSec') || 300) * 1000;
@@ -1132,6 +1140,17 @@ async function handleRequest(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/api/health') {
     return sendJson(res, 200, { ok: true, bootId: SERVER_BOOT_ID, port: PORT });
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/participation') {
+    return sendJson(res, 200, telemetry.status());
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/participation') {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    if (typeof body.enabled !== 'boolean') return sendJson(res, 400, { error: 'Réponds par oui ou par non.' });
+    return sendJson(res, 200, telemetry.set(body.enabled));
   }
 
   if (req.method === 'GET' && url.pathname === '/api/themes') {
@@ -2295,6 +2314,7 @@ server.listen(PORT, '127.0.0.1', () => {
     .catch((err) => console.error('Récupération de l’historique impossible :', err));
   schedulePilotTimer();
   scheduleSseHeartbeat();
+  telemetry.start(); // n'envoie rien sans accord
   const url = `http://127.0.0.1:${PORT}`;
   console.log(`Auto-Improve Master prêt sur ${url}`);
   if (!process.argv.includes('--no-open') && process.env.AIM_NO_OPEN !== '1') {

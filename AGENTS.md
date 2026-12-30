@@ -9,6 +9,8 @@ Chaque fois que tu ajoutes une **nouvelle fonctionnalité**, un **comportement**
 3. **Protéger les secrets** : tout token, mot de passe ou clé API doit avoir `secret: true` et `public: false` (jamais exposé en clair au client ni dans les exports JSON).
 4. **Couvrir par un test** dans `test/app-config.test.mjs` si la validation ou le comportement de config est modifié.
 
+Seule exception : l'accord pour être compté (`lib/telemetry.mjs`, Menu › Participation). Il reste hors de `CONFIG_SCHEMA`, pour qu'un import ou une remise à zéro ne réponde jamais à la place de l'utilisateur.
+
 Le panneau d'administration s'appuie automatiquement sur `CONFIG_SCHEMA` pour générer les contrôles, la recherche, la prévisualisation avant/après, l'historique d'audit et l'import/export JSON.
 
 ## Conventions générales

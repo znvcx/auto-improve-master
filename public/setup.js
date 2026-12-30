@@ -1115,6 +1115,6 @@ setupBody.addEventListener('submit', (e) => {
 });
 
 /* Premier lancement : sans projet, l'assistant s'ouvre tout seul. */
-loadSetup().then((data) => {
+Promise.all([loadSetup(), window.participationAnswered]).then(([data]) => {
   if (!data.error && data.projects.length === 0 && !data.projectsError) openSetup('welcome');
 });

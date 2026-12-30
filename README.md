@@ -192,6 +192,8 @@ Les réglages propres à ton poste ne sont **jamais commités** dans le dépôt 
 
 Les clés ne sont jamais réaffichées dans l'interface (seulement leurs 4 derniers caractères). Le serveur n'écoute que ta machine (`127.0.0.1`).
 
+Au premier lancement, AIM demande s'il peut te compter parmi ses utilisateurs. Sans ton accord, rien n'est envoyé. Avec, il envoie une fois par semaine au plus à [ping.zrx.one](https://ping.zrx.one/) son nom, sa version et un numéro tiré au hasard : ni tes projets, ni leur nombre, ni les IA que tu utilises. Le choix se change à tout moment dans **Menu › Participation** ; ton installation est alors retirée des chiffres.
+
 ## Questions fréquentes
 
 **Puis-je utiliser cet outil pour développer de nouvelles fonctionnalités ?** Non. Auto-Improve Master n'est pas destiné au développement actif de nouvelles fonctionnalités, qui ne doit pas passer par cet outil. Il sert uniquement à la maintenance en arrière-plan lorsque tu as été occupé ailleurs et qu'il te reste des tokens : cela évite de les perdre, permet de les réinvestir dans tes projets et de les améliorer passivement sur des tâches simples.

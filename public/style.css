@@ -871,6 +871,19 @@ body.hide-step-summary .log-summary { display: none; }
 .recent .ok { color: var(--ok); font-weight: 600; }
 .recent .bad { color: var(--bad); font-weight: 600; }
 
+/* ---------- Participation ---------- */
+.participation { width: min(640px, calc(100vw - 2rem)); }
+.participation-body { display: grid; gap: .9rem; padding: 1.25rem; overflow-y: auto; }
+.participation-body p { margin: 0; text-wrap: pretty; }
+.participation-body [role="alert"] { color: var(--bad); }
+.participation-body [role="alert"]:empty { display: none; }
+.participation-facts { margin: 0; border-top: 1px solid var(--line); }
+.participation-facts div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .1rem 1.5rem; padding: .55rem 0; border-bottom: 1px solid var(--line); }
+.participation-facts dt { color: var(--muted); }
+.participation-facts dd { margin: 0; font-weight: 600; }
+.participation-do { display: flex; flex-wrap: wrap; gap: .75rem; }
+.participation-do .btn { min-width: 11rem; }
+
 /* ---------- Fenêtres ---------- */
 .modal {
   width: min(900px, calc(100vw - 2rem));
@@ -883,6 +896,11 @@ body.hide-step-summary .log-summary { display: none; }
 }
 .modal[open] { display: flex; flex-direction: column; }
 .modal::backdrop { background: rgb(10 15 28 / .65); }
+/* La question du premier lancement occupe tout l'écran. */
+.participation.is-question { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; background: var(--ground); overflow-y: auto; }
+.participation.is-question .participation-body { width: min(42rem, 100%); margin: auto; padding: 2rem 1.25rem; font-size: 1.05rem; overflow: visible; }
+.participation.is-question h2 { margin: 0; font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.2rem); line-height: 1.15; text-wrap: balance; }
+.participation.is-question h2:focus { outline: none; }
 .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 1rem 1.25rem; border-bottom: 1px solid var(--line); }
 .modal-head-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
 .modal-toolbar { padding: .7rem 1.25rem; }
