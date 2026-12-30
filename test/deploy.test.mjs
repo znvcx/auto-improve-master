@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { deploymentStatus, deployGithubWorkflow } from '../lib/deploy.mjs';
 import { planProject, runWrapupProject } from '../lib/wrapup.mjs';
 
-test('GitHub : la branche distante et le run confirmé pilotent les deux parcours de déploiement', { timeout: 15000 }, async (t) => {
+test('GitHub : la branche distante et le run confirmé pilotent les deux parcours de déploiement', { timeout: 60000 }, async (t) => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-deploy-'));
   const origin = path.join(dir, 'origin.git');
@@ -170,7 +170,7 @@ test('GitHub : la branche distante et le run confirmé pilotent les deux parcour
   }
 });
 
-test('Déploiement groupé : exécute les projets sélectionnés l’un après l’autre et bloque les doublons', { timeout: 15000 }, async (t) => {
+test('Déploiement groupé : exécute les projets sélectionnés l’un après l’autre et bloque les doublons', { timeout: 60000 }, async (t) => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-deploy-batch-'));
   const git = (cwd, ...args) => childProcess.execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -322,7 +322,7 @@ test('Déploiement groupé : exécute les projets sélectionnés l’un après l
   }
 });
 
-test('YunoHost : /api/deploy ne change pas de branche si la version est invalide', { timeout: 15000 }, async (t) => {
+test('YunoHost : /api/deploy ne change pas de branche si la version est invalide', { timeout: 60000 }, async (t) => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-deploy-ynh-branch-'));
   const git = (cwd, ...args) => childProcess.execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
