@@ -10,6 +10,8 @@
 
 - **Tes tokens ne se perdent plus.** Ton abonnement se remet à zéro, que tu l'aies utilisé ou non. AIM compare les tokens et le temps qu'il te reste, te conseille l'IA à utiliser et peut relancer un cycle avant la remise à zéro.
 - **Trois IA dans une seule page.** Claude, ChatGPT et Gemini se partagent le travail. L'une peut relire ce que l'autre a écrit avant le commit.
+- **Une Cure pour un projet entier.** Audit complet, corrections des défauts les plus graves, tests renforcés, puis un bilan avant / après. [Voir comment](#la-cure).
+- **Des corrections prouvées.** AIM demande un test qui échoue sans la correction et passe avec elle, et il le vérifie lui-même.
 - **Des sous-agents spécialisés.** Sécurité, bugs, performance, interface, tests, documentation : chacun a sa mission, et ceux qui n'ont pas de sens pour ton projet sont ignorés.
 - **Tes issues GitHub se corrigent d'un clic.** L'IA lit l'issue, corrige, teste et raconte ce qu'elle a fait. S'il lui manque une décision, elle te pose la question.
 - **Tu gardes la main.** Un changement trop gros, qui casse un test ou qui touche un fichier protégé est annulé. Tu peux le relire dans « Correctifs refusés ».
@@ -87,10 +89,18 @@ Au premier lancement, l'assistant **Configuration** s'ouvre de lui-même (il res
 
 ### 4. Premier cycle
 
-Ferme l'assistant, puis :
+L'écran de lancement propose trois objectifs. Seuls les réglages utiles à l'objectif choisi restent visibles ; le reste est dans « Réglages détaillés ».
+
+| Objectif | Quand le choisir |
+|---|---|
+| **Entretien** | de petites améliorations régulières, un sous-agent à la fois |
+| **Cure** | remettre un projet à niveau en une fois : audit, corrections par gravité, tests, bilan |
+| **Issues** | corriger les issues GitHub ouvertes |
+
+Pour commencer, garde **Entretien**, ferme l'assistant, puis :
 
 1. en haut à gauche, choisis une IA ;
-2. coche ton projet, garde **1 passe** et active **Simulation** : tu vois quel sous-agent serait appelé, sans rien modifier ;
+2. coche ton projet, garde **1 passe** et active **Simulation** (dans « Réglages détaillés ») : tu vois quel sous-agent serait appelé, sans rien modifier ;
 3. décoche Simulation et lance. Le résultat s'affiche dans « Suivi » ;
 4. relis le commit (`git log -p -1` dans ton projet), puis clique sur **Pousser** quand tu es d'accord.
 
@@ -135,6 +145,33 @@ AIM n'écrit que `index.html` et `assets/`, et n'efface rien sur le serveur. Pou
 
 ---
 
+## La Cure
+
+La Cure s'adresse à un projet que tu veux rendre nettement plus solide en une fois. Coche-le, choisis **Cure**, fixe le nombre maximal de corrections et lance. AIM enchaîne :
+
+1. **Épreuve du réel**, si le projet a une démonstration locale : AIM la lance, parcourt ses pages dans un navigateur, saisit des valeurs piégées et envoie des requêtes hostiles. Il relève les erreurs, les failles visibles et les pages lentes. Seule une adresse de ton ordinateur est acceptée, et les requêtes d'écriture du navigateur sont bloquées.
+2. **Audit** : quatre auditeurs en lecture seule (sécurité, bugs, performance, robustesse) travaillent en parallèle. Un contre-enquêteur essaie ensuite de réfuter chaque constat. Ce qui ne tient pas est écarté.
+3. **Mesure des tests** : AIM injecte de petits bugs dans une copie du projet et compte ceux que tes tests attrapent.
+4. **Corrections**, des plus graves aux moins graves, chacune dans son commit avec sa preuve.
+5. **Tests renforcés** : l'IA écrit des tests pour les bugs injectés qui étaient passés inaperçus. Ils sont gardés s'ils en attrapent au moins un.
+6. **Nouvelle épreuve et bilan** : défauts corrigés, prouvés, restants, et part des bugs injectés attrapés avant et après.
+
+Le bilan s'ouvre depuis **Actions › Bilan de la Cure**. Il est aussi écrit dans `.auto-improve/cure-bilan.md`.
+
+**Essaim.** Plusieurs corrections avancent en même temps, chacune dans une copie isolée du projet (un « worktree » Git). Elles sont ensuite intégrées une par une, et les vérifications sont relancées à chaque fois. Un travail en conflit est abandonné et son défaut reste à traiter. Un projet qui utilise les workspaces npm est corrigé un défaut à la fois.
+
+**Tournoi.** Si plusieurs IA sont activées, un défaut critique, ou qui a déjà résisté, leur est confié en parallèle. Chaque solution doit passer les tests écrits par les autres. La meilleure est gardée.
+
+Pour l'épreuve du réel, AIM reprend la démonstration réglée dans la [vitrine](#6-vitrine-facultatif). Sans vitrine, ajoute ceci au `scripts/auto-improve/config.json` du projet :
+
+```json
+"epreuve": { "commande": "npm run demo", "url": "http://localhost:3000/", "etapes": "" }
+```
+
+Utilise une démonstration avec des données fictives : la commande est lancée telle quelle, et les requêtes hostiles sont envoyées pour de vrai à cette adresse.
+
+Une Cure consomme bien plus de tokens qu'une passe d'entretien. Commence par un seul projet.
+
 ## Thèmes
 
 **Menu**, **Paramètres**, « Thème par défaut » : système, clair, sombre ou **Phosphore** (terminal rétrofuturiste : toute l'interface prend la teinte choisie dans « Couleur d'accent (thème Phosphore) »). Le bouton **Thème** du menu passe de l'un à l'autre.
@@ -176,6 +213,9 @@ Une variable absente garde sa valeur du thème clair : ajoute aussi `--ok`, `--w
 
 - L'IA ne travaille que sur la **branche de travail** choisie, sur un projet sans modification en cours.
 - Un changement trop gros, qui touche un **fichier protégé** ou qui fait échouer **tes vérifications** est entièrement annulé. Il reste consultable dans « Correctifs refusés ».
+- **Projet déjà en échec** : les vérifications sont lancées avant l'IA, une fois par version du code. Si elles échouent, la passe sert d'abord à les réparer.
+- **Preuve par le test** : pour un bug, une faille ou une lenteur, AIM retire la correction, relance le test et vérifie qu'il échoue. Le résultat est écrit dans le commit. En mode souple (par défaut), une correction sans preuve est redemandée une fois, puis acceptée avec une mention. En mode strict, elle est refusée.
+- **Tests affaiblis** : un changement qui supprime ou désactive un test est refusé.
 - Option **Contre-expertise** : une seconde IA relit le changement avant le commit. Si elle le refuse (ou si tes vérifications échouent), l'auteur reprend **une fois** son travail en connaissant la raison du refus.
 - Quota d'un moteur épuisé : la tâche est arrêtée **sans compter comme un échec**, et les étapes suivantes de ce moteur sont sautées au lieu d'échouer une à une.
 - **Pousser** et **Fin de journée** envoient les commits locaux. Un déploiement GitHub Actions utilise le code déjà poussé. Une publication YunoHost ajoute le commit de version et son tag.
@@ -231,6 +271,18 @@ Puis relance. Si le script d'un projet est d'une ancienne version, Configuration
 | `npm run add-project -- <chemin> [--branch nom]` | ajoute un projet sans passer par l'interface |
 | `npm run sync-runners` | met à jour le script de tous les projets (`-- --check` pour comparer seulement) |
 | `npm test` | tests de l'outil |
+| `npm run banc` | mesure AIM sur un projet aux défauts connus (consomme des tokens) |
+| `npm run evoluer` | cherche une meilleure consigne et la garde si le banc le confirme (consomme beaucoup de tokens) |
+
+Dans un projet, la Cure se lance aussi à la main : `node scripts/auto-improve/run.mjs --cure audit`, puis `--cure suivant` (une correction), `--cure filet` et `--cure bilan`.
+
+### Banc d'essai
+
+`npm run banc` copie un petit projet aux douze défauts connus (`banc/boutique`) dans un dossier jetable, y lance une Cure, puis exécute des vérifications que l'IA ne voit pas. Il compte les défauts corrigés, ce qui a été cassé, les tokens et le temps. Tes projets ne sont pas touchés. Les résultats s'ajoutent à `.auto-improve/banc.jsonl`.
+
+Options, après `--` : `--provider`, `--model`, `--review`, `--agents`, `--corrections`, `--garder` (conserve la copie). `banc/README.md` explique comment ajouter un défaut.
+
+`npm run evoluer` mesure la consigne actuelle, demande à l'IA d'en proposer une autre et la mesure à son tour (deux essais chacune, réglable avec `--essais`). La nouvelle est adoptée si elle corrige plus de défauts sans casser davantage. Seule cette consigne change, jamais le code d'AIM ni ses garde-fous. Elle est gardée dans `.auto-improve/consigne.json` ; supprime ce fichier pour revenir au départ.
 
 Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployType` vaut `none`, `github-workflow` (avec `workflow`) ou `yunohost` (avec `ynhAppName`, `ynhPath`, `ynhSshHost`, `ynhRepoUrl`, `githubRepo`, `ynhBranch`). L'assistant règle tout ça à l'étape « Déploiement ».
 
@@ -254,6 +306,9 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
 
   Un quota visé qui est remis à zéro avant d'être vide termine aussi le cycle, de même qu'un tour qui ne consomme aucun token. Le pilote par quota ne change pas de moteur pendant ces cycles.
 - **Carte** : un clic sur le nom d’un projet ouvre en plein écran la carte de ses étapes et de leurs passes (réussite, échec, résumé, points à relever) d’après les 30 derniers cycles. Glisser, molette et pincement pour s’y déplacer.
+- **Leçons** : les raisons des refus précédents sont rappelées à l'IA sur le même projet (`.auto-improve/lecons.json`).
+- **Contagion** : un défaut prouvé par un test dans un projet est recherché dans les autres. Seuls le titre et le résumé du commit sont transmis, sans le nom du projet. Ces textes sont gardés dans `.auto-improve/motifs.json` de l'outil et arrivent dans la consigne envoyée à l'IA des autres projets. À désactiver si tes projets doivent rester étanches.
+- **Repos** : un sous-agent qui ne trouve rien trois fois de suite laisse sa place aux autres pendant quelques tours.
 - **Anti-doublons** : le moteur reçoit la liste des constats déjà signalés, et le catalogue passe au sous-agent suivant après deux échecs d'affilée.
 - **Contre-expertise** (désactivée par défaut) : un autre moteur relit le diff avant le commit. Codex fonctionne très bien comme relecteur. En cas de refus ou de test en échec, les modifications sont **conservées sur place** dans le dépôt pour une réparation incrémentale rapide (au lieu de repartir de zéro), puis annulées seulement si l'échec persiste. Relecteur muet après deux essais : le changement est validé par tes vérifications seules, sauf en zone sensible (refusé).
 - **Correction des issues (mode direct par défaut, pipeline optionnel)** : par défaut, l'interrupteur **Mode direct (sans pipeline)** est activé pour corriger chaque issue directement en une seule passe rapide (~2 min). Si tu décoches cette option pour un problème complexe et conséquent (ou passes `--pipeline` / `"issuePipeline": { "enabled": true }`), le **pipeline complet** s'active et publie un **commentaire lisible** à chaque étape :
@@ -274,6 +329,19 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
 
   `interaction` : `critical` (défaut) ou `none` (aucune question, sauf risque élevé). `modelRouting` : `auto` (défaut) ou `suggest` (recommandation seulement). `"issuePipeline": false` revient à l'ancien comportement, tout comme `--no-pipeline` en ligne de commande. L'analyse est gardée dans `.auto-improve/issues/<n>.json` ; le journal d'historique note la taille, le risque, le palier et la décision de chaque issue.
 - **Correctifs refusés** : conservés dans `<projet>/.auto-improve/patches` (20 au plus), à relire, retenter ou supprimer depuis l'interface.
+- **Réglages de la Cure et des preuves** : tous dans **Menu › Paramètres**, groupe « Cure & preuves », pris en compte sans redémarrage.
+
+  | Réglage | Par défaut |
+  |---|---|
+  | Objectif présélectionné | Entretien |
+  | Corrections par Cure | 9 (1 à 30) |
+  | Agents en parallèle sur un projet | 3 (1 à 6) |
+  | Projets en parallèle par moteur | 2 (1 à 4) |
+  | Preuve par le test | souple (ou désactivée, stricte) |
+  | Temps de chaque mesure des tests | 240 s |
+  | Épreuve du réel, tournoi, vérification avant la passe, leçons, contagion, repos, consigne du banc | activés |
+
+  Un projet peut fixer ses propres valeurs dans son `config.json` : `preuve`, `baseline`, `lecons`, `repos`, `mutationSec`. `testCible` donne la commande qui lance seulement certains tests, avec `{fichiers}` à la place de leur liste.
 - **Coupure** : l'historique est écrit au fil du cycle ; Windows ne se met pas en veille automatiquement pendant l'exécution.
 
 ## Licence
