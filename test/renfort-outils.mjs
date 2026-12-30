@@ -1,0 +1,59 @@
+// Dépôt jetable avec le vrai run.mjs et un faux « claude », pour test/renfort.test.mjs et test/essaim.test.mjs.
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const ROOT = path.join(import.meta.dirname, '..');
+export const BUG = 'export function plafonner(n, max) {\n  if (n > max) return n;\n  return n;\n}\n';
+export const FIXED = 'export function plafonner(n, max) {\n  if (n > max) return max;\n  return n;\n}\n';
+export const BASE_TEST = "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { plafonner } from '../src/calcul.mjs';\ntest('sous le plafond', () => assert.equal(plafonner(1, 5), 1));\n";
+export const GOOD_TEST = `${BASE_TEST}test('au-dessus', () => assert.equal(plafonner(9, 5), 5));\n`;
+export const USELESS_TEST = `${BASE_TEST}test('encore', () => assert.equal(plafonner(2, 5), 2));\n`;
+
+/** Dépôt avec un vrai bug et un vrai test. `engine` : corps d'un script qui reçoit prompt, fs, say(texte) et json(valeur). */
+export function repo(t, engine, { config = {}, tasks, source = BUG, tests = BASE_TEST } = {}) {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'aim-renfort-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  const write = (f, c) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), c); };
+  write('scripts/auto-improve/run.mjs', fs.readFileSync(path.join(ROOT, 'templates', 'run.mjs'), 'utf8'));
+  write('scripts/auto-improve/tasks.json', JSON.stringify(tasks ?? [{ id: 't1', area: 'bugs', title: 'Essai', focus: 'x' }]));
+  write('scripts/auto-improve/config.json', JSON.stringify({
+    name: 'Essai', protected: [], protectedText: 'rien', checks: [{ label: 'Tests', command: 'node --test test/calcul.test.mjs' }], ...config,
+  }));
+  write('.gitignore', '.auto-improve/\nnode_modules/\n');
+  write('.gitattributes', '* -text\n');
+  write('package.json', JSON.stringify({ type: 'module', scripts: { test: 'node --test' } }));
+  write('src/calcul.mjs', source);
+  write('test/calcul.test.mjs', tests);
+  const git = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' });
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@example.invalid');
+  git('config', 'user.name', 't');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'base');
+  const script = `const fs = require('node:fs'); const prompt = fs.readFileSync(0, 'utf8');
+const say = (text) => console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } }));
+const json = (v) => say(String.fromCharCode(96).repeat(3) + 'json\\n' + JSON.stringify(v) + '\\n' + String.fromCharCode(96).repeat(3));
+const resume = (s) => fs.writeFileSync('.auto-improve/summary.md', s);
+fs.appendFileSync(process.env.FAUX_JOURNAL, JSON.stringify(prompt) + '\\n');
+${engine}`;
+  write('.auto-improve/moteur.cjs', script);
+  const fake = path.join(dir, '.auto-improve', 'faux.cjs');
+  fs.writeFileSync(fake, `const cp = require('node:child_process'); const { spawn, spawnSync } = cp;
+const moteur = (c) => /^(claude|codex)(\\.exe)?$/.exec(require('node:path').basename(c))?.[1];
+cp.spawnSync = (c, a, o) => (moteur(c) ? { status: 0 } : c === 'gh' ? { status: 1, stdout: '', stderr: '' } : spawnSync(c, a, o));
+cp.spawn = (c, a, o) => (moteur(c) ? spawn(process.execPath, [${JSON.stringify(path.join(dir, '.auto-improve', 'moteur.cjs'))}], { ...o, env: { ...process.env, FAUX_NOM: moteur(c) } }) : spawn(c, a, o));
+require('node:module').syncBuiltinESMExports();`);
+  const journal = path.join(dir, '.auto-improve', 'consignes.jsonl');
+  const env = (extra = {}) => ({
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('AIM_') && !k.startsWith('NODE_TEST'))),
+    NODE_OPTIONS: `--require "${fake.replaceAll('\\', '/')}"`, FAUX_JOURNAL: journal, AIM_PROFILE: '0', ...extra,
+  });
+  const run = (args = [], extra = {}, file = 'scripts/auto-improve/run.mjs') => {
+    const r = spawnSync(process.execPath, [file, ...args], { cwd: dir, encoding: 'utf8', timeout: 90_000, env: env(extra) });
+    return { ...r, out: r.stdout + r.stderr };
+  };
+  const read = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
+  return { dir, git, run, read, write, prompts: () => read('.auto-improve/consignes.jsonl').trim().split('\n').map((l) => JSON.parse(l)), data: (f) => JSON.parse(read(`.auto-improve/${f}`)) };
+}

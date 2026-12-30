@@ -1679,14 +1679,14 @@ import { parseQuotaMarkerLine, QUOTA_MARKER } from '../lib/queue.mjs';
 import { claudeTrustStatus } from '../lib/setup.mjs';
 
 /** Dépôt jetable avec le vrai run.mjs, une tâche, et un faux moteur (script préchargé) décrit par `fakeSource`. */
-function runnerRepo(t, fakeSource, { sensitive = false, checks = [], checkTimeoutMs } = {}) {
+function runnerRepo(t, fakeSource, { sensitive = false, checks = [], checkTimeoutMs, baseline } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-moteur-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const runnerDir = path.join(dir, 'scripts', 'auto-improve');
   fs.mkdirSync(runnerDir, { recursive: true });
   fs.copyFileSync(path.join(import.meta.dirname, '..', 'templates', 'run.mjs'), path.join(runnerDir, 'run.mjs'));
   fs.writeFileSync(path.join(runnerDir, 'tasks.json'), JSON.stringify([{ id: 't1', area: 'bugs', title: 'Essai', focus: 'x', sensitive }, { id: 't2', area: 'bugs', title: 'Suite', focus: 'y' }]));
-  fs.writeFileSync(path.join(runnerDir, 'config.json'), JSON.stringify({ name: 'Essai', protected: [], allowedBash: [], checks, checkTimeoutMs }));
+  fs.writeFileSync(path.join(runnerDir, 'config.json'), JSON.stringify({ name: 'Essai', protected: [], allowedBash: [], checks, checkTimeoutMs, baseline }));
   fs.writeFileSync(path.join(dir, '.gitignore'), '.auto-improve/\n');
   fs.writeFileSync(path.join(dir, 'exemple.txt'), 'base\n');
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
@@ -1799,7 +1799,7 @@ test('quota du relecteur : la tâche est arrêtée comme un quota épuisé, au n
 
 test('vérification bloquée : arrêtée au délai, correctif conservé sans seconde tentative', (t) => {
   const hang = `"${process.execPath}" -e "setInterval(() => {}, 1000)"`;
-  const { run, git, dir } = runnerRepo(t, fakeEngines({ author: WRITE_AUTHOR }), { checks: [{ label: 'Tests', command: hang }], checkTimeoutMs: 1500 });
+  const { run, git, dir } = runnerRepo(t, fakeEngines({ author: WRITE_AUTHOR }), { checks: [{ label: 'Tests', command: hang }], checkTimeoutMs: 1500, baseline: false });
   const started = Date.now();
   const res = run();
   assert.ok(Date.now() - started < 15_000, 'le runner rend la main');
