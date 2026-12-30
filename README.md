@@ -131,7 +131,7 @@ attendre Bienvenue
 téléphone: aller /agenda
 ```
 
-AIM n'écrit que `index.html` et `assets/`, et n'efface rien sur le serveur. Pour adapter le style, crée `assets/perso.css` dans le dossier du site. Pour retirer cette entrée du menu : **Menu**, **Paramètres**, « Afficher la vitrine ».
+AIM n'écrit que `index.html` et `assets/`, et n'efface rien sur le serveur. Pour adapter le style, crée `assets/perso.css` dans le dossier du site. Pour mesurer l'audience (Matomo ou autre), crée `assets/suivi.js` : il est chargé juste avant `</head>`. Pour retirer cette entrée du menu : **Menu**, **Paramètres**, « Afficher la vitrine ».
 
 ---
 

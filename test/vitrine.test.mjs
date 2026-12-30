@@ -105,6 +105,16 @@ test('coulisses : lues dans l’état du projet, échappées, additionnées sur 
   assert.match(html, /<p>Total 7\.<\/p>/);
 });
 
+test('assets/suivi.js est chargé avant </head> et part avec la page', async (t) => {
+  const s = setup(t);
+  const build = () => buildSite({ toolRoot: ROOT, config: s.config, backupDir: s.backupDir });
+  assert.doesNotMatch((await build()).html, /suivi\.js/);
+  fs.writeFileSync(path.join(s.dir, 'assets', 'suivi.js'), '/* suivi */');
+  const built = await build();
+  assert.match(built.html, /<script src="assets\/suivi\.js\?v=[0-9a-f]{10}" async><\/script>\s*<\/head>/);
+  assert.ok(built.files.includes('assets/suivi.js'));
+});
+
 test('slugId évite les doublons et l’ancre de l’accueil', () => {
   assert.equal(slugId('Élan & Cie', []), 'elan-cie');
   assert.equal(slugId('App', ['app', 'app-2']), 'app-3');
