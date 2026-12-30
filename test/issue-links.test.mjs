@@ -82,7 +82,7 @@ for (const [kind, ghOk, outcome] of [
       + '\nrunSingleStep(step, [projet], new Set())', {
         step, projet, state, buildStepSummary, exhaustedEngines: new Map(), pilotStep: async () => true, persistRun() {}, allowedStep: () => true, runnerSupports: () => false,
         ensureWorkBranch: async () => ({ ok: true }), workBranch: () => 'main',
-        USAGE_MARKER: 'USAGE', QUOTA_MARKER: 'QUOTA',
+        USAGE_MARKER: 'USAGE', QUOTA_MARKER: 'QUOTA', MOTIF_MARKER: 'MOTIF',
         async spawnStreaming(_cmd, _args, _path, { onData }) {
           onData('=== Projet : issue #42 ===\n');
           annonce.resolve();

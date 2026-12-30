@@ -677,6 +677,13 @@ a.btn-primary { color: var(--accent-ink); }
   display: grid;
   gap: .7rem;
 }
+.dock-mode { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .9rem; }
+.dock-mode .seg button { padding: .5rem 1.1rem; font-weight: 600; }
+.dock-advanced > * + * { margin-top: .55rem; }
+body.hide-cure [data-run-mode="cure"], body.hide-cure [data-act="cure"] { display: none; }
+.cure-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .75rem; margin: 0; }
+.cure-facts dt { color: var(--muted); font-size: .85rem; }
+.cure-facts dd { margin: 0; font: 700 1.4rem var(--display); }
 .dock-until { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .75rem; }
 .dock-until label { font-weight: 600; }
 .dock-until select, .dock-until input, .model-picker select { font: inherit; color: var(--ink); background: var(--surface); border: 1.5px solid var(--line); border-radius: 8px; padding: .3rem .5rem; }

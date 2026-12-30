@@ -252,6 +252,48 @@ if (batchIssueModal && batchIssueForm) {
   });
 }
 
+/* ---------- Bilan de la Cure ---------- */
+
+const CURE_STATES = { corrigé: ['ok', 'Corrigé'], ouvert: ['', 'À traiter'], 'non résolu': ['bad', 'Non résolu'], écarté: ['', 'Écarté'] };
+
+async function openCureModal(project) {
+  const modal = $('cure-modal');
+  const body = $('cure-modal-body');
+  $('cure-modal-title').textContent = `Cure : ${project.name}`;
+  body.innerHTML = '<p class="empty">Lecture…</p>';
+  modal.showModal();
+  const res = await fetch(`/api/cure?${new URLSearchParams({ projectId: project.id })}`).catch(() => null);
+  const data = await res?.json().catch(() => null);
+  if (!res?.ok || !data) {
+    body.innerHTML = `<p class="empty">${esc(data?.error || 'Bilan illisible.')}</p>`;
+    return;
+  }
+  if (!data.debut) {
+    body.innerHTML = '<p class="empty">Aucune Cure pour ce projet. Coche-le, choisis « Cure » puis lance.</p>';
+    return;
+  }
+  const of = (state) => data.constats.filter((c) => c.etat === state);
+  const pct = (n) => (n?.essayes ? `${Math.round((100 * n.attrapes) / n.essayes)} %` : 'non mesuré');
+  const fixed = of('corrigé');
+  const group = (title, list) => (list.length ? `<h3>${title} (${list.length})</h3>${list.map((c) => {
+    const [tone, label] = CURE_STATES[c.etat] || ['', c.etat];
+    return `<article class="card">
+      <div class="card-line"><strong>${esc(c.titre)}</strong><span class="${tone}">${esc(label)} · ${esc(c.gravite)}</span></div>
+      <p>${esc(c.probleme || '')}</p>
+      <p class="muted">${esc([c.fichier, c.preuve === 'prouvee' ? 'prouvé par un test' : '', c.commit ? `commit ${c.commit}` : '', c.note].filter(Boolean).join(' · '))}</p>
+    </article>`;
+  }).join('')}` : '');
+  body.innerHTML = `<dl class="cure-facts">
+      <div><dt>Corrigés</dt><dd>${fixed.length}</dd></div>
+      <div><dt>Prouvés par un test</dt><dd>${fixed.filter((c) => c.preuve === 'prouvee').length}</dd></div>
+      <div><dt>À traiter</dt><dd>${of('ouvert').length + of('non résolu').length}</dd></div>
+      <div><dt>Bugs injectés attrapés</dt><dd>${esc(pct(data.filet?.avant))}${data.fin ? ` → ${esc(pct(data.filet?.apres))}` : ''}</dd></div>
+    </dl>
+    ${group('Corrigés', fixed)}${group('À traiter', [...of('ouvert'), ...of('non résolu')])}${group('Écartés après vérification', of('écarté'))}`;
+}
+
+$('cure-modal-close').addEventListener('click', () => $('cure-modal').close());
+
 /* ---------- Correctifs refusés ---------- */
 
 function renderPatches() {

@@ -172,12 +172,35 @@ const UNTIL_HELP = {
   'pace-7d': 'Continue tant que le % de tokens restants dépasse le % de temps restant sur 7 jours (attend la fenêtre 5 h si besoin).',
 };
 
+/* Objectif du lancement : seuls les réglages utiles à cet objectif restent visibles. */
+const RUN_MODES = {
+  entretien: 'De petites améliorations régulières, un sous-agent à la fois.',
+  cure: 'Audit complet, corrections des défauts les plus graves, tests renforcés, puis bilan avant / après.',
+  issues: 'Corrige les issues GitHub ouvertes par AIM, les plus anciennes d’abord.',
+};
+const cureInput = $('cure-corrections');
+let runMode = Object.hasOwn(RUN_MODES, prefs.mode) ? prefs.mode : 'entretien';
+if (prefs.cureCorrections !== undefined) cureInput.value = prefs.cureCorrections;
+
+function renderMode() {
+  for (const btn of document.querySelectorAll('[data-run-mode]')) btn.setAttribute('aria-pressed', String(btn.dataset.runMode === runMode));
+  $('mode-help').textContent = RUN_MODES[runMode];
+  for (const el of document.querySelectorAll('[data-modes]')) el.hidden = !el.dataset.modes.split(' ').includes(runMode);
+  if (runMode === 'entretien') renderUntil();
+}
+
+function setRunMode(mode) {
+  if (!Object.hasOwn(RUN_MODES, mode)) return;
+  runMode = mode;
+  renderMode();
+}
+
 function renderUntil() {
   const type = untilTypeInput.value;
   const usesWindow = type === 'quota' || type === 'pace';
   untilAtInput.hidden = type !== 'time';
   untilWindowInput.hidden = !usesWindow;
-  $('passes-field').hidden = type !== 'count';
+  $('passes-field').hidden = type !== 'count' || runMode !== 'entretien';
   $('until-help').hidden = type === 'count';
   const helpKey = type === 'quota'
     ? untilWindowInput.value
@@ -185,6 +208,7 @@ function renderUntil() {
   $('until-help').textContent = UNTIL_HELP[helpKey] || '';
 }
 renderUntil();
+renderMode();
 
 function updateAdvancedSummary() {
   const el = $('dock-advanced-summary');
@@ -217,6 +241,8 @@ function fmtClock(at) {
 function savePrefs() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify({
+      mode: runMode,
+      cureCorrections: cureInput.value,
       order: projectOrder,
       excluded: [...excluded],
       pool,
@@ -1120,6 +1146,7 @@ function renderProject(p, idx) {
         <button type="button" class="row-menu-item" role="menuitem" data-act="open-folder" title="Ouvrir ${esc(p.path)} dans l’explorateur de fichiers">${esc(openFolderLabel)}</button>
         <button type="button" class="row-menu-item" role="menuitem" data-act="idea">Idée</button>
         <button type="button" class="row-menu-item" role="menuitem" data-act="tasks">Sous-agents (${p.tasksCount})</button>
+        <button type="button" class="row-menu-item" role="menuitem" data-act="cure" title="Défauts trouvés et corrigés par la dernière Cure">Bilan de la Cure</button>
         <button type="button" class="row-menu-item" role="menuitem" data-act="map" title="Voir la carte du travail effectué">${esc(window.__mapButtonLabel || 'Voir la carte')}</button>
         <button type="button" class="row-menu-item more" role="menuitem" data-act="more" aria-expanded="${isExpanded}">${isExpanded ? 'Masquer les détails' : 'Détails'}</button>
       </div>
@@ -1514,7 +1541,8 @@ projectsEl.addEventListener('click', (e) => {
     if (expanded.has(p.id)) expanded.delete(p.id); else expanded.add(p.id);
     renderProjects();
     projectsEl.querySelector(`[data-id="${CSS.escape(p.id)}"] .row-menu-trigger`)?.focus();
-  } else if (act === 'open-folder') openFolderProject(p, btn);
+  } else if (act === 'cure') openCureModal(p);
+  else if (act === 'open-folder') openFolderProject(p, btn);
   else if (act === 'fix') startSingleRun({ ...one, directIssueFix: true, specificIssue: Number(btn.dataset.issue) }, null, btn);
   else if (act === 'fix-all') startSingleRun({ ...one, directIssueFix: true }, null, btn);
   else if (act === 'audit') startSingleRun({ ...one, runPrs: true }, null, btn);
@@ -1599,8 +1627,10 @@ function renderLaunch() {
   const catalog = Number(catalogInput.value) || 0;
   const maxIssues = Number(maxIssuesInput.value) || 1;
   // En boucle, on compte les étapes d'un tour : une passe par projet au plus.
-  const loop = untilTypeInput.value !== 'count' && !dryRunInput.checked;
-  const steps = ids.reduce((sum, id) => {
+  const loop = runMode === 'entretien' && untilTypeInput.value !== 'count' && !dryRunInput.checked;
+  const cureMode = runMode === 'cure';
+  const steps = cureMode ? ids.length : ids.reduce((sum, id) => {
+    if (runMode === 'issues') return sum + maxIssues;
     const ov = perProjectOverrides[id] || {};
     const passes = Number(ov.catalogIterations ?? (loop ? 1 : catalog));
     return sum
@@ -1621,7 +1651,7 @@ function renderLaunch() {
 
   $('launch-label').textContent = isRunning
     ? 'Cycle en cours'
-    : (dryRunInput.checked ? 'Simuler le cycle' : 'Lancer le cycle');
+    : (dryRunInput.checked ? 'Simuler' : (cureMode ? 'Lancer la Cure' : 'Lancer le cycle'));
   const end = untilTypeInput.value === 'time'
     ? `jusqu’à ${untilAtInput.value ? fmtClock(untilAtInput.value) : '?'}`
     : (untilTypeInput.value === 'pace'
@@ -1630,6 +1660,7 @@ function renderLaunch() {
   let detail = loop
     ? `${ids.length} projet${ids.length > 1 ? 's' : ''}, ${steps} étape${steps > 1 ? 's' : ''} par tour, ${end}, avec ${modelName}`
     : `${ids.length} projet${ids.length > 1 ? 's' : ''}, jusqu’à ${steps} étape${steps > 1 ? 's' : ''} avec ${modelName}`;
+  if (cureMode) detail = `${ids.length} projet${ids.length > 1 ? 's' : ''}, jusqu’à ${Number(cureInput.value) || 1} corrections chacun, avec ${modelName}`;
   if (ids.length === 0) detail = 'Coche au moins un projet';
   else if (!allowedPools.length) detail = 'Aucun moteur IA autorisé dans les paramètres';
   else if (steps === 0) detail = 'Ajoute au moins une passe';
@@ -1656,6 +1687,13 @@ runForm.addEventListener('change', (e) => {
   renderLaunch();
 });
 runForm.addEventListener('input', renderLaunch);
+for (const btn of document.querySelectorAll('[data-run-mode]')) {
+  btn.addEventListener('click', () => {
+    setRunMode(btn.dataset.runMode);
+    savePrefs();
+    renderLaunch();
+  });
+}
 
 runForm.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -1670,15 +1708,20 @@ runForm.addEventListener('submit', async (e) => {
   $('launch-label').textContent = 'Démarrage…';
   const res = await postJson('/api/run', {
     projects,
-    catalogIterations: Number(catalogInput.value),
-    runIssues: runIssuesInput.checked,
+    mode: runMode,
+    cureCorrections: Number(cureInput.value),
+    catalogIterations: runMode === 'issues' ? 0 : Number(catalogInput.value),
+    runIssues: runMode === 'issues' || runIssuesInput.checked,
     maxIssues: Number(maxIssuesInput.value),
-    runPrs: runPrsInput.checked,
+    runPrs: runMode !== 'issues' && runPrsInput.checked,
     balancePasses: balancePassesInput ? balancePassesInput.checked : false,
     dryRun: dryRunInput.checked,
     ...engineChoice(),
-    until: untilChoice(),
-    perProject: perProjectOverrides,
+    until: runMode === 'entretien' ? untilChoice() : { type: 'count' },
+    // Les réglages par projet portent sur l'entretien ; en mode Issues, seul le moteur propre à un projet compte.
+    perProject: runMode === 'issues'
+      ? Object.fromEntries(Object.entries(perProjectOverrides).map(([id, { provider, model, maxIssues }]) => [id, { provider, model, maxIssues }]))
+      : perProjectOverrides,
   });
   if (!res.ok) {
     showError(res.data.error || 'Impossible de démarrer.');
@@ -1820,6 +1863,7 @@ function stepSummaryOf(step, rawLog = '') {
     else if (kind === 'wrapup') objective = 'Vérifier, synchroniser Git et clôturer la journée';
     else if (kind === 'vitrine') objective = step.label || 'Mettre à jour la vitrine';
     else if (kind === 'retry') objective = 'Retenter un correctif précédemment refusé';
+    else if (kind === 'cure') objective = step?.label || 'Cure du projet';
     else if (kind === 'task') objective = step?.label || 'Exécuter un sous-agent ciblé';
     else if (kind === 'catalog') objective = 'Exécuter une passe d’amélioration du catalogue';
     else objective = step?.label || 'Exécuter l’étape';
@@ -3160,7 +3204,18 @@ refreshAgyUsage();
 refreshCodexUsage();
 loadModels();
 let autoUpdatesEnabled;
+let runModeDefaultApplied = false;
 window.applyRunConfig = (values) => {
+  document.body.classList.toggle('hide-cure', values['features.cure'] === false);
+  for (const [mode, key] of [['entretien', 'content.modeEntretien'], ['cure', 'content.modeCure'], ['issues', 'content.modeIssues']]) {
+    if (values[key]) document.querySelector(`[data-run-mode="${mode}"]`).textContent = values[key];
+  }
+  if (!runModeDefaultApplied) {
+    runModeDefaultApplied = true;
+    if (prefs.mode === undefined) setRunMode(values['behavior.defaultRunMode']);
+    if (prefs.cureCorrections === undefined && values['behavior.cureCorrections']) cureInput.value = values['behavior.cureCorrections'];
+  }
+  if (values['features.cure'] === false && runMode === 'cure') setRunMode('entretien');
   const allowed = values['behavior.enabledProviders'];
   allowedPools = Array.isArray(allowed) ? POOLS.filter((p) => allowed.includes(p.provider)) : POOLS;
   if (allowedPools.length && !allowedPools.some((p) => p.key === pool)) pool = allowedPools[0].key;

@@ -855,3 +855,22 @@ test('app-config : présentation des réserves des IA', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('réglages de la Cure : valeurs par défaut, bornes et choix validés', () => {
+  const dir = makeTmpDir();
+  try {
+    const store = createAppConfigStore({ configFile: path.join(dir, 'c.json'), historyFile: path.join(dir, 'h.json') });
+    assert.equal(store.get('behavior.preuve'), 'souple');
+    assert.equal(store.get('behavior.defaultRunMode'), 'entretien');
+    assert.equal(store.get('behavior.essaimAgents'), 3);
+    const clean = sanitizeStoredConfig({ 'behavior.preuve': 'laxiste', 'behavior.engineConcurrency': 50, 'behavior.cureCorrections': 12 }).values;
+    assert.equal(clean['behavior.preuve'], 'souple');
+    assert.equal(clean['behavior.engineConcurrency'], 2);
+    assert.equal(clean['behavior.cureCorrections'], 12);
+    for (const key of ['features.cure', 'features.epreuve', 'features.tournoi', 'features.contagion', 'features.lecons', 'features.reposSousAgents', 'features.controleAvantPasse', 'features.consigneEvoluee', 'behavior.mutationBudgetSec']) {
+      assert.ok(CONFIG_SCHEMA.some((f) => f.key === key && f.secret === false), key);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

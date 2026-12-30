@@ -28,7 +28,7 @@ import {
 } from './lib/pilot.mjs';
 import { getProjectStatus, invalidateProjectStatusCache, loadProjects, removeRunLock } from './lib/projects.mjs';
 import { buildProjectEvolution, computePassStatsSummary, parsePassHistoryJsonl } from './lib/pass-stats.mjs';
-import { buildQueue, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
+import { buildQueue, nextSteps, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
 import { createAppConfigStore } from './lib/app-config.mjs';
 import { createTelemetry } from './lib/telemetry.mjs';
 import { listThemes } from './lib/themes.mjs';
@@ -46,6 +46,8 @@ import { fetchIssueThread, fetchIssueUrl, postIssueReply } from './lib/issues.mj
 import { shutdownServer, spawnDetachedServer } from './lib/server-control.mjs';
 import { cancelPcShutdown, schedulePcShutdown } from './lib/shutdown.mjs';
 import { addSubagent, deleteSubagent, generateSubagentWithAI, moveSubagent, updateSubagent } from './lib/subagents.mjs';
+import { addMotif, MOTIF_MARKER, parseMotifLine } from './lib/contagion.mjs';
+import { trialConfig } from './lib/epreuve.mjs';
 import { mergeTokenUsage, parseUsageMarkerLine, USAGE_MARKER } from './lib/token-usage.mjs';
 import { checkReadable, parseUntil, UntilRun } from './lib/until.mjs';
 import { applyToolUpdate, checkToolUpdate } from './lib/updater.mjs';
@@ -66,6 +68,10 @@ if (fs.existsSync(ENV_FILE)) {
 const PUBLIC_DIR = path.join(HERE, 'public');
 const PROJECTS_FILE = path.join(HERE, 'projects.json');
 const VITRINE_FILE = path.join(HERE, 'vitrine.json');
+// Défauts prouvés dans un projet, à rechercher dans les autres (lib/contagion.mjs).
+const MOTIFS_FILE = path.join(HERE, '.auto-improve', 'motifs.json');
+// Consigne de méthode retenue par « npm run evoluer » (scripts/evoluer.mjs).
+const CONSIGNE_FILE = path.join(HERE, '.auto-improve', 'consigne.json');
 const VITRINE_DATA_DIR = path.join(HERE, '.auto-improve', 'vitrine');
 const RUNS_DIR = path.join(HERE, '.runs');
 const PILOT_FILE = path.join(HERE, '.auto-improve', 'pilot.json');
@@ -337,6 +343,26 @@ async function prepareUntil(run, index) {
   return false;
 }
 
+/** Réglages d'une Cure, lus au lancement. */
+function cureSettings(body, projects) {
+  const agents = Number(appConfig.get('behavior.essaimAgents')) || 1;
+  return {
+    corrections: body.cureCorrections ?? appConfig.get('behavior.cureCorrections'),
+    agents,
+    tournoi: appConfig.get('features.tournoi') === false ? [] : enabledProviders(),
+    epreuves: appConfig.get('features.epreuve') === false ? [] : projects.filter((p) => trialConfig(p, VITRINE_FILE)).map((p) => p.id),
+  };
+}
+
+function evolvedInstruction() {
+  if (appConfig.get('features.consigneEvoluee') === false) return '';
+  try {
+    return String(JSON.parse(fs.readFileSync(CONSIGNE_FILE, 'utf8')).texte ?? '');
+  } catch {
+    return '';
+  }
+}
+
 function startQueue(queue, run = null) {
   state.queue = queue;
   state.stopReason = null;
@@ -598,6 +624,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
       // Un ancien run.mjs ignore « --provider codex » et lancerait Claude avec un modèle GPT.
       const outdated = (step.provider === 'codex' && !runnerSupports(step.projectPath, 'handleCodexEvent'))
         || ((step.review || step.kind === 'retry') && !runnerSupports(step.projectPath, 'AIM_RUNNER_V2'))
+        || (step.kind === 'cure' && !runnerSupports(step.projectPath, 'cureAudit'))
         || (step.directIssueFix && !runnerSupports(step.projectPath, 'AIM_DIRECT_ISSUE_PROMPT'))
         || (workBranch(project) !== 'main' && !runnerSupports(step.projectPath, 'AIM_BRANCH'));
       if (outdated) {
@@ -633,6 +660,11 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           } else if (line.includes(QUOTA_MARKER)) {
             const spent = parseQuotaMarkerLine(line);
             if (spent) exhaustedEngines.set(spent.provider, spent.message);
+          } else if (line.includes(MOTIF_MARKER)) {
+            const motif = parseMotifLine(line);
+            if (motif && appConfig.get('features.contagion') !== false) {
+              try { addMotif(MOTIFS_FILE, project.id, motif); } catch (err) { console.error('Motif non enregistré :', err); }
+            }
           } else {
             recordStepIssue(line);
             appendLog(step.id, `${line}\n`);
@@ -653,6 +685,15 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           AIM_MAX_FILES: String(getCfg('behavior.maxChangedFiles') ?? 40),
           AIM_STRICT_REVIEW: getCfg('behavior.strictReview') ? '1' : '0',
           AIM_PROFILE: getCfg('behavior.projectProfiling') === false ? '0' : '1',
+          AIM_PREUVE: String(getCfg('behavior.preuve') ?? 'souple'),
+          AIM_BASELINE: getCfg('features.controleAvantPasse') === false ? '0' : '1',
+          AIM_LECONS: getCfg('features.lecons') === false ? '0' : '1',
+          AIM_REPOS: getCfg('features.reposSousAgents') === false ? '0' : '1',
+          AIM_MUTATION_SEC: String(getCfg('behavior.mutationBudgetSec') ?? 240),
+          AIM_CONSIGNE: typeof evolvedInstruction === 'function' ? evolvedInstruction() : '',
+          AIM_PROJET: step.projectId,
+          AIM_MOTIFS: getCfg('features.contagion') === false || typeof MOTIFS_FILE === 'undefined' ? '' : MOTIFS_FILE,
+          AIM_NAVIGATEUR: String(getCfg('vitrine.browserPath') ?? ''),
         },
         onData: handleChunk,
         onChild: (child) => {
@@ -752,10 +793,10 @@ async function executeQueue(run) {
         await runSingleStep(state.queue[i], projects, skipRemainingIssuesFor, run);
       }
     } else {
-      // Parallélisme par moteur : 1 tâche active simultanée par moteur, jamais 2 sur le même projet.
-      const busyProviders = new Set();
-      const busyProjects = new Set();
+      // Parallélisme : quelques tâches par moteur (réglable), jamais deux sur le même projet.
       const inFlight = new Set();
+      // Une étape lancée reste « en attente » le temps de lire les quotas : elle occupe déjà sa place.
+      const launched = new Set();
 
       while (true) {
         if (state.stopRequested) {
@@ -764,15 +805,11 @@ async function executeQueue(run) {
           }
           if (inFlight.size === 0) break;
         } else {
-          for (const step of state.queue) {
-            if (step.status !== 'pending') continue;
-            const providerKey = step.provider || 'default';
-            if (busyProviders.has(providerKey) || busyProjects.has(step.projectId)) continue;
-            busyProviders.add(providerKey);
-            busyProjects.add(step.projectId);
+          const limit = Math.max(1, Math.min(4, Number(appConfig.get('behavior.engineConcurrency')) || 1));
+          for (const step of nextSteps(state.queue.map((s) => (launched.has(s) && s.status === 'pending' ? { ...s, status: 'running' } : s)), limit)) {
+            launched.add(step);
             const p = runSingleStep(step, projects, skipRemainingIssuesFor, null).finally(() => {
-              busyProviders.delete(providerKey);
-              busyProjects.delete(step.projectId);
+              launched.delete(step);
               inFlight.delete(p);
             });
             inFlight.add(p);
@@ -1524,6 +1561,18 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, { ok: true, url: created.url, number: created.number });
   }
 
+  if (req.method === 'GET' && url.pathname === '/api/cure') {
+    const project = getProjects().find((p) => p.id === url.searchParams.get('projectId'));
+    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    try {
+      const { debut = null, fin = null, filet = {}, constats = [] } = JSON.parse(fs.readFileSync(path.join(project.path, '.auto-improve', 'cure.json'), 'utf8'));
+      return sendJson(res, 200, { debut, fin, filet: { avant: filet.avant ?? null, apres: filet.apres ?? null }, constats });
+    } catch (err) {
+      if (err?.code !== 'ENOENT') return sendJson(res, 500, { error: 'Bilan de la Cure illisible.' });
+      return sendJson(res, 200, { debut: null, constats: [] });
+    }
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/idea') {
     const body = await readJsonBody(req, res);
     if (!body) return;
@@ -1860,9 +1909,14 @@ async function handleRequest(req, res) {
         bypassPipeline: body.bypassPipeline !== undefined ? Boolean(body.bypassPipeline) : defaultBypass,
         balancePasses,
         ...(passCounts && { passCounts }),
+        mode: body.mode === 'cure' ? 'cure' : 'entretien',
+        ...(body.mode === 'cure' && { cure: cureSettings(body, projects) }),
       };
+      if (runParams.mode === 'cure' && appConfig.get('features.cure') === false) {
+        return sendJson(res, 403, { error: 'La Cure est désactivée dans les paramètres.' });
+      }
       // La simulation et les lancements ciblés ne bouclent jamais.
-      const single = directIssueFix || runParams.dryRun || runParams.fixPr || runParams.specificIssue || runParams.specificTask || runParams.retryPatch;
+      const single = directIssueFix || runParams.mode === 'cure' || runParams.dryRun || runParams.fixPr || runParams.specificIssue || runParams.specificTask || runParams.retryPatch;
       const stop = single ? null : parseUntil(runParams.until);
       if (stop?.error) return sendJson(res, 400, { error: stop.error });
       const run = stop && new UntilRun(stop.until, runParams, projects);

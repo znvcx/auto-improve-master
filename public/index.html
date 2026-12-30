@@ -134,24 +134,17 @@
       </ul>
 
       <form id="run-form" class="dock">
-        <div class="dock-until">
-          <label for="until-type">Durée du cycle</label>
-          <select id="until-type">
-            <option value="count">Nombre de passes fixe</option>
-            <option value="time">Jusqu’à une date et heure</option>
-            <option value="quota">Jusqu’à épuisement du quota</option>
-            <option value="pace">Tant que les tokens dépassent le temps</option>
-          </select>
-          <input id="until-at" type="datetime-local" aria-label="Date et heure de fin" hidden>
-          <select id="until-window" aria-label="Fenêtre de quota" hidden>
-            <option value="7d">Fenêtre hebdomadaire</option>
-            <option value="5h">Fenêtre de 5 heures</option>
-          </select>
-          <small id="until-help" class="muted" hidden></small>
+        <div class="dock-mode">
+          <div class="seg" role="group" aria-label="Objectif">
+            <button type="button" data-run-mode="entretien" aria-pressed="true">Entretien</button>
+            <button type="button" data-run-mode="cure" aria-pressed="false">Cure</button>
+            <button type="button" data-run-mode="issues" aria-pressed="false">Issues</button>
+          </div>
+          <small id="mode-help" class="muted" aria-live="polite"></small>
         </div>
 
         <div class="dock-passes">
-          <div id="passes-field" class="stepper-field">
+          <div id="passes-field" class="stepper-field" data-modes="entretien">
             <label for="catalog-iterations">Passes d’amélioration<small>par projet, depuis les sous-agents</small></label>
             <div class="stepper">
               <button type="button" data-step="-1" data-for="catalog-iterations" aria-label="Une passe de moins">−</button>
@@ -159,7 +152,15 @@
               <button type="button" data-step="1" data-for="catalog-iterations" aria-label="Une passe de plus">+</button>
             </div>
           </div>
-          <div class="stepper-field">
+          <div class="stepper-field" data-modes="cure">
+            <label for="cure-corrections">Corrections<small>maximum par projet</small></label>
+            <div class="stepper">
+              <button type="button" data-step="-1" data-for="cure-corrections" aria-label="Une correction de moins">−</button>
+              <input id="cure-corrections" type="number" min="1" max="30" value="9" required>
+              <button type="button" data-step="1" data-for="cure-corrections" aria-label="Une correction de plus">+</button>
+            </div>
+          </div>
+          <div class="stepper-field" data-modes="entretien issues">
             <label for="max-issues">Issues à corriger<small>maximum par projet</small></label>
             <div class="stepper">
               <button type="button" data-step="-1" data-for="max-issues" aria-label="Une issue de moins">−</button>
@@ -169,16 +170,30 @@
           </div>
         </div>
 
-        <div class="dock-options">
-          <label class="switch"><input id="run-issues" type="checkbox" checked><span>Corriger les issues</span></label>
-          <label class="switch" title="Activé par défaut : corrige les issues directement en une passe rapide (~2 min). Décoche uniquement pour lancer le pipeline complet (cadrage + enquête + plan) sur un problème lourd et conséquent."><input id="bypass-pipeline" type="checkbox" checked><span id="bypass-pipeline-label">Mode direct (sans pipeline)</span></label>
-          <label class="switch"><input id="run-prs" type="checkbox" checked><span>Analyser les PR</span></label>
-          <label class="switch" title="Attribue les passes en priorité aux projets qui en ont le moins jusqu'à ce qu'ils soient au même niveau, puis alterne toujours sur les moins avancés."><input id="balance-passes" type="checkbox"><span>Équilibrer les passes</span></label>
-        </div>
-
         <details id="dock-advanced" class="dock-advanced">
-          <summary>Options avancées <span id="dock-advanced-summary" class="dock-advanced-summary muted"></span></summary>
+          <summary>Réglages détaillés <span id="dock-advanced-summary" class="dock-advanced-summary muted"></span></summary>
+          <div class="dock-until" data-modes="entretien">
+            <label for="until-type">Durée du cycle</label>
+            <select id="until-type">
+              <option value="count">Nombre de passes fixe</option>
+              <option value="time">Jusqu’à une date et heure</option>
+              <option value="quota">Jusqu’à épuisement du quota</option>
+              <option value="pace">Tant que les tokens dépassent le temps</option>
+            </select>
+            <input id="until-at" type="datetime-local" aria-label="Date et heure de fin" hidden>
+            <select id="until-window" aria-label="Fenêtre de quota" hidden>
+              <option value="7d">Fenêtre hebdomadaire</option>
+              <option value="5h">Fenêtre de 5 heures</option>
+            </select>
+            <small id="until-help" class="muted" hidden></small>
+          </div>
+          <div class="dock-options" data-modes="entretien">
+            <label class="switch"><input id="run-issues" type="checkbox" checked><span>Corriger les issues</span></label>
+            <label class="switch"><input id="run-prs" type="checkbox" checked><span>Analyser les PR</span></label>
+            <label class="switch" title="Attribue les passes en priorité aux projets qui en ont le moins jusqu'à ce qu'ils soient au même niveau, puis alterne toujours sur les moins avancés."><input id="balance-passes" type="checkbox"><span>Équilibrer les passes</span></label>
+          </div>
           <div class="dock-options dock-options-advanced">
+          <label class="switch" data-modes="entretien issues" title="Activé par défaut : corrige les issues directement en une passe rapide (~2 min). Décoche uniquement pour lancer le pipeline complet (cadrage + enquête + plan) sur un problème lourd et conséquent."><input id="bypass-pipeline" type="checkbox" checked><span id="bypass-pipeline-label">Mode direct (sans pipeline)</span></label>
             <label class="switch" title="Prévisualise sans modifier le code"><input id="dry-run" type="checkbox"><span>Simulation</span></label>
             <label class="switch" title="Empêche Windows de se mettre en veille tant que cet outil est ouvert"><input id="keep-awake" type="checkbox"><span>Empêcher la veille</span></label>
             <label class="switch switch-power"><input id="shutdown" type="checkbox"><span>Éteindre le PC à la fin</span></label>
@@ -319,6 +334,14 @@
       </form>
     </div>
     <div id="tasks-modal-body" class="modal-body"></div>
+  </dialog>
+
+  <dialog id="cure-modal" class="modal" aria-labelledby="cure-modal-title">
+    <div class="modal-head">
+      <h2 id="cure-modal-title">Cure</h2>
+      <button id="cure-modal-close" type="button" class="btn btn-sm">Fermer</button>
+    </div>
+    <div id="cure-modal-body" class="modal-body"></div>
   </dialog>
 
   <dialog id="history-modal" class="modal" aria-labelledby="history-modal-title">
