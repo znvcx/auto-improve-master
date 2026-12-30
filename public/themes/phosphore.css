@@ -60,7 +60,6 @@
   .log-streams .btn.is-active,
   .cfg-nav-badge { color: var(--accent-ink); }
   .launch { transition: box-shadow .15s; }
-  .launch small { font-size: .78rem; }
   .launch:disabled { background: var(--accent-soft); color: var(--muted); opacity: 1; }
   .launch:not(:disabled) { box-shadow: 0 0 22px -6px var(--accent); }
   .launch:hover:not(:disabled) { filter: none; box-shadow: 0 0 34px -2px var(--accent); }
@@ -125,9 +124,11 @@
   .project-row { box-shadow: inset 2px 0 0 var(--accent-project); }
   .project-name strong, .project-title-link, .project-title-text, .project-map { font-size: 1rem; font-weight: 600; }
   .flags { column-gap: 1.1rem; }
-  .count { background: transparent; }
   .count.has { background: var(--accent-soft); color: var(--accent); }
-  .open-item, .pass-stats, .dock-advanced { background: transparent; border: 1px solid var(--line); }
+  .launch-detail { font-size: 1rem; }
+  .goals strong, .stage strong { letter-spacing: 0; }
+  .goals span, .next-task, .panel-head .muted { font-size: .78rem; }
+  .open-item, .pass-stats { background: transparent; border: 1px solid var(--line); }
   .achieved-badge.is-partial { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
   .log-banner { border-left-color: var(--accent); background: var(--accent-soft); color: var(--log-ink); }
   .log-banner-sub { color: var(--muted); }
@@ -160,7 +161,7 @@
     transition: transform .6s ease-out;
   }
   .project.is-working { position: relative; background: var(--accent-soft); }
-  body:has(.status-running) .run { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+  body:has(.status-running) .run { border-left-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
   .topbar:has(.status-running)::after,
   .project.is-working .project-row::after {
     content: "";

@@ -45,6 +45,7 @@ function renderPilot() {
       ? `<span>${esc(hint.message)} Le remplacement se fera au lancement.</span>`
       : `<span>${esc(hint.message)}</span><span class="pilot-actions"><button type="button" class="btn btn-sm btn-primary" data-switch="${esc(hint.to)}">Basculer</button></span>`;
   }
+  if (typeof renderEngineSummary === 'function') renderEngineSummary();
   pilotBar.innerHTML = html;
   pilotBar.hidden = !html;
 }
@@ -269,11 +270,10 @@ async function openCureModal(project) {
     return;
   }
   if (!data.debut) {
-    body.innerHTML = '<p class="empty">Aucune Cure pour ce projet. Coche-le, choisis « Cure » puis lance.</p>';
+    body.innerHTML = '<p class="empty">Pas encore de Cure pour ce projet. Coche-le, choisis « Cure », puis lance.</p>';
     return;
   }
   const of = (state) => data.constats.filter((c) => c.etat === state);
-  const pct = (n) => (n?.essayes ? `${Math.round((100 * n.attrapes) / n.essayes)} %` : 'non mesuré');
   const fixed = of('corrigé');
   const group = (title, list) => (list.length ? `<h3>${title} (${list.length})</h3>${list.map((c) => {
     const [tone, label] = CURE_STATES[c.etat] || ['', c.etat];
@@ -283,12 +283,19 @@ async function openCureModal(project) {
       <p class="muted">${esc([c.fichier, c.preuve === 'prouvee' ? 'prouvé par un test' : '', c.commit ? `commit ${c.commit}` : '', c.note].filter(Boolean).join(' · '))}</p>
     </article>`;
   }).join('')}` : '');
-  body.innerHTML = `<dl class="cure-facts">
-      <div><dt>Corrigés</dt><dd>${fixed.length}</dd></div>
-      <div><dt>Prouvés par un test</dt><dd>${fixed.filter((c) => c.preuve === 'prouvee').length}</dd></div>
-      <div><dt>À traiter</dt><dd>${of('ouvert').length + of('non résolu').length}</dd></div>
-      <div><dt>Bugs injectés attrapés</dt><dd>${esc(pct(data.filet?.avant))}${data.fin ? ` → ${esc(pct(data.filet?.apres))}` : ''}</dd></div>
-    </dl>
+  const proved = fixed.filter((c) => c.preuve === 'prouvee').length;
+  const left = of('ouvert').length + of('non résolu').length;
+  const s = (n) => (n > 1 ? 's' : '');
+  const meter = (label, n) => {
+    if (!n?.essayes) return '';
+    const pct = Math.round((100 * n.attrapes) / n.essayes);
+    return `<div class="net-row"><span>${label}</span><span class="net-track" aria-hidden="true"><i style="width:${pct}%"></i></span><b>${pct} %</b></div>`;
+  };
+  const net = meter(data.fin ? 'Avant' : 'Mesuré', data.filet?.avant) + (data.fin ? meter('Après', data.filet?.apres) : '');
+  body.innerHTML = `<p class="cure-lead">${fixed.length
+    ? `<b>${fixed.length} défaut${s(fixed.length)} corrigé${s(fixed.length)}</b>${proved ? `, dont ${proved} prouvé${s(proved)} par un test` : ''}.`
+    : '<b>Aucun défaut corrigé pour l’instant.</b>'} ${left ? `Il en reste ${left} à traiter : relance une Cure pour continuer.` : 'Il ne reste rien à traiter.'}</p>
+    ${net ? `<section class="net"><h3>Bugs glissés exprès que tes tests attrapent</h3>${net}</section>` : ''}
     ${group('Corrigés', fixed)}${group('À traiter', [...of('ouvert'), ...of('non résolu')])}${group('Écartés après vérification', of('écarté'))}`;
 }
 

@@ -354,6 +354,9 @@ function cureSettings(body, projects) {
   };
 }
 
+// Le programme affiché avant une Cure dit si l'épreuve du réel aura lieu.
+const withTrial = (status, project) => ({ ...status, hasTrial: Boolean(trialConfig(project, VITRINE_FILE)) });
+
 function evolvedInstruction() {
   if (appConfig.get('features.consigneEvoluee') === false) return '';
   try {
@@ -1260,7 +1263,7 @@ async function handleRequest(req, res) {
     if (projectId) {
       const target = projectsList.find((p) => p.id === projectId);
       if (!target) return sendJson(res, 404, { error: 'Projet introuvable.' });
-      const project = await getProjectStatus(target, deployConfig, { fast, force, cacheTtlMs, ...passStatsOptions });
+      const project = withTrial(await getProjectStatus(target, deployConfig, { fast, force, cacheTtlMs, ...passStatsOptions }), target);
       return sendJson(res, 200, {
         running: state.running,
         shutdownOnFinish: state.shutdownOnFinish,
@@ -1271,7 +1274,7 @@ async function handleRequest(req, res) {
       });
     }
     const projects = await Promise.all(
-      projectsList.map((project) => getProjectStatus(project, deployConfig, { fast, force, cacheTtlMs, ...passStatsOptions })),
+      projectsList.map(async (project) => withTrial(await getProjectStatus(project, deployConfig, { fast, force, cacheTtlMs, ...passStatsOptions }), project)),
     );
     return sendJson(res, 200, {
       running: state.running,

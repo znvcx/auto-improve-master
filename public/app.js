@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const projectsEl = $('projects');
 const poolsEl = $('pools');
-const adviceEl = $('engine-advice');
+const teamEl = $('team-picker');
 const pickerEl = $('model-picker');
 const workSummary = $('work-summary');
 const runForm = $('run-form');
@@ -92,6 +92,11 @@ let projectsData = [];
 let projectOrder = Array.isArray(prefs.order) ? prefs.order : [];
 const excluded = new Set(prefs.excluded || []);
 const expanded = new Set();
+const openLists = new Map(); // listes d'issues et de PR dépliées ou repliées à la main, par projet
+let openItemsByDefault = false;
+let allQuotaDetails = false;
+let modelsShown = 4; // modèles visibles d'emblée ; 0 : tous
+let allModelsOpen = false;
 const perProjectOverrides = { ...(prefs.overrides || {}) };
 let modalProjectId = null;
 let editingSubagentId = null;
@@ -172,25 +177,20 @@ const UNTIL_HELP = {
   'pace-7d': 'Continue tant que le % de tokens restants dépasse le % de temps restant sur 7 jours (attend la fenêtre 5 h si besoin).',
 };
 
-/* Objectif du lancement : seuls les réglages utiles à cet objectif restent visibles. */
-const RUN_MODES = {
-  entretien: 'De petites améliorations régulières, un sous-agent à la fois.',
-  cure: 'Audit complet, corrections des défauts les plus graves, tests renforcés, puis bilan avant / après.',
-  issues: 'Corrige les issues GitHub ouvertes par AIM, les plus anciennes d’abord.',
-};
+/* Objectif du lancement : seuls les réglages utiles à cet objectif restent visibles. Le programme (plan.js) l'explique. */
+const RUN_MODES = ['entretien', 'cure', 'issues'];
 const cureInput = $('cure-corrections');
-let runMode = Object.hasOwn(RUN_MODES, prefs.mode) ? prefs.mode : 'entretien';
+let runMode = RUN_MODES.includes(prefs.mode) ? prefs.mode : 'entretien';
 if (prefs.cureCorrections !== undefined) cureInput.value = prefs.cureCorrections;
 
 function renderMode() {
   for (const btn of document.querySelectorAll('[data-run-mode]')) btn.setAttribute('aria-pressed', String(btn.dataset.runMode === runMode));
-  $('mode-help').textContent = RUN_MODES[runMode];
   for (const el of document.querySelectorAll('[data-modes]')) el.hidden = !el.dataset.modes.split(' ').includes(runMode);
   if (runMode === 'entretien') renderUntil();
 }
 
 function setRunMode(mode) {
-  if (!Object.hasOwn(RUN_MODES, mode)) return;
+  if (!RUN_MODES.includes(mode)) return;
   runMode = mode;
   renderMode();
 }
@@ -210,19 +210,12 @@ function renderUntil() {
 renderUntil();
 renderMode();
 
+/* Une ligne repliée dit ce qu'elle contient d'actif. */
 function updateAdvancedSummary() {
-  const el = $('dock-advanced-summary');
-  if (!el) return;
-  const active = [];
-  if (dryRunInput?.checked) active.push('Simulation');
-  if (reviewInput?.checked) active.push('Contre-expertise');
-  if (keepAwakeInput?.checked) active.push('Veille bloquée');
-  if (shutdownInput?.checked) active.push('Extinction');
-  el.textContent = active.length ? `· ${active.join(' · ')}` : '';
+  const untilLabel = runMode === 'entretien' && untilTypeInput.value !== 'count' ? untilTypeInput.selectedOptions[0]?.textContent : '';
+  $('dock-advanced-summary').textContent = [dryRunInput.checked && 'Simulation', untilLabel].filter(Boolean).join(', ');
 }
-for (const input of [dryRunInput, reviewInput, keepAwakeInput, shutdownInput]) {
-  input?.addEventListener('change', updateAdvancedSummary);
-}
+dryRunInput.addEventListener('change', updateAdvancedSummary);
 updateAdvancedSummary();
 
 function untilChoice() {
@@ -363,13 +356,13 @@ function updateBanner() {
     statusBanner.className = 'status status-running';
     if (actives.length > 1) {
       const summary = actives.map((a) => `${a.projectName} (${a.provider || 'moteur'})`).join(', ');
-      statusHeadline.textContent = `${actives.length} tâches en parallèle (${done}/${queue.length} terminées) — ${summary}`;
+      statusHeadline.textContent = `${actives.length} tâches en parallèle : ${summary}`;
     } else if (actives.length === 1) {
-      statusHeadline.textContent = `En cours (${done + 1}/${queue.length}) — [${actives[0].projectName}] ${actives[0].label}`;
+      statusHeadline.textContent = `${actives[0].projectName} : ${actives[0].label.replace(/^Cure : /, '')}`;
     } else {
-      statusHeadline.textContent = `Exécution en cours (${done}/${queue.length})…`;
+      statusHeadline.textContent = 'Exécution en cours…';
     }
-    statusSubline.textContent = "Ne ferme pas la fenêtre pendant l'exécution.";
+    statusSubline.textContent = `${done} étape${done > 1 ? 's' : ''} sur ${queue.length} terminée${done > 1 ? 's' : ''}. Laisse cette fenêtre ouverte.`;
     statusTimer.hidden = false;
     if (runStartedAt) statusTimer.textContent = fmtElapsed(Date.now() - runStartedAt);
     document.title = `⏳ (${done + actives.length}/${queue.length}) AIM`;
@@ -406,7 +399,7 @@ function updateBanner() {
   } else {
     statusBanner.className = 'status status-done';
     statusHeadline.textContent = 'Cycle terminé avec succès';
-    statusSubline.textContent = `${commits} commit(s)/déploiement(s) · ${queue.length} étape(s) traitée(s).${shutdownSuffix}`;
+    statusSubline.textContent = `${commits ? `${commits} étape${commits > 1 ? 's' : ''} sur ${queue.length} ${commits > 1 ? 'ont' : 'a'} donné un commit ou un déploiement` : 'Rien à modifier cette fois'}.${shutdownSuffix}`;
     document.title = '✅ Terminé — AIM';
   }
 }
@@ -415,6 +408,9 @@ function setRunningUi(running) {
   isRunning = running;
   btnStop.hidden = !running;
   btnKill.hidden = !running;
+  document.body.classList.toggle('is-running', running);
+  $('work-title').textContent = running ? 'Tes projets' : 'Sur quels projets ?';
+  $('engine-title').textContent = running ? 'Tes quotas' : 'Avec quelle IA ?';
 
   if (running && !timerInterval) {
     if (!runStartedAt) runStartedAt = Date.now();
@@ -520,18 +516,30 @@ function teamMembers() {
 
 function memberName({ pool: key, model }) {
   const found = modelsOfPool(key).find((m) => m.id === model);
-  return `${POOLS.find((p) => p.key === key).name} · ${found ? found.label.replace(/\s*\(défaut\)/i, '') : model}`;
+  return `${POOLS.find((p) => p.key === key).name}, ${found ? found.label.replace(/\s*\(défaut\)/i, '') : model}`;
 }
 
-function renderTeamRow() {
+function renderTeam() {
   const members = teamMembers();
   const model = currentModel();
   const chips = members.map((m) => `<button type="button" class="chip" data-team-remove="${esc(`${m.pool}|${m.model}`)}" title="Retirer de la répartition">${esc(memberName(m))} ×</button>`).join('');
-  const add = members.some((m) => m.pool === pool && m.model === model)
+  const add = !model || members.some((m) => m.pool === pool && m.model === model)
     ? ''
-    : '<button type="button" class="chip chip-add" data-team-add>+ Ajouter ce modèle</button>';
+    : `<button type="button" class="chip chip-add" data-team-add>+ Ajouter ${esc(memberName({ pool, model }))}</button>`;
   const note = members.length === 1 ? '<span class="muted">Ajoutes-en un second pour répartir.</span>' : '';
-  return `<div class="picker-row"><span title="Les étapes du cycle sont confiées à tour de rôle aux modèles ajoutés">Répartir</span><div class="chips">${chips}${add}${note}</div></div>`;
+  teamEl.innerHTML = `${chips}${add}${note}`;
+  renderEngineSummary();
+}
+
+function renderEngineSummary() {
+  const members = teamMembers().length;
+  const pilotOn = document.querySelector('[data-pilot][aria-pressed="true"]')?.dataset.pilot;
+  $('engine-more-summary').textContent = [
+    reviewInput.checked && !reviewInput.disabled && 'Contre-expertise',
+    members > 1 && `${members} modèles`,
+    pilotOn === 'suggest' && 'Pilote : suggère',
+    pilotOn === 'auto' && 'Pilote automatique',
+  ].filter(Boolean).join(', ');
 }
 
 function renderReview() {
@@ -551,6 +559,7 @@ function renderReview() {
   reviewModelInput.value = models.some((m) => m.id === wanted) ? wanted
     : (models.find((m) => m.id === availableModels.defaults?.[reviewer])?.id || models[0]?.id || '');
   reviewModelInput.dataset.provider = reviewer || '';
+  renderEngineSummary();
 }
 
 for (const input of [reviewInput, reviewProviderInput, reviewModelInput]) {
@@ -563,6 +572,7 @@ for (const input of [reviewInput, reviewProviderInput, reviewModelInput]) {
       reviewModelChoice = input.value;
     }
     renderReview();
+    renderLaunch();
     savePrefs();
   });
 }
@@ -602,9 +612,10 @@ function applyQuotaConfig(values) {
     values['appearance.quotaMetric'] === 'gap' ? 'gap' : 'ratio',
     values['appearance.quotaMainWindow'] === 'short' ? 'short' : 'week',
     values['behavior.quotaPaceMargin'] ?? 10,
+    values['appearance.quotaCards'] === 'all',
   ];
-  if (next.join() === [quotaMetric, quotaMainWindow, paceMargin].join()) return;
-  [quotaMetric, quotaMainWindow, paceMargin] = next;
+  if (next.join() === [quotaMetric, quotaMainWindow, paceMargin, allQuotaDetails].join()) return;
+  [quotaMetric, quotaMainWindow, paceMargin, allQuotaDetails] = next;
   renderPools();
   renderLaunch();
 }
@@ -657,7 +668,7 @@ function paceReveal(id, values) {
 }
 
 /* Tokens et temps restants sur une même règle : l'espace entre les deux repères est l'avance ou le retard. */
-function renderWindow(poolKey, kind, win) {
+function renderWindow(poolKey, kind, win, { brief = false } = {}) {
   const week = kind === 'week';
   const main = kind === quotaMainWindow;
   const title = week ? 'Sur 7 jours' : 'Sur 5 heures';
@@ -671,51 +682,40 @@ function renderWindow(poolKey, kind, win) {
   const unit = `point${points > 1 ? 's' : ''}`;
   const ratio = s.ratio === null ? '–' : fmtRatio(s.ratio);
   const gapText = s.gap === 0 ? 'Aucun écart' : `${points} ${unit} ${s.gap > 0 ? 'd’avance' : 'de retard'}`;
-  const [hero, second] = quotaMetric === 'gap'
-    ? [`${s.gap > 0 ? '+' : s.gap < 0 ? '−' : ''}${points}<small> ${unit}</small>`, `${ratio} tokens / temps`]
-    : [ratio, gapText];
+  const hero = quotaMetric === 'gap' ? `${s.gap > 0 ? '+' : s.gap < 0 ? '−' : ''}${points}<small> ${unit}</small>` : ratio;
   const reveal = paceReveal(`${poolKey}|${kind}`, `${s.tokens}|${time}`);
-  const help = `${s.tokens} % de tokens restants pour ${time} % de temps restant. Une graduation vaut ${week ? 'un jour' : 'une heure'}. ${reset}`;
+  const help = `${s.tokens} % de tokens restants pour ${time} % de temps restant : ${gapText.toLowerCase()}, rapport ${ratio}. Une graduation vaut ${week ? 'un jour' : 'une heure'}. ${reset}`;
+  if (brief) {
+    return `<span class="win is-brief tone-${s.tone} pace-${s.pace}" style="--t:${s.tokens};--r:${time};--units:${week ? 7 : 5}" title="${title} : ${help}">
+      <span class="win-brief"><b>${s.tokens} %</b> de tokens <span class="verdict">${s.verdict}</span></span>
+      <span class="pace"><span class="pace-track" aria-hidden="true"><span class="pace-fill"><i class="pace-base"></i><i class="pace-gap"></i></span><i class="pace-pin pace-pin-time"></i><i class="pace-pin pace-pin-tokens"></i></span></span>
+    </span>`;
+  }
   return `<span class="win${size} tone-${s.tone} pace-${s.pace}${reveal.cls}" style="--t:${s.tokens};--r:${time};--units:${week ? 7 : 5}${reveal.style}" title="${help}">
     <span class="win-top"><span class="win-title">${title}</span><span class="reset">${reset}</span></span>
     <span class="win-head">
       <b class="pace-hero">${hero}</b>
-      <span class="pace-read"><span class="verdict">${s.verdict}</span><span class="pace-second">${main ? second : `${s.tokens}% tokens, ${time}% temps`}</span></span>
+      <span class="pace-read"><span class="verdict">${s.verdict}</span><span class="pace-second">${s.tokens} % des tokens, ${time} % du temps</span></span>
     </span>
     <span class="pace">
-      ${main ? `<span class="pace-label pace-label-tokens">Tokens <b>${s.tokens}%</b></span>` : ''}
       <span class="pace-track" aria-hidden="true"><span class="pace-fill"><i class="pace-base"></i><i class="pace-gap"></i></span><i class="pace-pin pace-pin-time"></i><i class="pace-pin pace-pin-tokens"></i></span>
-      ${main ? `<span class="pace-label pace-label-time">Temps <b>${time}%</b></span>` : ''}
     </span>
   </span>`;
 }
 
-function renderAdvice() {
-  const candidates = allowedPools.map((p) => {
+/* L'IA dont le quota mérite le plus d'être utilisé maintenant, avec la raison. */
+function engineAdvice() {
+  const best = recommendEngine(allowedPools.map((p) => {
     const w = poolWindows(p.key);
     return { key: p.key, windows: [w.short, w.long] };
-  });
-  const best = recommendEngine(candidates);
-  adviceEl.hidden = !best;
-  if (!best) return;
-  const { name } = POOLS.find((p) => p.key === best.key);
+  }));
+  if (!best) return null;
   const reset = best.remMs === null ? 'fenêtre non entamée' : `remis à zéro dans ${fmtRemainingTime(best.remMs)}`;
-  const action = best.key === pool
-    ? '<span class="muted">Sélectionnée</span>'
-    : `<button type="button" class="btn btn-sm btn-primary" data-advice="${best.key}">Choisir</button>`;
-  const html = `<span>IA conseillée : <strong>${esc(name)}</strong> — ${best.tokens} % de tokens restants sur 7 jours, ${reset}.</span>${action}`;
-  // Ne pas réécrire à l'identique : le bouton garderait sinon mal le focus.
-  if (adviceEl.innerHTML !== html) adviceEl.innerHTML = html;
+  return { key: best.key, why: `${best.tokens} % de tokens restants sur 7 jours, ${reset}. C’est le quota à utiliser en premier.` };
 }
 
-adviceEl.addEventListener('click', (e) => {
-  const key = e.target.closest('[data-advice]')?.dataset.advice;
-  // Passe par la carte : même effet qu'un choix à la main, pilote compris.
-  if (key) poolsEl.querySelector(`[data-pool="${key}"]`)?.click();
-});
-
 function renderPools() {
-  renderAdvice();
+  const advice = engineAdvice();
   const active = document.activeElement;
   const focused = active?.dataset?.pool;
   const focusedNative = active?.dataset?.native;
@@ -723,16 +723,22 @@ function renderPools() {
     const w = poolWindows(p.key);
     const on = p.key === pool;
     const quotaId = p.key === 'agy' && isThirdParty(modelByPool.agy) ? 'agy-claude' : p.key;
-    const scope = p.key === 'agy'
+    const full = on || allQuotaDetails;
+    const scope = full && p.key === 'agy'
       ? `<span class="pool-scope">Quota des modèles ${isThirdParty(modelByPool.agy) ? 'Claude' : 'Gemini'}</span>`
       : '';
+    const kinds = quotaMainWindow === 'week' ? ['week', 'short'] : ['short', 'week'];
+    const winOf = (kind) => (kind === 'week' ? w.long : w.short);
     const body = w.error
       ? `<span class="reset">${esc(w.error)}</span>`
-      : `<span class="windows">${(quotaMainWindow === 'week' ? ['week', 'short'] : ['short', 'week']).map((kind) => renderWindow(quotaId, kind, kind === 'week' ? w.long : w.short)).join('')}</span>`;
-    return `<div class="pool" role="radio" aria-checked="${on}" tabindex="0" data-pool="${p.key}">
+      : full
+        ? `<span class="windows">${kinds.map((kind) => renderWindow(quotaId, kind, winOf(kind))).join('')}</span>`
+        : renderWindow(quotaId, kinds[0], winOf(kinds[0]), { brief: true });
+    const badge = advice?.key === p.key ? `<span class="pool-badge" title="${esc(advice.why)}">Conseillée</span>` : '';
+    return `<div class="pool${full ? ' is-full' : ''}" role="radio" aria-checked="${on}" tabindex="0" data-pool="${p.key}">
       <span class="pool-name">
-        <span class="pool-title"><strong>${esc(p.name)}</strong><small>${on ? 'Sélectionné' : `via ${p.via}`}</small></span>
-        <button type="button" class="pool-terminal-btn" data-native="${p.provider}" aria-haspopup="dialog" aria-label="Ouvrir terminal ${esc(p.name)}" title="Ouvrir un terminal ${esc(p.name)}">Ouvrir terminal</button>
+        <span class="pool-title"><i class="pool-radio" aria-hidden="true"></i><strong>${esc(p.name)}</strong>${badge}</span>
+        <button type="button" class="pool-terminal-btn" data-native="${p.provider}" aria-haspopup="dialog" aria-label="Ouvrir un terminal ${esc(p.name)}" title="Ouvrir un terminal ${esc(p.name)}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 4 4 4-4 4M8.5 12H13"/></svg></button>
       </span>
       ${scope}${body}
     </div>`;
@@ -761,17 +767,22 @@ function renderPicker() {
   };
 
   const familyRow = (label, third) => {
-    const chips = families
-      .filter((f) => models.some((m) => m.family === f && m.third === third))
+    const own = families.filter((f) => models.some((m) => m.family === f && m.third === third));
+    const seen = allModelsOpen || !modelsShown || own.length <= modelsShown + 1 ? own : own.filter((f, i) => i < modelsShown || f === selected.family);
+    const rest = own.length - seen.length;
+    const more = rest > 0 || (allModelsOpen && modelsShown && own.length > modelsShown + 1)
+      ? `<button type="button" class="chip chip-more" data-all-models aria-expanded="${allModelsOpen}">${rest > 0 ? `${rest} autres` : 'Réduire'}</button>` : '';
+    const chips = seen
       .map((f) => chip(familyTarget(f), f, f === selected.family, true))
-      .join('');
+      .join('') + more;
     return chips ? `<div class="picker-row"><span>${label}</span><div class="chips">${chips}</div></div>` : '';
   };
   const effortRow = efforts.length > 1
     ? `<div class="picker-row"><span>Effort</span><div class="chips">${efforts.map((m) => chip(m.id, EFFORT_LABELS[m.effort], m.id === selected.id)).join('')}</div></div>`
     : '';
   const hasThird = models.some((m) => m.third);
-  pickerEl.innerHTML = `${familyRow(hasThird ? 'Gemini' : 'Modèle', false)}${familyRow('Claude', true)}${effortRow}${renderTeamRow()}`;
+  pickerEl.innerHTML = `${familyRow(hasThird ? 'Gemini' : 'Modèle', false)}${familyRow('Claude', true)}${effortRow}`;
+  renderTeam();
   updateModelResults();
   hideModelTip();
   renderLaunch();
@@ -893,7 +904,7 @@ poolsEl.addEventListener('keydown', (e) => {
   card.click();
 });
 
-pickerEl.addEventListener('click', (e) => {
+teamEl.addEventListener('click', (e) => {
   const add = e.target.closest('[data-team-add]');
   const remove = e.target.closest('[data-team-remove]');
   if (!add && !remove) return;
@@ -905,6 +916,12 @@ pickerEl.addEventListener('click', (e) => {
 });
 
 pickerEl.addEventListener('click', (e) => {
+  if (e.target.closest('[data-all-models]')) {
+    allModelsOpen = !allModelsOpen;
+    renderPicker();
+    pickerEl.querySelector('[data-all-models]')?.focus();
+    return;
+  }
   const chip = e.target.closest('[data-model]');
   if (!chip) return;
   modelByPool[pool] = chip.dataset.model;
@@ -992,7 +1009,7 @@ function renderOpenItems(p) {
     ? `<button type="button" class="btn btn-sm btn-primary" data-act="audit" ${off}>Analyser ${p.openPrs.length > 1 ? `les ${p.openPrs.length} PR` : 'la PR'}</button>`
     : '';
   const bulk = fixAll + audit;
-  return `<ul class="open-items">${issues}${prs}${bulk ? `<li class="open-bulk">${bulk}</li>` : ''}</ul>`;
+  return `<ul class="open-items" id="open-${esc(p.id)}">${issues}${prs}${bulk ? `<li class="open-bulk">${bulk}</li>` : ''}</ul>`;
 }
 
 function renderDeployButton(p, { menuItem = false } = {}) {
@@ -1110,18 +1127,27 @@ function renderProject(p, idx) {
   }
 
   const onMain = p.branch === p.workBranch;
+  const canAct = !isRunning && onMain;
+  /* Un état qui appelle une action porte le bouton qui le règle. */
+  const flag = (tone, label, act = '', title = '') => (act
+    ? `<button type="button" class="flag-act flag-${tone}" data-act="${act}"${title ? ` title="${esc(title)}"` : ''}>${label}</button>`
+    : `<span class="flag-${tone}"${title ? ` title="${esc(title)}"` : ''}>${label}</span>`);
+  const questions = p.openIssues.filter((i) => i.labels?.some((l) => l.name === 'ai:needs-info')).length;
   const flags = [
     onMain ? '' : `<span class="flag-bad" title="Passe sur ${esc(p.workBranch)} avant de pousser ou déployer (branche de travail réglable dans Configuration)">Branche ${esc(p.branch)}</span>`,
-    p.dirty ? '<span class="flag-warn">Modifications non commitées</span>' : '',
-    p.ahead > 0 ? `<span class="flag-warn">${p.ahead} commit${p.ahead > 1 ? 's' : ''} à pousser</span>` : '',
-    p.hasLock ? '<span class="flag-bad" title="Fichier .auto-improve/run.lock présent">Verrouillé (run.lock)</span>' : '',
-    p.ghError ? `<span class="flag-warn" title="${esc(p.ghError)}">GitHub injoignable</span>` : '',
+    p.dirty ? flag('warn', 'Modifications à commiter', canAct ? 'commit' : '', 'Enregistrer ces modifications dans Git') : '',
+    p.ahead > 0 ? flag('warn', `${p.ahead} commit${p.ahead > 1 ? 's' : ''} à pousser`, canAct ? 'push' : '', 'Envoyer ces commits sur GitHub') : '',
+    questions ? flag('warn', `${questions} question${questions > 1 ? 's' : ''} pour toi`, 'open-items', 'L’IA attend ta réponse pour continuer') : '',
+    p.hasLock ? flag('bad', 'Déverrouiller', 'unlock', 'Un cycle précédent a laissé le fichier .auto-improve/run.lock : le projet est verrouillé') : '',
+    p.patches?.length ? flag('muted', `${p.patches.length} correctif${p.patches.length > 1 ? 's' : ''} refusé${p.patches.length > 1 ? 's' : ''}`, 'patches', 'Relire ce qui a été annulé, ou réessayer') : '',
+    p.ghError ? flag('muted', 'GitHub injoignable', '', p.ghError) : '',
   ].join('');
-  const count = (n, label) => (p.remotePending
-    ? `<span class="count unknown" title="Lecture de GitHub en arrière-plan…"><b>…</b>${label}</span>`
-    : p.ghError
-      ? `<span class="count unknown"><b>?</b>${label}</span>`
-      : `<span class="count ${n ? 'has' : ''}"><b>${n}</b>${label}</span>`);
+  const listOpen = openLists.get(p.id) ?? openItemsByDefault;
+  /* Rien d'ouvert, rien à afficher : seuls les nombres utiles restent. */
+  const count = (n, label) => (n && !p.remotePending && !p.ghError
+    ? `<button type="button" class="count has" data-act="open-items" aria-expanded="${listOpen}" aria-controls="open-${esc(p.id)}" title="${listOpen ? 'Masquer' : 'Voir'} la liste des issues et des PR"><b>${n}</b> ${label}</button>`
+    : '');
+  const loading = p.remotePending ? '<span class="count" title="Lecture de GitHub en arrière-plan">GitHub…</span>' : '';
   const off = isRunning || !onMain ? 'disabled' : '';
   const menuLabel = window.__projectActionsMenuLabel || 'Actions';
   const openFolderLabel = window.__openFolderButtonLabel || 'Ouvrir le dossier';
@@ -1134,12 +1160,9 @@ function renderProject(p, idx) {
     p.patches?.length ? `<button type="button" class="row-menu-item" role="menuitem" data-act="patches">Correctifs refusés (${p.patches.length})</button>` : '',
     hasDeployAction ? renderDeployButton(p, { menuItem: true }) : '',
   ].filter(Boolean).join('');
-  const pendingCount = (p.hasLock ? 1 : 0) + (p.dirty ? 1 : 0) + (p.ahead > 0 ? 1 : 0) + (p.patches?.length ? 1 : 0);
-  const menuAlertClass = p.hasLock ? ' has-alert' : pendingCount > 0 ? ' has-warn' : '';
   const actions = `<details class="row-menu" data-project-menu="${esc(p.id)}">
-    <summary class="btn btn-sm row-menu-trigger${menuAlertClass}" aria-haspopup="menu" title="Options et actions pour ${esc(p.name)}">
+    <summary class="btn btn-sm row-menu-trigger" aria-haspopup="menu" title="Options et actions pour ${esc(p.name)}">
       <span class="row-menu-label">${esc(menuLabel)}</span>
-      ${pendingCount > 0 ? `<span class="row-menu-dot" aria-hidden="true"></span>` : ''}
     </summary>
     <div class="row-menu-panel" role="menu" aria-label="Actions pour ${esc(p.name)}">
       <div class="row-menu-group" role="group" aria-label="Projet">
@@ -1161,7 +1184,7 @@ function renderProject(p, idx) {
 
   const passStats = p.passStats || null;
   const passesCount = passStats ? (passStats.totalPasses || 0) : 0;
-  const passesBadge = `<button type="button" class="count count-passes" data-act="evolution" data-passes-count="${passesCount}" title="${esc(buildPassStatsTooltip(passStats))} · Cliquer pour voir la courbe d’évolution"><b>${passesCount}</b><span class="count-label">${esc(passesBadgeLabel(passesCount))}</span></button>`;
+  const passesBadge = `<button type="button" class="count count-passes" data-act="evolution" data-passes-count="${passesCount}" title="${esc(buildPassStatsTooltip(passStats))} · Cliquer pour voir la courbe d’évolution"><b>${passesCount}</b> <span class="count-label">${esc(passesBadgeLabel(passesCount))}</span></button>`;
 
   const titleUrl = window.__showProjectTitleLink === false ? null : (p.projectUrl || p.githubUrl || null);
   const safeTitleUrl = titleUrl ? safeUrl(titleUrl) : '#';
@@ -1179,17 +1202,18 @@ function renderProject(p, idx) {
   return `<li class="project ${on ? '' : 'is-off'}" data-id="${esc(p.id)}" style="--accent-project:${esc(p.color)}">
     <div class="project-row">
       ${check}
-      <div class="project-name">${projectTitleHtml}<span class="flags">${flags}</span>${p.nextTask ? `<span class="next-task" title="${esc(p.nextTask.title)}">Prochain sous-agent : ${esc(p.nextTask.title)}</span>` : ''}</div>
-      <div class="counts">${count(p.openIssues.length, p.openIssues.length > 1 ? 'issues' : 'issue')}${count(p.openPrs.length, 'PR')}${passesBadge}</div>
+      <div class="project-name">${projectTitleHtml}<span class="flags">${flags}</span><span class="next-task">${passesBadge}${p.nextTask ? `<span title="Prochain sous-agent : ${esc(p.nextTask.title)}">Ensuite : ${esc(p.nextTask.title)}</span>` : ''}</span></div>
+      <div class="counts">${loading}${count(p.openIssues.length, p.openIssues.length > 1 ? 'issues' : 'issue')}${count(p.openPrs.length, 'PR')}</div>
       <div class="row-actions">${actions}</div>
     </div>
-    ${renderOpenItems(p)}
+    ${listOpen ? renderOpenItems(p) : ''}
     ${expanded.has(p.id) ? renderDetails(p) : ''}
   </li>`;
 }
 
 function renderProjects() {
   if (projectsData.length === 0) {
+    workSummary.textContent = 'Un projet est un dossier Git de ton PC.';
     projectsEl.innerHTML = `<li class="empty">Aucun projet configuré pour l’instant.
       <button type="button" class="btn btn-primary" data-open-setup="projects">Ajouter un projet</button></li>`;
     return;
@@ -1537,7 +1561,11 @@ projectsEl.addEventListener('click', (e) => {
   }
   const one = { projects: [p.id], catalogIterations: 0, runIssues: false, runPrs: false, dryRun: dryRunInput.checked };
   const act = btn.dataset.act;
-  if (act === 'more') {
+  if (act === 'open-items') {
+    openLists.set(p.id, !(openLists.get(p.id) ?? openItemsByDefault));
+    renderProjects();
+    projectsEl.querySelector(`[data-id="${CSS.escape(p.id)}"] .count[data-act="open-items"]`)?.focus();
+  } else if (act === 'more') {
     if (expanded.has(p.id)) expanded.delete(p.id); else expanded.add(p.id);
     renderProjects();
     projectsEl.querySelector(`[data-id="${CSS.escape(p.id)}"] .row-menu-trigger`)?.focus();
@@ -1606,6 +1634,9 @@ function updateSelectionButtons() {
   document.querySelectorAll('[data-select]').forEach((btn) => {
     btn.setAttribute('aria-pressed', String(Boolean(state[btn.dataset.select])));
   });
+  // Un point signale qu'un commit ou un envoi attend sur les projets cochés.
+  $('bulk-menu').classList.toggle('has-warn', bulkTargets('commit').length + bulkTargets('push').length > 0);
+  $('bulk-menu-label').textContent = selectedCount ? `Agir sur ${selectedCount > 1 ? `les ${selectedCount} projets cochés` : 'le projet coché'}` : 'Actions groupées';
 }
 
 document.querySelectorAll('[data-select]').forEach((btn) => {
@@ -1621,6 +1652,8 @@ document.querySelectorAll('[data-select]').forEach((btn) => {
 });
 
 /* ---------- Lancement ---------- */
+
+let launchLabel = 'Lancer le cycle';
 
 function renderLaunch() {
   const ids = selectedProjectIds();
@@ -1651,21 +1684,29 @@ function renderLaunch() {
 
   $('launch-label').textContent = isRunning
     ? 'Cycle en cours'
-    : (dryRunInput.checked ? 'Simuler' : (cureMode ? 'Lancer la Cure' : 'Lancer le cycle'));
+    : (dryRunInput.checked ? 'Simuler' : (cureMode ? 'Lancer la Cure' : launchLabel));
   const end = untilTypeInput.value === 'time'
     ? `jusqu’à ${untilAtInput.value ? fmtClock(untilAtInput.value) : '?'}`
     : (untilTypeInput.value === 'pace'
-      ? `tant que tokens % > temps % (${untilWindowInput.value === '5h' ? '5 h' : '7 j'})`
+      ? `tant que les tokens dépassent le temps (${untilWindowInput.value === '5h' ? '5 h' : '7 j'})`
       : `jusqu’à 0 % ${untilWindowInput.value === '5h' ? 'sur 5 h' : 'sur la semaine'}`);
-  let detail = loop
-    ? `${ids.length} projet${ids.length > 1 ? 's' : ''}, ${steps} étape${steps > 1 ? 's' : ''} par tour, ${end}, avec ${modelName}`
-    : `${ids.length} projet${ids.length > 1 ? 's' : ''}, jusqu’à ${steps} étape${steps > 1 ? 's' : ''} avec ${modelName}`;
-  if (cureMode) detail = `${ids.length} projet${ids.length > 1 ? 's' : ''}, jusqu’à ${Number(cureInput.value) || 1} corrections chacun, avec ${modelName}`;
-  if (ids.length === 0) detail = 'Coche au moins un projet';
-  else if (!allowedPools.length) detail = 'Aucun moteur IA autorisé dans les paramètres';
-  else if (steps === 0) detail = 'Ajoute au moins une passe';
-  else if (low) detail += ` · attention, ${low.s.tokens}% de tokens sur ${low.name}`;
-  $('launch-detail').textContent = detail;
+  const names = ids.map((id) => projectsData.find((p) => p.id === id).name);
+  const goal = document.querySelector(`[data-run-mode="${runMode}"] [data-mode-label]`).textContent;
+  const b = (text) => `<b>${esc(text)}</b>`;
+  const size = cureMode
+    ? `${Number(cureInput.value) || 1} correction${Number(cureInput.value) > 1 ? 's' : ''} au plus ${ids.length > 1 ? 'chacun' : ''}`.trim()
+    : loop
+      ? `${steps} étape${steps > 1 ? 's' : ''} par tour, ${end}`
+      : `${steps} étape${steps > 1 ? 's' : ''} au plus`;
+  // Une seule phrase résume tous les choix.
+  let detail = `${b(goal)} sur ${b(names.length > 2 ? `${names.length} projets` : names.join(' et '))} avec ${b(modelName)}, ${esc(size)}.`;
+  if (projectsData.length && ids.length === 0) detail = 'Coche au moins un projet.';
+  else if (!projectsData.length) detail = 'Ajoute un premier projet pour commencer.';
+  else if (!allowedPools.length) detail = 'Aucun moteur IA autorisé dans les Paramètres.';
+  else if (steps === 0) detail = 'Ajoute au moins une passe.';
+  else if (low) detail += ` <span class="flag-warn">Attention, il reste ${low.s.tokens} % de tokens sur ${low.name}.</span>`;
+  if ($('launch-detail').innerHTML !== detail) $('launch-detail').innerHTML = detail;
+  if (typeof renderPlan === 'function') renderPlan();
   btnStart.disabled = isRunning || allowedPools.length === 0 || ids.length === 0 || steps === 0;
 }
 
@@ -1691,7 +1732,9 @@ for (const btn of document.querySelectorAll('[data-run-mode]')) {
   btn.addEventListener('click', () => {
     setRunMode(btn.dataset.runMode);
     savePrefs();
+    updateAdvancedSummary();
     renderLaunch();
+    if (!isRunning) setRunView('plan');
   });
 }
 
@@ -1887,6 +1930,12 @@ function stepSummaryOf(step, rawLog = '') {
   return { objective, achieved: 'yes', achievedLabel: 'Oui', reason: '' };
 }
 
+/* Une ligne par projet quand ses étapes se suivent ; sinon le nom reste sur chaque étape. */
+function isGroupedByProject(steps) {
+  const starts = steps.filter((s, i) => i === 0 || s.projectId !== steps[i - 1].projectId).length;
+  return steps.length > 1 && starts === new Set(steps.map((s) => s.projectId)).size && steps.length > starts;
+}
+
 function renderSteps() {
   logZone.hidden = queue.length === 0;
   stepsList.classList.toggle('is-history', queue.length === 0);
@@ -1902,9 +1951,17 @@ function renderSteps() {
   progressEl.innerHTML = queue.map((s) => `<i class="${esc(s.status)}"></i>`).join('');
 
   const scroll = stepsList.scrollTop;
+  const grouped = isGroupedByProject(queue);
+  const lanesOf = (step) => {
+    if (step.kind !== 'cure') return 1;
+    if (step.swarm) return Number(planSettings['behavior.essaimAgents']) || 1;
+    return step.label.endsWith('audit complet') ? 4 : 1;
+  };
+  const rail = (step) => (typeof railHtml === 'function' ? railHtml(lanesOf(step)) : '');
+  stepsList.style?.setProperty('--rail', `${Math.min(6, Math.max(...queue.map(lanesOf))) * 13 + 7}px`);
   stepsList.innerHTML = queue
-    .map((step) => {
-      const [tone, label] = stepState(step);
+    .map((step, i) => {
+      const [tone, stateLabel] = stepState(step);
       let lock = '';
       if (isLockErrorStep(step)) {
         lock = removedLockProjects.has(step.projectId)
@@ -1916,27 +1973,38 @@ function renderSteps() {
         : '';
       const issueLink = renderStepIssue(step);
       const summary = stepSummaryOf(step, logsByStep[step.id] || '');
-      const detail = [step.detail || (step.status === 'running' ? 'Exécution…' : ''), step.model, step.reviewModel && `${globalThis.__reviewModelLabel || 'Modèle de contre-expertise'} · ${step.reviewModel}`].filter(Boolean).join(' · ');
-      const summaryHtml = `<div class="step-summary">
-          <div class="step-summary-row"><span class="step-summary-k">Objectif</span><span class="step-summary-v">${esc(summary.objective)}</span></div>
-          <div class="step-summary-row"><span class="step-summary-k">Atteint</span><span class="achieved-badge is-${esc(summary.achieved)}">${esc(summary.achievedLabel)}</span></div>
+      const detail = step.status === 'pending' ? '' : [step.detail || (step.status === 'running' ? 'Exécution…' : ''), step.model, step.reviewModel && `${globalThis.__reviewModelLabel || 'Modèle de contre-expertise'} · ${step.reviewModel}`].filter(Boolean).join(' · ');
+      // Une étape à venir n'a rien à raconter ; le détail complet s'ouvre avec son journal.
+      const summaryHtml = summary.achieved === 'pending' ? '' : `<div class="step-summary">
+          ${summary.objective === step.label ? '' : `<div class="step-summary-row"><span class="step-summary-k">Objectif</span><span class="step-summary-v">${esc(summary.objective)}</span></div>`}
+          <div class="step-summary-row is-achieved"><span class="step-summary-k">Atteint</span><span class="achieved-badge is-${esc(summary.achieved)}">${esc(summary.achievedLabel)}</span></div>
           ${summary.reason ? `<div class="step-summary-row is-reason"><span class="step-summary-k">Raison</span><span class="step-summary-v">${esc(summary.reason)}</span></div>` : ''}
           ${step.failureAnalysis ? `<div class="step-summary-row failure-analysis-badge"><span class="step-summary-k">Cause</span><span class="achieved-badge ${step.failureAnalysis.classification === 'structural' ? 'is-structural' : (step.failureAnalysis.classification === 'normal' ? 'is-normal' : 'is-none')}">${step.failureAnalysis.classification === 'structural' ? 'Structurel' : (step.failureAnalysis.classification === 'normal' ? 'Normal' : 'Indispo')}</span></div>` : ''}
         </div>`;
-      return `<li class="step ${step.id === selectedStepId ? 'is-selected' : ''} ${step.status === 'running' ? 'is-running' : ''}">
+      const first = i === 0 || step.projectId !== queue[i - 1].projectId;
+      const last = i === queue.length - 1 || step.projectId !== queue[i + 1].projectId;
+      const head = grouped && first ? `<li class="step-project">${esc(step.projectName)}</li>` : '';
+      const report = step.kind === 'cure' && /bilan$/.test(step.label) && step.status === 'done' && !step.dryRun
+        ? `<button type="button" class="btn btn-sm" data-cure-report="${esc(step.projectId)}">Voir le bilan</button>` : '';
+      const name = grouped ? '' : `<strong>${esc(step.projectName)}</strong> `;
+      const label = grouped ? step.label.replace(/^Cure : (.)/, (_, c) => c.toUpperCase()) : step.label;
+      return `${head}<li class="step is-${esc(tone || step.status)} ${step.id === selectedStepId ? 'is-selected' : ''} ${step.status === 'running' ? 'is-running' : ''} ${grouped ? (first ? 'is-first' : '') + (last ? ' is-last' : '') : ''}">
+        ${rail(step)}
         <button type="button" class="step-open" data-step-id="${esc(step.id)}" title="${esc(step.detail || summary.objective)}">
-          <span><strong>${esc(step.projectName)}</strong> ${esc(step.label)}</span>
-          <span class="step-meta">${esc(detail)}</span>
+          <span>${name}${esc(label)}</span>
+          ${detail ? `<span class="step-meta">${esc(detail)}</span>` : ''}
           ${summaryHtml}
         </button>
-        <span class="step-end">${issueLink}${lock}${skip}<span>${fmtDuration(step.durationMs)}</span><span class="${tone}">${esc(label)}</span></span>
+        <span class="step-end">${issueLink}${report}${lock}${skip}<span>${fmtDuration(step.durationMs)}</span><span class="${tone}">${esc(stateLabel)}</span></span>
       </li>`;
     })
     .join('');
   stepsList.scrollTop = scroll;
   if (!selectedStepId && isRunning) {
     const running = stepsList.querySelector('.is-running');
-    if (running) stepsList.scrollTop = running.offsetTop - stepsList.offsetTop - 40;
+    // Ne défile que si l'étape en cours sort du cadre : le début du projet reste visible.
+    const bottom = running ? running.offsetTop - stepsList.offsetTop + running.offsetHeight : 0;
+    if (bottom > stepsList.scrollTop + stepsList.clientHeight || bottom < stepsList.scrollTop) stepsList.scrollTop = bottom - stepsList.clientHeight * .7;
   }
 }
 
@@ -2016,6 +2084,7 @@ async function loadRun(id, btn) {
       renderSteps();
       renderLog();
       renderTokenUsage();
+      if (typeof setRunView === 'function') setRunView('live');
       historyModal.close();
     } catch {
       showLoadError('Serveur injoignable lors du chargement du cycle.');
@@ -2035,6 +2104,12 @@ stepsList.addEventListener('click', async (e) => {
       const result = await postJson('/api/skip-step', { stepId: skip.dataset.skipStep, skipToken: skip.dataset.skipToken });
       if (!result.ok) showError(result.data.error || 'Impossible de passer cette étape.');
     });
+    return;
+  }
+  const report = e.target.closest('[data-cure-report]');
+  if (report) {
+    const project = projectsData.find((p) => p.id === report.dataset.cureReport);
+    if (project) openCureModal(project);
     return;
   }
   const lock = e.target.closest('[data-remove-lock]');
@@ -2549,29 +2624,24 @@ btnRefresh.addEventListener('click', () => {
 
 window.aimTheme.bindButton(btnTheme);
 
-const topMenu = $('top-menu');
-if (topMenu) {
-  const topMenuTrigger = topMenu.querySelector('.top-menu-trigger');
+for (const menu of document.querySelectorAll('.top-menu')) {
   document.addEventListener('click', (event) => {
-    if (topMenu.open && !topMenu.contains(event.target)) {
-      topMenu.open = false;
-    }
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && topMenu.open) {
-      topMenu.open = false;
-      topMenuTrigger?.focus();
+    if (event.key === 'Escape' && menu.open) {
+      menu.open = false;
+      menu.querySelector('.top-menu-trigger').focus();
     }
   });
-  topMenu.addEventListener('click', (event) => {
+  menu.addEventListener('click', (event) => {
     const item = event.target.closest('.top-menu-item');
-    if (item && item.id !== 'btn-theme') {
-      topMenu.open = false;
-    }
+    if (item && item.id !== 'btn-theme') menu.open = false;
   });
 }
 
 $('btn-show-run').addEventListener('click', () => {
+  if (isRunning || queue.length) setRunView('live');
   $('run-panel').scrollIntoView({ block: 'nearest' });
 });
 
@@ -2912,6 +2982,7 @@ function connectEvents() {
     shutdownPending = Boolean(data.shutdownPending);
     shutdownNotice = data.shutdownNotice || null;
     setRunningUi(Boolean(data.running));
+    if (queue.length && typeof setRunView === 'function') setRunView('live');
     renderSteps();
     renderLog();
     renderTokenUsage();
@@ -2935,6 +3006,7 @@ function connectEvents() {
     shutdownPending = false;
     runStartedAt = Date.now();
     setRunningUi(true);
+    setRunView('live');
     btnStop.disabled = false;
     btnKill.disabled = false;
     renderSteps();
@@ -3020,6 +3092,7 @@ function connectEvents() {
     waiting = null;
     stopReason = JSON.parse(e.data).stopReason || null;
     setRunningUi(false);
+    setRunView(runPanel.dataset.view);
     btnStop.disabled = false;
     btnKill.disabled = false;
     refreshStatus();
@@ -3208,13 +3281,16 @@ let runModeDefaultApplied = false;
 window.applyRunConfig = (values) => {
   document.body.classList.toggle('hide-cure', values['features.cure'] === false);
   for (const [mode, key] of [['entretien', 'content.modeEntretien'], ['cure', 'content.modeCure'], ['issues', 'content.modeIssues']]) {
-    if (values[key]) document.querySelector(`[data-run-mode="${mode}"]`).textContent = values[key];
+    if (values[key]) document.querySelector(`[data-run-mode="${mode}"] [data-mode-label]`).textContent = values[key];
   }
   if (!runModeDefaultApplied) {
     runModeDefaultApplied = true;
     if (prefs.mode === undefined) setRunMode(values['behavior.defaultRunMode']);
     if (prefs.cureCorrections === undefined && values['behavior.cureCorrections']) cureInput.value = values['behavior.cureCorrections'];
   }
+  openItemsByDefault = values['features.expandOpenItems'] === true;
+  modelsShown = values['appearance.modelsShown'] ?? 4;
+  launchLabel = values['content.launchButtonLabel'] || 'Lancer le cycle';
   if (values['features.cure'] === false && runMode === 'cure') setRunMode('entretien');
   const allowed = values['behavior.enabledProviders'];
   allowedPools = Array.isArray(allowed) ? POOLS.filter((p) => allowed.includes(p.provider)) : POOLS;
@@ -3224,6 +3300,8 @@ window.applyRunConfig = (values) => {
   $('review-model-label').textContent = window.__reviewModelLabel;
   renderPools();
   renderPicker();
+  applyPlanConfig(values);
+  window.applyPaletteConfig?.(values);
   renderProjects();
   renderSteps();
   const enabled = values['features.autoCheckUpdates'] !== false;

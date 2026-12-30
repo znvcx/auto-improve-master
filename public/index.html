@@ -26,8 +26,9 @@
 
     <div class="top-actions">
       <span id="sse-status" class="conn" hidden>Reconnexion au serveur…</span>
+      <button id="btn-palette" type="button" class="btn palette-open" aria-haspopup="dialog" title="Trouver une action, un projet ou un réglage"><span>Rechercher</span><kbd>Ctrl K</kbd></button>
       <button id="btn-refresh" type="button" class="btn btn-quiet" title="Relire Git, GitHub et les quotas">Actualiser</button>
-      <button id="btn-wrapup" type="button" class="btn btn-primary" title="Mettre à jour, commiter, pousser et déployer tous les projets, dans le bon ordre">Fin de journée</button>
+      <button id="btn-wrapup" type="button" class="btn" title="Mettre à jour, commiter, pousser et déployer tous les projets, dans le bon ordre">Fin de journée</button>
       <details id="top-menu" class="top-menu">
         <summary class="btn btn-quiet top-menu-trigger" aria-haspopup="menu">Menu</summary>
         <div class="top-menu-panel" role="menu" aria-label="Menu principal">
@@ -72,35 +73,12 @@
   </div>
 
   <main class="deck">
-    <section class="panel engine" aria-labelledby="engine-title">
-      <div class="panel-head">
-        <h2 id="engine-title">Avec quelle IA ?</h2>
-        <div class="pilot">
-          <span class="muted" title="Surveille les quotas : remplace un moteur épuisé et utilise un quota qui va être remis à zéro">Pilote par quota</span>
-          <div id="pilot-mode" class="seg" role="group" aria-label="Pilote par quota">
-            <button type="button" data-pilot="off" aria-pressed="true">Désactivé</button>
-            <button type="button" data-pilot="suggest" aria-pressed="false">Suggère</button>
-            <button type="button" data-pilot="auto" aria-pressed="false">Automatique</button>
-          </div>
-        </div>
-      </div>
-      <div id="pilot-bar" class="pilot-bar" role="status" hidden></div>
-      <div class="panel-scroll">
-        <div id="engine-advice" class="engine-advice" hidden></div>
-        <div id="pools" class="pools" role="radiogroup" aria-labelledby="engine-title"></div>
-        <div id="model-picker" class="model-picker"></div>
-        <div class="model-picker">
-          <div class="chips">
-            <label class="switch"><input id="review" type="checkbox" form="run-form"><span>Contre-expertise</span></label>
-            <div class="chips">
-              <select id="review-provider" aria-label="Moteur de contre-expertise" form="run-form" hidden></select>
-              <label id="review-model-field" hidden>
-                <span id="review-model-label">Modèle de contre-expertise</span>
-                <select id="review-model" form="run-form"></select>
-              </label>
-            </div>
-          </div>
-        </div>
+    <section class="goal" aria-labelledby="goal-title">
+      <h2 id="goal-title">Que veux-tu faire ?</h2>
+      <div class="goals" role="group" aria-labelledby="goal-title">
+        <button type="button" data-run-mode="entretien" aria-pressed="true"><strong data-mode-label>Entretien</strong><span>Améliorer un peu, régulièrement. Un petit défaut à la fois.</span></button>
+        <button type="button" data-run-mode="cure" aria-pressed="false"><strong data-mode-label>Cure</strong><span>Remettre un projet à niveau : tout examiner, puis corriger le plus grave.</span></button>
+        <button type="button" data-run-mode="issues" aria-pressed="false"><strong data-mode-label>Issues</strong><span>Corriger les issues GitHub ouvertes par AIM, la plus ancienne d’abord.</span></button>
       </div>
     </section>
 
@@ -110,126 +88,165 @@
           <h2 id="work-title">Sur quels projets ?</h2>
           <p id="work-summary" class="muted">Lecture des dépôts…</p>
         </div>
-        <div class="work-head-actions">
-          <div class="seg" role="group" aria-label="Sélection rapide">
-            <button type="button" data-select="all">Tous</button>
-            <button type="button" data-select="open">Avec issues ou PR</button>
-            <button type="button" data-select="none">Aucun</button>
-          </div>
-          <button id="btn-new-project" type="button" class="btn btn-sm btn-primary" data-open-add-project title="Ajouter directement un nouveau projet">+ Nouveau projet</button>
-        </div>
+        <button id="btn-new-project" type="button" class="btn btn-sm" data-open-add-project title="Ajouter directement un nouveau projet">+ Nouveau projet</button>
       </div>
-
-      <div id="bulk-git" class="bulk-git" role="group" aria-label="Actions groupées sur les projets">
-        <button id="btn-commit-all" type="button" class="btn btn-sm" disabled>Commiter la sélection</button>
-        <button id="btn-push-all" type="button" class="btn btn-sm" disabled>Pousser la sélection</button>
-        <button id="btn-fix-all-issues" type="button" class="btn btn-sm" title="Lancer la correction directe des issues GitHub ouvertes des projets cochés." disabled>Corriger les issues de la sélection</button>
-        <span class="bulk-git-sep" aria-hidden="true"></span>
-        <button id="btn-batch-issue" type="button" class="btn btn-sm" disabled>Appliquer à la sélection</button>
-        <button id="btn-deploy-selected" type="button" class="btn btn-sm btn-primary" disabled>Déployer la sélection</button>
+      <div class="work-tools">
+        <div class="seg" role="group" aria-label="Sélection rapide">
+          <button type="button" data-select="all">Tous</button>
+          <button type="button" data-select="open">Avec issues ou PR</button>
+          <button type="button" data-select="none">Aucun</button>
+        </div>
+        <details id="bulk-menu" class="top-menu bulk-menu">
+          <summary class="btn btn-sm top-menu-trigger" aria-haspopup="menu" title="Agir en une fois sur tous les projets cochés"><span id="bulk-menu-label">Actions groupées</span></summary>
+          <div id="bulk-git" class="top-menu-panel" role="menu" aria-label="Actions sur les projets cochés">
+            <button id="btn-commit-all" type="button" class="top-menu-item" role="menuitem" title="Enregistrer dans Git les modifications en cours des projets cochés" disabled>Commiter la sélection</button>
+            <button id="btn-push-all" type="button" class="top-menu-item" role="menuitem" title="Envoyer sur GitHub les commits des projets cochés" disabled>Pousser la sélection</button>
+            <button id="btn-fix-all-issues" type="button" class="top-menu-item" role="menuitem" title="Lancer la correction directe des issues GitHub ouvertes des projets cochés." disabled>Corriger les issues de la sélection</button>
+            <button id="btn-batch-issue" type="button" class="top-menu-item" role="menuitem" disabled>Appliquer à la sélection</button>
+            <button id="btn-deploy-selected" type="button" class="top-menu-item" role="menuitem" disabled>Déployer la sélection</button>
+          </div>
+        </details>
       </div>
 
       <ul id="projects" class="projects panel-scroll">
         <li class="empty">Lecture de l’état des projets…</li>
       </ul>
-
-      <form id="run-form" class="dock">
-        <div class="dock-mode">
-          <div class="seg" role="group" aria-label="Objectif">
-            <button type="button" data-run-mode="entretien" aria-pressed="true">Entretien</button>
-            <button type="button" data-run-mode="cure" aria-pressed="false">Cure</button>
-            <button type="button" data-run-mode="issues" aria-pressed="false">Issues</button>
-          </div>
-          <small id="mode-help" class="muted" aria-live="polite"></small>
-        </div>
-
-        <div class="dock-passes">
-          <div id="passes-field" class="stepper-field" data-modes="entretien">
-            <label for="catalog-iterations">Passes d’amélioration<small>par projet, depuis les sous-agents</small></label>
-            <div class="stepper">
-              <button type="button" data-step="-1" data-for="catalog-iterations" aria-label="Une passe de moins">−</button>
-              <input id="catalog-iterations" type="number" min="0" max="20" value="1" required>
-              <button type="button" data-step="1" data-for="catalog-iterations" aria-label="Une passe de plus">+</button>
-            </div>
-          </div>
-          <div class="stepper-field" data-modes="cure">
-            <label for="cure-corrections">Corrections<small>maximum par projet</small></label>
-            <div class="stepper">
-              <button type="button" data-step="-1" data-for="cure-corrections" aria-label="Une correction de moins">−</button>
-              <input id="cure-corrections" type="number" min="1" max="30" value="9" required>
-              <button type="button" data-step="1" data-for="cure-corrections" aria-label="Une correction de plus">+</button>
-            </div>
-          </div>
-          <div class="stepper-field" data-modes="entretien issues">
-            <label for="max-issues">Issues à corriger<small>maximum par projet</small></label>
-            <div class="stepper">
-              <button type="button" data-step="-1" data-for="max-issues" aria-label="Une issue de moins">−</button>
-              <input id="max-issues" type="number" min="1" max="10" value="2" required>
-              <button type="button" data-step="1" data-for="max-issues" aria-label="Une issue de plus">+</button>
-            </div>
-          </div>
-        </div>
-
-        <details id="dock-advanced" class="dock-advanced">
-          <summary>Réglages détaillés <span id="dock-advanced-summary" class="dock-advanced-summary muted"></span></summary>
-          <div class="dock-until" data-modes="entretien">
-            <label for="until-type">Durée du cycle</label>
-            <select id="until-type">
-              <option value="count">Nombre de passes fixe</option>
-              <option value="time">Jusqu’à une date et heure</option>
-              <option value="quota">Jusqu’à épuisement du quota</option>
-              <option value="pace">Tant que les tokens dépassent le temps</option>
-            </select>
-            <input id="until-at" type="datetime-local" aria-label="Date et heure de fin" hidden>
-            <select id="until-window" aria-label="Fenêtre de quota" hidden>
-              <option value="7d">Fenêtre hebdomadaire</option>
-              <option value="5h">Fenêtre de 5 heures</option>
-            </select>
-            <small id="until-help" class="muted" hidden></small>
-          </div>
-          <div class="dock-options" data-modes="entretien">
-            <label class="switch"><input id="run-issues" type="checkbox" checked><span>Corriger les issues</span></label>
-            <label class="switch"><input id="run-prs" type="checkbox" checked><span>Analyser les PR</span></label>
-            <label class="switch" title="Attribue les passes en priorité aux projets qui en ont le moins jusqu'à ce qu'ils soient au même niveau, puis alterne toujours sur les moins avancés."><input id="balance-passes" type="checkbox"><span>Équilibrer les passes</span></label>
-          </div>
-          <div class="dock-options dock-options-advanced">
-          <label class="switch" data-modes="entretien issues" title="Activé par défaut : corrige les issues directement en une passe rapide (~2 min). Décoche uniquement pour lancer le pipeline complet (cadrage + enquête + plan) sur un problème lourd et conséquent."><input id="bypass-pipeline" type="checkbox" checked><span id="bypass-pipeline-label">Mode direct (sans pipeline)</span></label>
-            <label class="switch" title="Prévisualise sans modifier le code"><input id="dry-run" type="checkbox"><span>Simulation</span></label>
-            <label class="switch" title="Empêche Windows de se mettre en veille tant que cet outil est ouvert"><input id="keep-awake" type="checkbox"><span>Empêcher la veille</span></label>
-            <label class="switch switch-power"><input id="shutdown" type="checkbox"><span>Éteindre le PC à la fin</span></label>
-          </div>
-        </details>
-
-        <div id="form-error" class="form-error" role="alert" hidden></div>
-
-        <button id="btn-start" type="submit" class="launch">
-          <span id="launch-label">Lancer le cycle</span>
-          <small id="launch-detail"></small>
-        </button>
-      </form>
     </section>
 
-    <section id="run-panel" class="panel run" aria-labelledby="run-title">
+    <section class="panel engine" aria-labelledby="engine-title">
       <div class="panel-head">
-        <h2 id="run-title">Suivi</h2>
-        <span id="pipeline-progress" class="muted"></span>
+        <h2 id="engine-title">Avec quelle IA ?</h2>
       </div>
-      <div id="progress" class="progress" aria-hidden="true"></div>
-      <div id="token-usage-content" class="tokens" hidden></div>
-      <ol id="steps-list" class="steps"></ol>
-      <div id="log-zone" class="log-zone" hidden>
-        <div class="log-bar">
-          <span id="selected-step-label" class="muted"></span>
-          <div id="log-streams" class="log-streams" hidden></div>
-          <div class="log-actions">
-            <span id="selected-step-issue" hidden></span>
-            <button id="btn-all-logs" type="button" class="btn btn-sm" hidden>Tout le journal</button>
-            <button id="btn-autoscroll" type="button" class="btn btn-sm" aria-pressed="true">Suivre la fin</button>
-            <button id="btn-copy-logs" type="button" class="btn btn-sm">Copier</button>
-            <button id="btn-download-logs" type="button" class="btn btn-sm">Télécharger</button>
+      <div id="pilot-bar" class="pilot-bar" role="status" hidden></div>
+      <div class="panel-scroll">
+        <div id="pools" class="pools" role="radiogroup" aria-labelledby="engine-title"></div>
+        <div id="model-picker" class="model-picker"></div>
+        <details id="engine-more" class="more">
+          <summary>Relecture, répartition et pilote <span id="engine-more-summary" class="more-state"></span></summary>
+          <div class="more-item">
+            <label class="switch"><input id="review" type="checkbox" form="run-form"><span>Contre-expertise</span></label>
+            <p class="muted">Une seconde IA relit chaque changement avant le commit et peut le refuser.</p>
+            <div class="chips">
+              <select id="review-provider" aria-label="Moteur de contre-expertise" form="run-form" hidden></select>
+              <label id="review-model-field" hidden>
+                <span id="review-model-label">Modèle de contre-expertise</span>
+                <select id="review-model" form="run-form"></select>
+              </label>
+            </div>
+          </div>
+          <div class="more-item">
+            <strong>Répartition</strong>
+            <p class="muted">Les étapes sont confiées à tour de rôle aux modèles que tu ajoutes ici.</p>
+            <div id="team-picker" class="chips"></div>
+          </div>
+          <div class="more-item">
+            <strong id="pilot-title">Pilote par quota</strong>
+            <p class="muted">Il surveille tes quotas : il remplace une IA épuisée et utilise un quota qui va être remis à zéro.</p>
+            <div id="pilot-mode" class="seg" role="group" aria-labelledby="pilot-title">
+              <button type="button" data-pilot="off" aria-pressed="true">Désactivé</button>
+              <button type="button" data-pilot="suggest" aria-pressed="false">Suggère</button>
+              <button type="button" data-pilot="auto" aria-pressed="false">Automatique</button>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <form id="run-form" class="dock" aria-label="Lancement">
+      <p id="launch-detail" class="launch-detail" aria-live="polite"></p>
+      <div class="dock-passes">
+        <div id="passes-field" class="stepper-field" data-modes="entretien">
+          <label for="catalog-iterations">Passes par projet</label>
+          <div class="stepper">
+            <button type="button" data-step="-1" data-for="catalog-iterations" aria-label="Une passe de moins">−</button>
+            <input id="catalog-iterations" type="number" min="0" max="20" value="1" required>
+            <button type="button" data-step="1" data-for="catalog-iterations" aria-label="Une passe de plus">+</button>
           </div>
         </div>
-        <pre id="log-output" class="log" tabindex="0"></pre>
+        <div class="stepper-field" data-modes="cure">
+          <label for="cure-corrections">Corrections au plus</label>
+          <div class="stepper">
+            <button type="button" data-step="-1" data-for="cure-corrections" aria-label="Une correction de moins">−</button>
+            <input id="cure-corrections" type="number" min="1" max="30" value="9" required>
+            <button type="button" data-step="1" data-for="cure-corrections" aria-label="Une correction de plus">+</button>
+          </div>
+        </div>
+        <div class="stepper-field" data-modes="entretien issues">
+          <label for="max-issues">Issues au plus</label>
+          <div class="stepper">
+            <button type="button" data-step="-1" data-for="max-issues" aria-label="Une issue de moins">−</button>
+            <input id="max-issues" type="number" min="1" max="10" value="2" required>
+            <button type="button" data-step="1" data-for="max-issues" aria-label="Une issue de plus">+</button>
+          </div>
+        </div>
+      </div>
+
+      <button id="btn-start" type="submit" class="launch" aria-describedby="launch-detail"><span id="launch-label">Lancer le cycle</span></button>
+
+      <details id="dock-advanced" class="more dock-advanced">
+        <summary>Réglages détaillés <span id="dock-advanced-summary" class="more-state"></span></summary>
+        <div class="dock-until" data-modes="entretien">
+          <label for="until-type">Durée du cycle</label>
+          <select id="until-type">
+            <option value="count">Nombre de passes fixe</option>
+            <option value="time">Jusqu’à une date et heure</option>
+            <option value="quota">Jusqu’à épuisement du quota</option>
+            <option value="pace">Tant que les tokens dépassent le temps</option>
+          </select>
+          <input id="until-at" type="datetime-local" aria-label="Date et heure de fin" hidden>
+          <select id="until-window" aria-label="Fenêtre de quota" hidden>
+            <option value="7d">Fenêtre hebdomadaire</option>
+            <option value="5h">Fenêtre de 5 heures</option>
+          </select>
+          <small id="until-help" class="muted" hidden></small>
+        </div>
+        <div class="dock-options">
+          <label class="switch" title="Exécute les étapes à blanc, sans modifier ton code"><input id="dry-run" type="checkbox"><span>Simulation, sans rien modifier</span></label>
+          <label class="switch" data-modes="entretien"><input id="run-issues" type="checkbox" checked><span>Corriger les issues</span></label>
+          <label class="switch" data-modes="entretien"><input id="run-prs" type="checkbox" checked><span>Analyser les PR</span></label>
+          <label class="switch" data-modes="entretien" title="Attribue les passes en priorité aux projets qui en ont le moins jusqu'à ce qu'ils soient au même niveau, puis alterne toujours sur les moins avancés."><input id="balance-passes" type="checkbox"><span>Équilibrer les passes</span></label>
+          <label class="switch" data-modes="entretien issues" title="Activé par défaut : corrige les issues directement en une passe rapide (~2 min). Décoche uniquement pour lancer le pipeline complet (cadrage + enquête + plan) sur un problème lourd et conséquent."><input id="bypass-pipeline" type="checkbox" checked><span id="bypass-pipeline-label">Mode direct (sans pipeline)</span></label>
+        </div>
+      </details>
+
+      <div class="dock-pc" role="group" aria-label="Ton PC pendant le cycle">
+        <label class="switch" title="Empêche l’ordinateur de se mettre en veille tant que cet outil est ouvert"><input id="keep-awake" type="checkbox"><span>Empêcher la veille</span></label>
+        <label class="switch switch-power"><input id="shutdown" type="checkbox"><span>Éteindre le PC à la fin</span></label>
+      </div>
+
+      <div id="form-error" class="form-error" role="alert" hidden></div>
+    </form>
+
+    <section id="run-panel" class="run" data-view="plan" aria-labelledby="run-title">
+      <div class="panel-head">
+        <div>
+          <h2 id="run-title">Ce qui va se passer</h2>
+          <p id="pipeline-progress" class="muted"></p>
+        </div>
+        <div id="run-view" class="seg" role="group" aria-label="Affichage">
+          <button type="button" data-run-view="plan" aria-pressed="true">Programme</button>
+          <button type="button" data-run-view="live" aria-pressed="false">Suivi</button>
+        </div>
+      </div>
+      <div id="plan" class="plan"></div>
+      <div id="live" class="live" hidden>
+        <div id="progress" class="progress" aria-hidden="true"></div>
+        <div id="token-usage-content" class="tokens" hidden></div>
+        <ol id="steps-list" class="steps"></ol>
+        <div id="log-zone" class="log-zone" hidden>
+          <div class="log-bar">
+            <span id="selected-step-label" class="muted"></span>
+            <div id="log-streams" class="log-streams" hidden></div>
+            <div class="log-actions">
+              <span id="selected-step-issue" hidden></span>
+              <button id="btn-all-logs" type="button" class="btn btn-sm" hidden>Tout le journal</button>
+              <button id="btn-autoscroll" type="button" class="btn btn-sm" aria-pressed="true">Suivre la fin</button>
+              <button id="btn-copy-logs" type="button" class="btn btn-sm">Copier</button>
+              <button id="btn-download-logs" type="button" class="btn btn-sm">Télécharger</button>
+            </div>
+          </div>
+          <pre id="log-output" class="log" tabindex="0"></pre>
+        </div>
       </div>
     </section>
   </main>
@@ -522,6 +539,11 @@
     <div id="evolution-modal-body" class="modal-body evo-body"></div>
   </dialog>
 
+  <dialog id="palette" class="modal palette" aria-label="Rechercher une action, un projet ou un réglage">
+    <input id="palette-input" type="search" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Que cherches-tu ? Une action, un projet, un réglage…" aria-label="Rechercher">
+    <ul id="palette-list" class="palette-list" role="listbox" aria-label="Résultats"></ul>
+  </dialog>
+
   <div id="model-tip" class="model-tip" role="tooltip" hidden></div>
 
   <dialog id="participation-modal" class="modal participation" aria-labelledby="participation-title"></dialog>
@@ -529,6 +551,7 @@
   <script src="/model-info.js"></script>
   <script src="/recommend.js"></script>
   <script src="/app.js"></script>
+  <script src="/plan.js"></script>
   <script src="/features.js"></script>
   <script src="/mindmap.js"></script>
   <script src="/evolution.js"></script>
@@ -537,5 +560,6 @@
   <script src="/config-panel.js"></script>
   <script src="/wrapup.js"></script>
   <script src="/vitrine.js"></script>
+  <script src="/palette.js"></script>
 </body>
 </html>

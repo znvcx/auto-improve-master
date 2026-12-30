@@ -877,3 +877,26 @@ test('réglages de la Cure : valeurs par défaut, bornes et choix validés', () 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('réglages de l’écran de lancement : valeurs par défaut et choix validés', () => {
+  assert.equal(DEFAULT_CONFIG['appearance.quotaCards'], 'selected');
+  assert.equal(DEFAULT_CONFIG['appearance.modelsShown'], 4);
+  assert.equal(DEFAULT_CONFIG['features.commandPalette'], true);
+  assert.equal(DEFAULT_CONFIG['features.focusRun'], true);
+  assert.equal(DEFAULT_CONFIG['features.expandOpenItems'], false);
+  const clean = sanitizeStoredConfig({ 'appearance.quotaCards': 'aucune', 'appearance.modelsShown': 99, 'features.focusRun': false }).values;
+  assert.equal(clean['appearance.quotaCards'], 'selected');
+  assert.equal(clean['appearance.modelsShown'], 4);
+  assert.equal(clean['features.focusRun'], false);
+});
+
+test('les réglages lus par le programme sont transmis à la page, jamais les secrets', () => {
+  const source = fs.readFileSync(new URL('../public/plan.js', import.meta.url), 'utf8');
+  const keys = [...new Set(source.match(/(?:features|behavior|appearance)\.[A-Za-z]+/g))];
+  assert.ok(keys.length >= 10);
+  for (const key of keys) {
+    const field = CONFIG_SCHEMA.find((f) => f.key === key);
+    assert.ok(field?.public, `${key} doit exister et être public`);
+    assert.equal(field.secret, false, key);
+  }
+});

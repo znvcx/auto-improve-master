@@ -801,8 +801,8 @@ function viewProjectResult() {
     <h4>Et maintenant ?</h4>
     <ol class="su-next">
       <li>Ferme cette fenêtre : ${esc(p.name)} apparaît dans « Sur quels projets ? ».</li>
-      <li>Choisis une IA en haut à gauche, garde <strong>1 passe</strong> et active <strong>Simulation</strong> pour voir quel sous-agent serait exécuté.</li>
-      <li>Relance sans simulation. Le résultat s’affiche dans « Suivi » ; chaque réussite est un commit sur <code>${esc(p.branch)}</code>, à relire puis pousser avec « Pousser ».</li>
+      <li>Choisis une IA, garde <strong>1 passe</strong> et active <strong>Simulation</strong> (dans « Réglages détaillés ») pour voir quel sous-agent serait exécuté.</li>
+      <li>Relance sans simulation. Le résultat s’affiche en direct à droite ; chaque réussite est un commit sur <code>${esc(p.branch)}</code>, à relire puis pousser avec « Pousser ».</li>
       <li>Le catalogue des sous-agents (« Détails › Sous-agents ») est générique : adapte-le à ton projet quand tu veux.</li>
     </ol>
     <div class="su-actions">
@@ -895,6 +895,13 @@ function viewHelp() {
     </ol>
     <p>Les problèmes trop gros pour être corrigés seuls deviennent des <strong>issues GitHub</strong> (label <code>source:auto-improve</code>), que l’option « Corriger les issues » traite aux cycles suivants.
       <strong>Rien n’est poussé sur GitHub sans ton clic sur « Pousser ».</strong></p>
+
+    <h4>L’écran de lancement</h4>
+    ${qa('Entretien, Cure ou Issues ?', '<strong>Entretien</strong> pour tous les jours : un petit défaut à la fois. <strong>Cure</strong> pour remettre un projet à niveau : audit complet, corrections des défauts les plus graves, tests renforcés et bilan ; elle consomme bien plus de tokens. <strong>Issues</strong> pour corriger les problèmes déjà repérés par l’outil.')}
+    ${qa('Ce qui va se passer', 'Le panneau de droite montre le programme avant de lancer. Une ligne qui se divise signale des travaux menés en parallèle. Clique sur une étape pour en savoir plus. Pendant un cycle, il devient le suivi en direct.')}
+    ${qa('Ce qui protège ton code', 'La liste des garde-fous et leur état. Clique sur l’un d’eux pour le régler.')}
+    ${qa('Rechercher (Ctrl K)', 'Trouve une action, un projet ou un réglage, avec son explication. Pratique quand tu ne sais plus où se trouve une fonction.')}
+    ${qa('Bilan de la Cure', 'Menu <strong>Actions</strong> du projet, « Bilan de la Cure » : ce qui est corrigé, prouvé, et ce qui reste à traiter.')}
 
     <h4>Les réglages du cycle</h4>
     ${qa('Simulation', 'Affiche le sous-agent qui serait exécuté, sans lancer l’IA ni modifier quoi que ce soit. Idéal pour un premier essai.')}

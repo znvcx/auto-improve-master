@@ -138,10 +138,6 @@
     if (headline && document.getElementById('status-banner')?.classList.contains('status-idle') && values['content.idleHeadline']) {
       headline.textContent = values['content.idleHeadline'];
     }
-    const launchLabel = $('launch-label');
-    if (launchLabel && values['content.launchButtonLabel']) {
-      launchLabel.textContent = values['content.launchButtonLabel'];
-    }
     if (typeof values['content.deployButtonLabel'] === 'string' && values['content.deployButtonLabel'].trim()) {
       const deployLabel = values['content.deployButtonLabel'].trim();
       window.__deployButtonLabel = deployLabel;
@@ -402,7 +398,7 @@
       const dirty = dirtyCountForSection(sec.id);
       const matches = q ? matchCount(sec.id) : 0;
       return `<button type="button" class="cfg-nav-btn" data-cfg-sec="${esc(sec.id)}" aria-current="${cfgState.section === sec.id}">
-        <span class="cfg-nav-label"><span>${esc(sec.icon || '')}</span><span>${esc(sec.label)}</span></span>
+        <span class="cfg-nav-label"><span>${esc(sec.label)}</span></span>
         ${dirty ? `<span class="cfg-nav-badge" title="${dirty} modification(s)">${dirty}</span>` : (q ? `<span class="muted">${matches}</span>` : '')}
       </button>`;
     }).join('');
@@ -411,7 +407,7 @@
     cfgNav.innerHTML = `${sectionBtns}
       <div class="cfg-nav-sep" role="separator"></div>
       <button type="button" class="cfg-nav-btn" data-cfg-sec="history" aria-current="${cfgState.section === 'history'}">
-        <span class="cfg-nav-label"><span>↺</span><span>Historique & Audit</span></span>
+        <span class="cfg-nav-label"><span>Historique & Audit</span></span>
         <span class="muted">${histCount}</span>
       </button>`;
   }
@@ -734,12 +730,23 @@
 
   /* ---------- Événements ---------- */
 
-  cfgBtn?.addEventListener('click', () => {
+  /** Ouvre les Paramètres, directement sur une recherche si elle est donnée. */
+  function openConfig(search = '') {
     setFeedback('');
     cfgState.pendingImport = null;
-    cfgModal?.showModal();
+    cfgState.search = search;
+    if (cfgSearch) cfgSearch.value = search;
+    if (!cfgModal?.open) cfgModal?.showModal();
     loadAdminConfig();
-  });
+  }
+  window.openConfig = openConfig;
+  /** Réglages proposés par la recherche. Vide si le serveur exige un jeton encore inconnu. */
+  window.configSchema = async () => {
+    const { ok, data } = await apiFetch('/api/config');
+    return ok ? data.schema : null;
+  };
+
+  cfgBtn?.addEventListener('click', () => openConfig());
 
   cfgModal?.querySelector('[data-close]')?.addEventListener('click', () => cfgModal.close());
 
