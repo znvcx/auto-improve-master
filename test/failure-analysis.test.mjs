@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import {
   analyzeStepFailure,
   buildFailureAnalysisPrompt,
@@ -8,6 +10,8 @@ import {
   parseFailureAnalysisResponse,
   shouldAnalyzeFailure,
 } from '../lib/failure-analysis.mjs';
+import { nextSteps } from '../lib/queue.mjs';
+import { buildStepSummary } from '../lib/step-summary.mjs';
 
 test('shouldAnalyzeFailure : filtre uniquement les vrais échecs', () => {
   assert.equal(shouldAnalyzeFailure({ status: 'failed', outcome: 'échec' }), true);
@@ -113,4 +117,30 @@ test('buildFailureAnalysisPrompt et createFailureIssue', async () => {
   assert.equal(created.number, 99);
   assert.equal(created.url, 'https://github.com/org/repo/issues/99');
   assert.deepEqual(calledArgs.slice(0, 3), ['issue', 'create', '--title']);
+});
+
+test('après une étape en échec, l’analyse a lieu et l’étape suivante du projet démarre', async () => {
+  const serveur = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
+  const extrait = (debut, fin) => serveur.slice(serveur.indexOf(debut), serveur.indexOf(fin));
+  const etape = (id) => ({ id, kind: 'cure', projectId: 'p', projectPath: '/p', label: id, provider: 'agy', status: 'pending' });
+  const queue = [etape('vague-1'), etape('vague-2')];
+  const analyses = [];
+  await runInNewContext(
+    `${extrait('function emitStepEnd(', 'function runnerSupports(')}${extrait('async function runSingleStep(', 'async function executeDeployBatch(')}\nexecuteQueue(null)`,
+    {
+      state: { queue, logsByStep: {}, activeChildren: new Map() },
+      buildStepSummary, nextSteps, shouldAnalyzeFailure, cureTokensLeft: () => Infinity,
+      appConfig: { get: () => undefined }, exhaustedEngines: new Map(), pilotOffer: null,
+      getProjects: () => [{ id: 'p', path: '/p', name: 'P' }],
+      beginRun() {}, finishRun: async () => {}, persistRun() {}, broadcast() {}, appendLog() {},
+      setActiveChild() {}, pilotStep: async () => true, pilotRedo: async () => {}, allowedStep: () => true, runnerSupports: () => true,
+      ensureWorkBranch: async () => ({ ok: true }), workBranch: () => 'main',
+      spawnStreaming: async () => (queue[0].status === 'running' ? 1 : 0),
+      parseStepOutcome: (_log, code) => ({ outcome: code ? 'échec' : 'commit', detail: '' }),
+      analyzeStepFailure: async ({ step }) => { analyses.push(step.id); return { classification: 'normal' }; },
+    },
+  );
+  assert.deepEqual(queue.map((s) => s.status), ['failed', 'done']);
+  assert.deepEqual(analyses, ['vague-1']);
+  assert.equal(queue[0].summary.achieved, 'no');
 });

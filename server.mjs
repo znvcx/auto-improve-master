@@ -488,6 +488,7 @@ function runnerSupports(projectPath, marker) {
 const exhaustedEngines = new Map();
 
 async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
+  const getCfg = typeof appConfig !== 'undefined' ? (k) => appConfig.get(k) : () => undefined;
   const issueKey = `${step.round}:${step.projectId}`;
   if (state.stopRequested) {
     markStepCancelled(step);
@@ -685,7 +686,6 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
         }
       };
 
-      const getCfg = typeof appConfig !== 'undefined' ? (k) => appConfig.get(k) : () => undefined;
       const canSkip = runnerSupports(step.projectPath, 'passer-etape');
       const code = await spawnStreaming('node', step.args, step.projectPath, {
         ipc: canSkip,

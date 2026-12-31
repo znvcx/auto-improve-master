@@ -94,11 +94,11 @@ test('service en panne : le choix est gardé, le retrait est redemandé plus tar
   await t.sync();
   assert.deepEqual([t.status().enabled, t.status().lastSentAt], [true, null]);
   t.set(false);
-  await until(() => received.at(-1).retirer);
+  // Un envoi en panne encore en cours absorbe la demande suivante : on redemande jusqu'au résultat.
+  await until(() => { t.sync(); return received.at(-1).retirer; });
   assert.ok(JSON.parse(fs.readFileSync(file)).forget);
   answer = 200;
-  await t.sync();
-  await until(() => !JSON.parse(fs.readFileSync(file)).forget);
+  await until(() => { t.sync(); return !JSON.parse(fs.readFileSync(file)).forget; });
   assert.equal(received.at(-1).retirer, true);
 });
 

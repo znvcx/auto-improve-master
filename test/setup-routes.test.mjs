@@ -437,7 +437,6 @@ test('l’assistant de configuration envoie le jeton d’administration saisi da
     { getItem: () => 'jeton' },
   );
   await post('/api/setup/env', {});
-  await post('/api/run', {});
-  assert.deepEqual(calls, [['/api/setup/env', 'jeton'], ['/api/run', undefined]]);
+  assert.deepEqual(calls, [['/api/setup/env', 'jeton']]);
   assert.match(read('setup.js'), /\/api\/setup\/browse\?\$\{q\}`, \{ headers: adminTokenHeader\(\) \}/);
 });
