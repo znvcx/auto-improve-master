@@ -161,8 +161,8 @@ La Cure s'adresse à un projet que tu veux rendre nettement plus solide en une f
 2. **Audit** : quatre auditeurs en lecture seule (sécurité, bugs, données, performance) travaillent en parallèle. Un contre-enquêteur essaie ensuite de réfuter chaque constat. Ce qui ne tient pas est écarté, les doublons sont retirés.
 3. **Mesure des tests** : AIM injecte de petits bugs dans une copie du projet et compte ceux que tes tests attrapent.
 4. **Corrections**, des plus graves aux moins graves, chacune dans son commit avec sa preuve.
-5. **Tests renforcés** : l'IA écrit des tests pour les bugs injectés qui étaient passés inaperçus. Ils sont gardés s'ils en attrapent au moins un. La moitié des bugs injectés ne lui est jamais montrée.
-6. **Nouvelle épreuve et bilan** : défauts corrigés, prouvés, restants, et part des bugs injectés attrapés avant et après, calculée sur les bugs que l'IA n'a pas vus. Cette note juge les tests du projet, dans le code JavaScript, PHP et Python seulement. Si aucune vérification du projet ne lance de tests pour le code concerné, le bilan indique « non mesuré » et cite les tests que rien ne lance.
+5. **Tests renforcés** : l'IA écrit des tests pour les bugs injectés qui étaient passés inaperçus. Ils sont gardés s'ils en attrapent au moins un. La moitié des bugs injectés ne lui est jamais montrée. Il y a trois étapes au plus ; elles s'arrêtent dès qu'il ne reste rien à couvrir.
+6. **Nouvelle épreuve et bilan** : défauts corrigés, prouvés, restants, et part des bugs injectés attrapés avant et après, calculée sur les bugs que l'IA n'a pas vus. Cette note juge les tests du projet, dans le code JavaScript, PHP, Python et C# seulement. Les fichiers C# qui pilotent le matériel, Windows ou le réseau ne reçoivent jamais de bug ; `mutationExclure` en écarte d'autres. Si aucune vérification du projet ne lance de tests pour le code concerné, le bilan indique « non mesuré » et cite les tests que rien ne lance.
 
 **Reprise.** Une Cure s'est arrêtée avant d'avoir tout corrigé ? Coche **Reprendre les défauts déjà trouvés** dans les Réglages détaillés : elle s'attaque directement aux défauts restants, sans refaire l'audit.
 
@@ -380,11 +380,13 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
   | Isoler Gemini | activé |
   | Attente d'une commande figée (Gemini) | 5 minutes (0 : jamais arrêté avant 45 minutes) |
   | Preuve par le test | souple (ou désactivée, stricte) |
-  | Temps de chaque mesure des tests | 240 s |
+  | Temps maximal de chaque mesure des tests | 480 s |
   | Bugs injectés par mesure | 60 |
+  | Étapes de tests renforcés | 3 |
+  | Accepter avec réserve | activé : un problème rare et sans gravité est noté et traité ensuite, la correction n'est pas perdue |
   | Épreuve du réel, tournoi, vérification avant la passe, leçons, contagion, repos, consigne du banc | activés |
 
-  Un projet peut fixer ses propres valeurs dans son `config.json` : `preuve`, `baseline`, `lecons`, `repos`, `mutationSec`, `mutationMax`, `gardien`, `isolation`, `attenteTachesMin`, `maxTokensPerRun` (au-delà, pas de nouvelle tentative dans la même passe). `testCible` donne la commande qui lance seulement certains tests, avec `{fichiers}` à la place de leur liste.
+  Un projet peut fixer ses propres valeurs dans son `config.json` : `preuve`, `baseline`, `lecons`, `repos`, `mutationSec`, `mutationMax`, `mutationExclure` (motifs de chemins), `reserves`, `gardien`, `isolation`, `attenteTachesMin`, `maxTokensPerRun` (au-delà, pas de nouvelle tentative dans la même passe). `testCible` donne la commande qui lance seulement certains tests, avec `{fichiers}` à la place de leur liste.
 - **Coupure** : l'historique est écrit au fil du cycle ; Windows ne se met pas en veille automatiquement pendant l'exécution.
 
 ## Licence

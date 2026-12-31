@@ -122,6 +122,8 @@ test('file d’une Cure : phases dans l’ordre, épreuve seulement si une démo
   assert.deepEqual(swarm.map((s) => s.label.replace('Cure : ', '')), ['épreuve du réel', 'audit complet', 'corrections (vague 1/3)', 'corrections (vague 2/3)', 'corrections (vague 3/3)', 'tests renforcés', 'nouvelle épreuve', 'bilan']);
   const resumed = labels({ cure: { corrections: 1, agents: 1, epreuves: ['a'], reprises: ['a'] } });
   assert.deepEqual(resumed, ['Cure : correction (1/1)', 'Cure : tests renforcés', 'Cure : nouvelle épreuve', 'Cure : bilan'], 'reprise : ni audit ni première épreuve');
+  const nets = labels({ cure: { corrections: 1, agents: 1, filet: 3 } }).filter((l) => /renforcés/.test(l));
+  assert.deepEqual(nets, ['Cure : tests renforcés (1/3)', 'Cure : tests renforcés (2/3)', 'Cure : tests renforcés (3/3)']);
   const args = swarm[2].args.join(' ');
   assert.match(args, /essaim\.mjs --agents 3 --tournoi claude,codex --provider claude .*--review codex/);
   assert.ok(swarm.every((s) => s.kind === 'cure'));

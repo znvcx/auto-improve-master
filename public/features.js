@@ -296,6 +296,7 @@ async function openCureModal(project) {
   const netNote = [
     scored?.aveugle ? `Note calculée sur ${scored.essayes} bug${s(scored.essayes)} que l’IA n’a jamais vu${s(scored.essayes)}.` : data.fin ? 'Note flatteuse : l’IA avait vu ces bugs avant d’écrire les tests.' : '',
     data.filet?.langages?.length ? `Elle porte sur le code ${data.filet.langages.join(', ')} seulement.` : '',
+    scored?.parLangage ? `Par langage : ${Object.entries(scored.parLangage).map(([name, n]) => `${name} ${Math.round((100 * n.attrapes) / n.essayes)} %`).join(', ')}.` : '',
   ].filter(Boolean).join(' ');
   body.innerHTML = `<p class="cure-lead">${fixed.length
     ? `<b>${fixed.length} défaut${s(fixed.length)} corrigé${s(fixed.length)}</b>${proved ? `, dont ${proved} prouvé${s(proved)} par un test` : ''}.`

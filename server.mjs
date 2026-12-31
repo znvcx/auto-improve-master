@@ -379,6 +379,7 @@ function cureSettings(body, projects) {
   return {
     corrections: body.cureCorrections ?? appConfig.get('behavior.cureCorrections'),
     agents,
+    filet: appConfig.get('behavior.cureFilet'),
     tournoi: appConfig.get('features.tournoi') === false ? [] : enabledProviders(),
     epreuves: appConfig.get('features.epreuve') === false ? [] : projects.filter((p) => trialConfig(p, VITRINE_FILE)).map((p) => p.id),
     reprises: (body.cureReprise ?? appConfig.get('features.cureReprise')) === true ? projects.filter((p) => openFindings(p) > 0).map((p) => p.id) : [],
@@ -761,7 +762,8 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           AIM_BASELINE: getCfg('features.controleAvantPasse') === false ? '0' : '1',
           AIM_LECONS: getCfg('features.lecons') === false ? '0' : '1',
           AIM_REPOS: getCfg('features.reposSousAgents') === false ? '0' : '1',
-          AIM_MUTATION_SEC: String(getCfg('behavior.mutationBudgetSec') ?? 240),
+          AIM_MUTATION_SEC: String(getCfg('behavior.mutationBudgetSec') ?? 480),
+          AIM_RESERVES: getCfg('features.reserves') === false ? '0' : '1',
           AIM_MUTATION_MAX: String(getCfg('behavior.mutationMax') ?? 60),
           AIM_CONSIGNE: typeof evolvedInstruction === 'function' ? evolvedInstruction() : '',
           AIM_PROJET: step.projectId,

@@ -885,7 +885,7 @@ test('réglages de la Cure : valeurs par défaut, bornes et choix validés', () 
     assert.equal(clean['behavior.preuve'], 'souple');
     assert.equal(clean['behavior.engineConcurrency'], 2);
     assert.equal(clean['behavior.cureCorrections'], 12);
-    for (const key of ['features.cure', 'features.epreuve', 'features.tournoi', 'features.contagion', 'features.lecons', 'features.reposSousAgents', 'features.controleAvantPasse', 'features.consigneEvoluee', 'behavior.mutationBudgetSec', 'behavior.mutationMax']) {
+    for (const key of ['features.cure', 'features.epreuve', 'features.tournoi', 'features.contagion', 'features.lecons', 'features.reposSousAgents', 'features.controleAvantPasse', 'features.consigneEvoluee', 'behavior.mutationBudgetSec', 'behavior.mutationMax', 'behavior.cureFilet', 'features.reserves']) {
       assert.ok(CONFIG_SCHEMA.some((f) => f.key === key && f.secret === false), key);
     }
   } finally {
