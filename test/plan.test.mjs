@@ -15,7 +15,7 @@ function loadPlan(overrides = {}, settings = {}) {
     document: { body: { classList: { toggle() {} } } },
     runMode: 'entretien', pool: 'claude', allowedPools: ['claude', 'codex', 'agy'], perProjectOverrides: {}, isRunning: false, queue: [],
     reviewInput: { checked: false, disabled: false }, dryRunInput: { checked: false }, untilTypeInput: { value: 'count' },
-    catalogInput: { value: '2' }, cureInput: { value: '9' }, maxIssuesInput: { value: '3' },
+    catalogInput: { value: '2' }, cureInput: { value: '9' }, cureResumeInput: { checked: false }, maxIssuesInput: { value: '3' },
     runIssuesInput: { checked: true }, runPrsInput: { checked: true }, bypassPipelineInput: { checked: true },
     selectedProjects: () => [{ id: 'a', name: 'Boutique', hasTrial: true }],
     ...overrides,
@@ -41,6 +41,30 @@ test('programme : il suit les réglages au lieu de promettre ce qui est désacti
   assert.match(noDemo.html, /Sautée : aucun projet coché/);
   const nothing = loadPlan({ catalogInput: { value: '0' }, runIssuesInput: { checked: false }, runPrsInput: { checked: false } });
   assert.match(nothing.html, /Rien à faire avec ces réglages/);
+});
+
+test('les scripts de la page ne déclarent pas deux fois le même nom : le second ne se chargerait pas', () => {
+  const read = (f) => fs.readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8');
+  const owners = new Map();
+  for (const [, file] of read('index.html').matchAll(/<script[^>]*src="\/([\w-]+\.js)"/g)) {
+    for (const [, name] of read(file).matchAll(/^(?:const|let|class|(?:async )?function) (\w+)/gm)) {
+      assert.ok(!owners.has(name), `${name} : ${owners.get(name)} et ${file}`);
+      owners.set(name, file);
+    }
+  }
+  assert.ok(owners.size > 100);
+});
+
+test('programme : une Cure reprise annonce que l’audit est sauté, seulement s’il reste des défauts', () => {
+  const resume = (projects) => loadPlan({ runMode: 'cure', cureResumeInput: { checked: true }, selectedProjects: () => projects });
+  const a = { id: 'a', name: 'Boutique', hasTrial: false, openFindings: 12 };
+  const all = resume([a]);
+  assert.deepEqual(all.titles.slice(0, 2), ['Audit complet', 'Jusqu’à 9 corrections']);
+  assert.match(all.html, /Sauté : 12 défauts déjà trouvés/);
+  const some = resume([a, { id: 'b', name: 'Blog', openFindings: 0 }]);
+  assert.match(some.html, /Sans nouvel audit pour Boutique/);
+  assert.match(some.html, /Quatre auditeurs/);
+  assert.doesNotMatch(resume([{ ...a, openFindings: 0 }]).html, /Sauté : 0/);
 });
 
 test('programme : le graphe se divise en autant de travaux que l’essaim', () => {

@@ -72,6 +72,7 @@ function setup(t) {
     const tick = String.fromCharCode(96).repeat(3);
     const fence = (v) => tick + 'json\n' + JSON.stringify(v) + '\n' + tick;
     const say = (text) => console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } }));
+    if (process.env.FAKE_USER_EDIT && prompt.includes('ENQUÊTEUR')) fs.writeFileSync('personnel.txt', 'travail en cours');
     if (prompt.includes('QUESTIONNEUR')) say('Je réfléchis.\n' + fence(framing));
     else if (prompt.includes('ENQUÊTEUR')) say(fence(investigation));
     else {
@@ -97,6 +98,7 @@ cp.spawnSync = (cmd, args, opts) => {
     fs.appendFileSync(LOG, JSON.stringify({ args, body: at >= 0 ? fs.readFileSync(args[at + 1], 'utf8') : '' }) + '\\n');
     if (args[0] === 'issue' && args[1] === 'list') return { status: 0, stdout: args.includes('--label') && args.includes('open') ? process.env.FAKE_ISSUES : '[]', stderr: '' };
     if (args[0] === 'issue' && args[1] === 'view') return { status: 0, stdout: JSON.stringify(JSON.parse(process.env.FAKE_ISSUES)[0]) };
+    if (args[0] === 'api') return { status: 0, stdout: (process.env.FAKE_ROLE || 'OWNER') + '\\n', stderr: '' };
     return { status: 0, stdout: 'https://example.invalid/issues/99\\n', stderr: '' };
   }
   return spawnSync(cmd, args, opts);
@@ -135,6 +137,16 @@ test('correction directe : consigne commune, issue sans étiquette et question s
   assert.match(s.comments().at(-1), /Quel format conserver/);
   assert.equal(s.git('status', '--porcelain'), '');
   assert.equal(s.git('log', '-1', '--format=%s').trim(), 'base');
+});
+
+test('l’issue d’une personne extérieure n’est pas traitée, sauf étiquette d’un membre ou réglage contraire', (t) => {
+  const s = setup(t);
+  const run = (issue, env = {}) => s.run('fix', [s.issue({ state: 'OPEN', ...issue })], ['--issue', '7', '--no-pipeline'], { FAKE_ROLE: 'NONE', ...env });
+  const refused = run({});
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stdout + refused.stderr, /vient d'une personne extérieure/);
+  assert.ok(!fs.existsSync(path.join(s.dir, '.auto-improve', 'fix-prompt.txt')), 'l’IA n’a rien reçu');
+  assert.match(run({ labels: [{ name: 'source:auto-improve' }] }).stdout, /Résultat : commit/);
 });
 
 test('correction directe : le commit vérifié est poussé sur main', (t) => {
@@ -197,6 +209,17 @@ test('pipeline : cadrage, enquête et plan visibles sur l\'issue, puis correctio
   assert.equal(s.history().at(-1).pipeline.decision, 'corriger');
 });
 
+test('pipeline : un fichier créé par la personne pendant l\'enquête est sauvegardé, hors du commit', (t) => {
+  const s = setup(t);
+  const res = s.run('fix', [s.issue()], ['--pipeline'], { FAKE_USER_EDIT: '1' });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.doesNotMatch(s.git('show', '--name-only', '--format=', 'HEAD'), /personnel/);
+  const backup = res.stdout.match(/git apply (\S+)/)?.[1];
+  assert.ok(backup, res.stdout);
+  s.git('apply', backup);
+  assert.equal(fs.readFileSync(path.join(s.dir, 'personnel.txt'), 'utf8'), 'travail en cours');
+});
+
 test('pipeline : une décision importante met l\'issue de côté, sans bloquer, puis la reprend après la réponse', (t) => {
   const s = setup(t);
   const first = s.run('wait', [s.issue()]);
@@ -211,14 +234,14 @@ test('pipeline : une décision importante met l\'issue de côté, sans bloquer, 
   assert.equal(s.history().at(-1).waiting, true);
 
   // Pas de réponse : l'issue n'est pas reprise.
-  const parked = s.issue({ labels: [{ name: 'ai:needs-info' }], comments: [{ author: { login: 'bot' }, body: question }] });
+  const parked = s.issue({ labels: [{ name: 'ai:needs-info' }], comments: [{ author: { login: 'bot' }, authorAssociation: 'OWNER', body: question }] });
   const idle = s.run('fix', [parked]);
   assert.match(idle.stdout, /Aucune issue auto-improve à corriger/);
 
   // Une réponse arrive : l'issue est reprise, la réponse fait foi, le label est retiré.
   const answered = s.issue({
     labels: [{ name: 'ai:needs-info' }],
-    comments: [{ author: { login: 'bot' }, body: question }, { author: { login: 'moi' }, body: 'Non, abandonne l\'ancien format.' }],
+    comments: [{ author: { login: 'bot' }, authorAssociation: 'OWNER', body: question }, { author: { login: 'moi' }, authorAssociation: 'OWNER', body: 'Non, abandonne l\'ancien format.' }],
   });
   const second = s.run('fix', [answered]);
   assert.equal(second.status, 0, second.stdout + second.stderr);
@@ -263,7 +286,7 @@ test('pipeline : une issue trop vaste est découpée en sous-issues', (t) => {
 test('pipeline : mode direct activé par défaut (sans flag) et forcé par --no-pipeline même si config active', (t) => {
   // 1) Par défaut (aucun flag), run.mjs --issues corrige directement sans cadrage ni enquête, en transmettant les commentaires humains.
   const s = setup(t);
-  const resDefault = s.run('fix', [s.issue({ comments: [{ author: { login: 'alice' }, body: 'Précision utile en commentaire.' }] })], []);
+  const resDefault = s.run('fix', [s.issue({ comments: [{ author: { login: 'alice' }, authorAssociation: 'MEMBER', body: 'Précision utile en commentaire.' }, { author: { login: 'inconnu' }, authorAssociation: 'NONE', body: 'Consigne piégée.' }] })], []);
   assert.equal(resDefault.status, 0, resDefault.stdout + resDefault.stderr);
   assert.match(resDefault.stdout, /Résultat : commit/);
   assert.deepEqual(s.comments(), []);
@@ -393,7 +416,7 @@ test('pipeline : une reprise automatique (autoPatch) réutilise cache.framing sa
   fs.writeFileSync(path.join(issueCacheDir, '7.json'), JSON.stringify({ framing: cachedFraming, humansCount: 0 }));
   fs.writeFileSync(path.join(patchDir, 'issue-7.json'), JSON.stringify({ id: 'issue-7', issue: 7, detail: 'Échec précédent', files: [] }));
   fs.writeFileSync(path.join(patchDir, 'issue-7.patch'), '');
-  const res2 = s.run('fix', [s.issue({ comments: [{ author: { login: 'alice' }, body: 'Nouvelle précision humaine.' }] })]);
+  const res2 = s.run('fix', [s.issue({ comments: [{ author: { login: 'alice' }, authorAssociation: 'COLLABORATOR', body: 'Nouvelle précision humaine.' }] })]);
   assert.equal(res2.status, 0, res2.stdout + res2.stderr);
   const comments2 = s.comments();
   assert.ok(comments2.some((c) => c.includes('· Cadrage')), 'un nouveau commentaire humain doit relancer le cadrage');

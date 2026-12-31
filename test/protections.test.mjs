@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { buildQueue, cureTokensLeft } from '../lib/queue.mjs';
+import { buildQueue, cureStepBudget, cureTokensLeft, freshTokens, parseStepOutcome, redoStep } from '../lib/queue.mjs';
 import { FIXED, GOOD_TEST, repo } from './renfort-outils.mjs';
 
 const save = (file, content) => `fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(content)});`;
@@ -37,6 +37,44 @@ test('gardien : un écart annoncé est accepté et écrit dans le commit, sans a
   assert.equal(r.status, 1, r.out);
   assert.equal(silent.git('rev-list', '--count', 'HEAD').trim(), '1');
   assert.equal(silent.git('status', '--porcelain'), '');
+});
+
+test('gardien : un écart mineur est noté dans le commit sans refuser la correction', (t) => {
+  const s = repo(t, engine([{ ...ECART[0], gravite: 'mineur' }], `${save('src/calcul.mjs', DRIFT)} resume(${FIX});`));
+  const r = s.run([], { AIM_GARDIEN: 'toujours' });
+  assert.equal(r.status, 0, r.out);
+  assert.match(s.git('log', '-1', '--format=%B'), /Écart mineur relevé par le gardien, sans blocage : les décimales/);
+});
+
+test('un commit fait par la personne pendant une passe refusée reste sur la branche', (t) => {
+  const s = repo(t, `if (!fs.existsSync('perso.txt')) { fs.writeFileSync('perso.txt', 'à moi'); const g = (...a) => require('node:child_process').execFileSync('git', a); g('add', 'perso.txt'); g('commit', '-q', '-m', 'perso'); }
+fs.writeFileSync('src/calcul.mjs', 'export const casse = ;'); resume('fix(calcul): casse');`);
+  const r = s.run([], { AIM_MAX_RETRIES: '0' });
+  assert.equal(r.status, 1, r.out);
+  assert.equal(s.git('log', '-1', '--format=%s').trim(), 'perso');
+  assert.equal(s.read('perso.txt'), 'à moi');
+  assert.equal(s.git('status', '--porcelain'), '');
+});
+
+test('résultat d’une étape : un extrait de test cité dans le journal ne compte pas', () => {
+  const log = "[agent 1]   assert.match(r.out, /=== Résultat : étape passée ===/);\n=== Résultat : échec ===\n0 correction(s) intégrée(s) sur 1.\n";
+  assert.deepEqual(parseStepOutcome(log, 1, false), { outcome: 'échec', detail: '0 correction(s) intégrée(s) sur 1.' });
+});
+
+test('budget d’une Cure : cache non compté, une part par étape, la moitié au plus pour l’audit', () => {
+  assert.equal(freshTokens({ totalTokens: 1000, cacheReadTokens: 800 }), 200);
+  const step = (args, extra = {}) => ({ kind: 'cure', projectId: 'a', status: 'pending', args, ...extra });
+  const queue = [step(['--cure', 'audit']), step(['v1']), step(['v2']), step(['filet']), step(['bilan'], { sansIA: true })];
+  assert.equal(cureStepBudget(queue, queue[0], 6000), 3000);
+  queue[0].status = 'done';
+  assert.equal(cureStepBudget(queue, queue[1], 3000), 1000);
+  assert.equal(cureStepBudget(queue, queue[1], Infinity), Infinity);
+});
+
+test('reprise après quota : le moteur épuisé ne revient pas comme relecteur', () => {
+  const step = { id: 's', kind: 'cure', label: 'x', provider: 'claude', review: 'codex', args: ['run', '--provider', 'claude', '--model', 'sonnet', '--review', 'codex'] };
+  assert.equal(redoStep(step, 'codex', '', ['codex']).review, null);
+  assert.equal(redoStep(step, 'codex', '', ['codex', 'agy']).review, 'agy');
 });
 
 test('gardien : une fausse alerte ne bloque rien, et il se limite à la Cure par défaut', (t) => {

@@ -9,11 +9,13 @@ import { checkDeployment, deployGithubWorkflow, deployYnh } from './lib/deploy.m
 import { getAgyUsage, getAvailableModels } from './lib/agy-usage.mjs';
 import { getClaudeUsage } from './lib/claude-usage.mjs';
 import { getCodexUsage } from './lib/codex.mjs';
-import { runAsync, runSync, spawnStreaming } from './lib/exec.mjs';
+import { mapLimit, runAsync, runSync, spawnStreaming } from './lib/exec.mjs';
 import { ensureWorkBranch, validateCommitMessage, workBranch } from './lib/git.mjs';
 import { mergePr, runPrAudit } from './lib/github.mjs';
 import { runPrFix } from './lib/pr-fix.mjs';
-import { getRun, listModelResults, listRuns, recoverRuns, saveRun } from './lib/history.mjs';
+import {
+  getRun, listModelResults, listRunIds, listRuns, MAX_STEP_LOG_CHARS, recoverRuns, saveRun, truncateLog, writeRecord,
+} from './lib/history.mjs';
 import { securityHeaders, validateRequestSecurity } from './lib/http-security.mjs';
 import { ideaTitle, parseIssueNumberFromUrl, sanitizeIssueLabel, validateIdeaText } from './lib/idea.mjs';
 import { allowSleep, keepAwake } from './lib/keep-awake.mjs';
@@ -28,11 +30,11 @@ import {
 } from './lib/pilot.mjs';
 import { getProjectStatus, invalidateProjectStatusCache, loadProjects, removeRunLock } from './lib/projects.mjs';
 import { buildProjectEvolution, computePassStatsSummary, parsePassHistoryJsonl } from './lib/pass-stats.mjs';
-import { buildQueue, cureTokensLeft, nextSteps, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
+import { buildQueue, cureStepBudget, cureTokensLeft, nextSteps, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
 import { createAppConfigStore } from './lib/app-config.mjs';
 import { createTelemetry } from './lib/telemetry.mjs';
 import { listThemes } from './lib/themes.mjs';
-import { handleAppConfigRoute } from './lib/app-config-routes.mjs';
+import { checkAdminAccess, handleAppConfigRoute } from './lib/app-config-routes.mjs';
 import {
   buildModelDescriptions,
   generateAndSaveModelCard,
@@ -42,7 +44,9 @@ import {
 } from './lib/model-descriptions.mjs';
 import { handleSetupRoute } from './lib/setup-routes.mjs';
 import { autoUpdateRunner } from './lib/onboard.mjs';
-import { fetchIssueThread, fetchIssueUrl, postIssueReply } from './lib/issues.mjs';
+
+
+import { fetchIssueThread, fetchIssueUrl, OPEN_ISSUES_ARGS, parseOpenIssues, postIssueReply } from './lib/issues.mjs';
 import { shutdownServer, spawnDetachedServer } from './lib/server-control.mjs';
 import { cancelPcShutdown, schedulePcShutdown } from './lib/shutdown.mjs';
 import { addSubagent, deleteSubagent, generateSubagentWithAI, moveSubagent, updateSubagent } from './lib/subagents.mjs';
@@ -191,22 +195,37 @@ appConfig.onChange((_snapshot, diff) => {
   }
   if (diff.some((d) => d.key === 'performance.saveIntervalSec') && saveTimer && state.running) {
     clearInterval(saveTimer);
-    saveTimer = setInterval(persistRun, saveIntervalMs());
+    saveTimer = setInterval(saveIfChanged, saveIntervalMs());
   }
 });
 
+let unsaved = false;
+const saveIfChanged = () => { if (unsaved) persistRun(); };
+
 // L'historique est écrit au fil du cycle, pour survivre à une coupure.
 function persistRun(complete = false) {
-  const snapshot = structuredClone({
-    id: state.runId,
-    complete,
-    startedAt: state.startedAt,
-    finishedAt: state.finishedAt || new Date().toISOString(),
-    queue: state.queue,
-    logsByStep: state.logsByStep,
-    tokenUsageByModel: state.tokenUsageByModel,
-  });
+  unsaved = false;
+  // Le journal d'une étape finie ne garde en mémoire que ce qui est enregistré : un cycle en boucle peut durer des jours.
+  for (const step of state.queue) {
+    const log = state.logsByStep[step.id];
+    if (step.durationMs && !['running', 'pending'].includes(step.status) && log?.length > MAX_STEP_LOG_CHARS) {
+      state.logsByStep[step.id] = truncateLog(log, MAX_STEP_LOG_CHARS - 200);
+    }
+  }
+  const snapshot = {
+    ...structuredClone({
+      id: state.runId,
+      complete,
+      startedAt: state.startedAt,
+      finishedAt: state.finishedAt || new Date().toISOString(),
+      queue: state.queue,
+      tokenUsageByModel: state.tokenUsageByModel,
+    }),
+    // Les journaux sont des chaînes, jamais modifiées sur place : les copier ne servirait à rien.
+    logsByStep: { ...state.logsByStep },
+  };
   saveChain = saveChain.then(() => saveRun(RUNS_DIR, snapshot)).catch((err) => {
+    unsaved = true;
     console.error("Échec de sauvegarde de l'historique :", err);
   });
   return saveChain;
@@ -220,7 +239,7 @@ function beginRun() {
   state.runId = `run-${state.startedAt.replace(/[:.]/g, '-').slice(0, 23)}`;
   keepAwake();
   persistRun();
-  saveTimer = setInterval(persistRun, saveIntervalMs());
+  saveTimer = setInterval(saveIfChanged, saveIntervalMs());
 }
 
 async function allUsages(force = false) {
@@ -239,19 +258,30 @@ function persistPilot() {
 
 const switchText = (c) => `${PROVIDER_LABELS[c.from]} est à ${c.left} %. ${PROVIDER_LABELS[c.to]} a ${c.toLeft} %.`;
 
+const SPENT = { available: true, fiveHour: { usedPercent: 100 }, thirdPartyFiveHour: { usedPercent: 100 } };
+
+/** Quotas lus, corrigés par ce que les étapes du cycle ont constaté : un moteur coupé est à 0 % même si son compteur dit autre chose. */
+async function cycleUsages(force = false) {
+  const usages = await allUsages(force);
+  return state.running ? { ...usages, ...Object.fromEntries([...exhaustedEngines.keys()].map((p) => [p, SPENT])) } : usages;
+}
+
+/** Moteurs activés auxquels il reste des tokens : un moteur à sec ne doit pas revenir comme relecteur. */
+const liveProviders = (usages) => enabledProviders().filter((p) => !(quotaView(usages[p], p)?.headroom <= 0));
+
 /**
  * Avant chaque étape : si le moteur prévu est à 0 %, suggère ou applique un remplacement.
  * Retourne false si l'étape ne doit pas être lancée (plus aucun quota nulle part).
  */
 async function pilotStep(step) {
   if (pilotMode() === 'off' || !step.provider) return true;
-  const usages = await allUsages();
+  const usages = await cycleUsages();
   const change = suggestSwitch(usages, step.provider, step.model, enabledProviders());
   // Lancer sans quota ferait échouer l'étape pour rien.
   if (!change) return !(pilotMode() === 'auto' && quotaView(usages[step.provider], step.provider, step.model)?.headroom <= 0);
   const text = switchText(change);
   if (pilotMode() === 'auto') {
-    switchEngine(step, change.to, enabledProviders());
+    switchEngine(step, change.to, liveProviders(usages));
     appendLog(step.id, `Pilote : ${text} Étape confiée à ${PROVIDER_LABELS[change.to]} (${step.model}).\n\n`);
   } else if (!pilot.handled.includes(`switch:${state.runId}:${change.from}`)) {
     setOffer({ ...change, kind: 'switch', key: `switch:${state.runId}:${change.from}`, message: `${text} Basculer les étapes restantes ?` });
@@ -262,17 +292,16 @@ async function pilotStep(step) {
 /** Après un échec faute de quota : le sous-agent non terminé est refait avec un autre moteur. */
 async function pilotRedo(step, index) {
   if (pilotMode() === 'off' || !step.provider || step.status !== 'failed' || state.stopRequested) return;
-  const usages = await allUsages(true);
+  const usages = await cycleUsages(true);
   const logText = state.logsByStep[step.id] || '';
   if (!stoppedByQuota(usages[step.provider], step.provider, step.model, logText)) return;
   step.detail = `Coupée par le quota. ${step.detail || ''}`.trim();
   // Le moteur est à bout : on l'écarte même s'il lui reste une miette au compteur.
-  const spent = { available: true, fiveHour: { usedPercent: 100 } };
-  const left = { ...usages, [step.provider]: spent };
+  const left = { ...usages, [step.provider]: SPENT };
   for (const tried of step.triedEngines || []) left[tried] = null;
   const change = suggestSwitch(left, step.provider, '', enabledProviders());
   if (!change) return;
-  const redo = redoStep(step, change.to, logText, enabledProviders());
+  const redo = redoStep(step, change.to, logText, liveProviders({ ...usages, [step.provider]: SPENT }));
   if (pilotMode() === 'auto') {
     const at = state.queue.indexOf(step);
     state.queue.splice(at >= 0 ? at + 1 : index + 1, 0, redo);
@@ -351,11 +380,22 @@ function cureSettings(body, projects) {
     agents,
     tournoi: appConfig.get('features.tournoi') === false ? [] : enabledProviders(),
     epreuves: appConfig.get('features.epreuve') === false ? [] : projects.filter((p) => trialConfig(p, VITRINE_FILE)).map((p) => p.id),
+    reprises: (body.cureReprise ?? appConfig.get('features.cureReprise')) === true ? projects.filter((p) => openFindings(p) > 0).map((p) => p.id) : [],
   };
 }
 
-// Le programme affiché avant une Cure dit si l'épreuve du réel aura lieu.
-const withTrial = (status, project) => ({ ...status, hasTrial: Boolean(trialConfig(project, VITRINE_FILE)) });
+/** Défauts trouvés par la dernière Cure du projet et pas encore corrigés. */
+function openFindings(project) {
+  try {
+    const { constats } = JSON.parse(fs.readFileSync(path.join(project.path, '.auto-improve', 'cure.json'), 'utf8'));
+    return Array.isArray(constats) ? constats.filter((c) => c?.etat === 'ouvert').length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+// Le programme affiché avant une Cure dit si l'épreuve du réel aura lieu, et si des défauts connus restent à corriger.
+const withTrial = (status, project) => ({ ...status, hasTrial: Boolean(trialConfig(project, VITRINE_FILE)), openFindings: openFindings(project) });
 
 function evolvedInstruction() {
   if (appConfig.get('features.consigneEvoluee') === false) return '';
@@ -416,6 +456,9 @@ function getProjects() {
 }
 
 function broadcast(event, data) {
+  unsaved = true;
+  // Une étape finie (commit, push, déploiement) change l'état du projet : l'interface doit le relire.
+  if (event === 'step_end') invalidateProjectStatusCache(data.step.projectPath);
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of clients) {
     try {
@@ -430,7 +473,8 @@ function appendLog(stepId, chunk) {
   const text = chunk.toString('utf8');
   const limit = maxMemLogChars();
   const next = (state.logsByStep[stepId] || '') + text;
-  state.logsByStep[stepId] = next.length > limit
+  // Un dixième de marge : sinon, passé la limite, chaque ligne recopierait tout le journal.
+  state.logsByStep[stepId] = next.length > limit * 1.1
     ? `[... tronqué ...]\n${next.slice(-limit)}`
     : next;
   broadcast('log', { stepId, text });
@@ -486,6 +530,8 @@ function runnerSupports(projectPath, marker) {
 // Moteurs dont le quota s'est épuisé pendant ce cycle (signalé par run.mjs) : leurs étapes suivantes sont sautées
 // au lieu d'échouer une à une en quelques secondes. Vidé au début de chaque cycle.
 const exhaustedEngines = new Map();
+// Projets dont le script n'a pas pu être mis à jour pendant ce cycle : inutile de relancer leurs hooks à chaque étape.
+const runnerUpdateFailed = new Set();
 
 async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
   const getCfg = typeof appConfig !== 'undefined' ? (k) => appConfig.get(k) : () => undefined;
@@ -522,7 +568,8 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
   }
 
   // En boucle, c'est le quota du moteur choisi qui décide : le pilote ne le remplace pas.
-  const hasQuota = run || await pilotStep(step).catch((err) => { console.error('Pilote :', err); return true; });
+  // Le bilan et l'épreuve du réel n'appellent pas l'IA : aucun quota ne les empêche.
+  const hasQuota = run || step.sansIA || await pilotStep(step).catch((err) => { console.error('Pilote :', err); return true; });
   if (state.stopRequested) {
     markStepCancelled(step);
     return;
@@ -537,7 +584,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
 
   const spentEngine = [step.provider, step.review].find((engine) => engine && exhaustedEngines.has(engine));
   // En boucle (« jusqu'à… »), UntilRun suit lui-même les quotas, attend leur retour et refait l'étape : on ne la saute pas.
-  if (spentEngine && !run && step.kind !== 'deploy') {
+  if (spentEngine && !run && !step.sansIA && step.kind !== 'deploy') {
     step.status = 'skipped';
     step.outcome = 'quota épuisé';
     step.detail = `${PROVIDER_LABELS[spentEngine] || spentEngine} : ${exhaustedEngines.get(spentEngine) || 'quota épuisé'}`;
@@ -631,8 +678,17 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
         appendLog(step.id, `Bascule automatique de "${branchCheck.previousBranch}" vers "${branchCheck.branch}".\n\n`);
       }
 
-      if (!step.dryRun && typeof autoUpdateRunner === 'function' && appConfig.get('behavior.runnerAutoUpdate') !== false && autoUpdateRunner(HERE, step.projectPath, project.name)) {
-        appendLog(step.id, 'Script d’amélioration du projet mis à jour (commit séparé).\n\n');
+      if (!step.dryRun && typeof autoUpdateRunner === 'function' && appConfig.get('behavior.runnerAutoUpdate') !== false && !runnerUpdateFailed.has(project.id)) {
+        try {
+          if (await autoUpdateRunner(HERE, step.projectPath, project.name)) appendLog(step.id, 'Script d’amélioration du projet mis à jour (commit séparé).\n\n');
+        } catch (err) {
+          runnerUpdateFailed.add(project.id);
+          appendLog(step.id, `[avertissement] Script d’amélioration non mis à jour : ${err.message}\n\n`);
+        }
+        if (state.stopRequested) {
+          markStepCancelled(step);
+          return;
+        }
       }
 
       // Un ancien run.mjs ignore « --provider codex » et lancerait Claude avec un modèle GPT.
@@ -665,6 +721,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
       const handleChunk = (c) => {
         lineBuf += c.toString('utf8');
         let nl;
+        let shown = '';
         while ((nl = lineBuf.indexOf('\n')) !== -1) {
           const line = lineBuf.slice(0, nl);
           lineBuf = lineBuf.slice(nl + 1);
@@ -681,9 +738,10 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
             }
           } else {
             recordStepIssue(line);
-            appendLog(step.id, `${line}\n`);
+            shown += `${line}\n`;
           }
         }
+        if (shown) appendLog(step.id, shown);
       };
 
       const canSkip = runnerSupports(step.projectPath, 'passer-etape');
@@ -709,7 +767,8 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           AIM_ISOLATION: getCfg('features.isolationGemini') === false ? '0' : '1',
           AIM_ATTENTE_MIN: String(getCfg('behavior.attenteTachesMin') ?? 5),
           AIM_GARDIEN: String(getCfg('behavior.gardien') ?? 'cure'),
-          ...(step.kind === 'cure' && Number.isFinite(tokensLeft) && { AIM_TOKENS_MAX: String(tokensLeft) }),
+          ...(step.kind === 'cure' && Number.isFinite(tokensLeft) && { AIM_TOKENS_MAX: String(cureStepBudget(state.queue, step, tokensLeft)) }),
+          AIM_ISSUES_CONFIANCE: getCfg('features.issuesDeConfiance') === false ? '0' : '1',
           AIM_NAVIGATEUR: String(getCfg('vitrine.browserPath') ?? ''),
         },
         onData: handleChunk,
@@ -796,6 +855,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
 async function executeQueue(run) {
   beginRun();
   exhaustedEngines.clear();
+  runnerUpdateFailed.clear();
   const skipRemainingIssuesFor = new Set();
 
   try {
@@ -1028,6 +1088,7 @@ async function executeVitrine(jobs) {
 
 async function finishRun() {
   clearInterval(saveTimer);
+  invalidateProjectStatusCache();
   state.finishedAt = new Date().toISOString();
   await persistRun(true);
   state.running = false;
@@ -1134,14 +1195,22 @@ function sendJson(res, status, data) {
 
 /** Le message du commit dit ce qui a été fait ; un commit disparu (rebase) laisse la passe telle quelle. */
 async function addCommitSummaries(projectPath, attempts) {
-  await Promise.all(attempts.map(async (attempt) => {
-    const r = await runAsync('git', ['show', '-s', '--format=%B', attempt.commit], projectPath);
-    if (r.status !== 0) return;
-    const [subject, ...rest] = r.stdout.trim().split('\n');
+  const shas = [...new Set(attempts.map((a) => a.commit))];
+  if (!shas.length) return;
+  const r = await runAsync('git', ['log', '--no-walk', '--ignore-missing', '--format=%H%n%B%x00', ...shas], projectPath);
+  if (r.status !== 0) return;
+  const commits = r.stdout.split('\0').map((block) => block.trim().split('\n')).filter(([sha]) => sha);
+  for (const attempt of attempts) {
+    const found = commits.find(([sha]) => sha.startsWith(attempt.commit));
+    if (!found) continue;
+    const [, subject = '', ...rest] = found;
     attempt.summary = subject.trim();
     attempt.body = rest.filter((l) => !/^(Co-Authored-By|Tâche automatique|Sous-agent automatique) ?:/i.test(l)).join('\n').trim();
-  }));
+  }
 }
+
+// Actions qui agissent sur le PC, la production ou le programme lui-même : AIM_ADMIN_TOKEN les protège comme les paramètres.
+const ADMIN_ACTIONS = /^\/api\/(vitrine\/.+|native-launch|open-folder|shutdown(-.+)?|server\/.+|tool-update\/.+|deploy(-.+)?|wrapup)$/;
 
 async function handleRequest(req, res) {
   const securityError = validateRequestSecurity(req, PORT, effectiveAllowedHosts());
@@ -1149,6 +1218,11 @@ async function handleRequest(req, res) {
     return sendJson(res, securityError.status, { error: securityError.error });
   }
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+
+  if (req.method === 'POST' && ADMIN_ACTIONS.test(url.pathname)) {
+    const access = checkAdminAccess(req);
+    if (!access.ok) return sendJson(res, access.status, { error: `${access.error} Saisis le jeton dans Menu › Paramètres.`, authRequired: access.authRequired });
+  }
 
   if (await handleAppConfigRoute(req, res, url, {
     configStore: appConfig,
@@ -1274,9 +1348,8 @@ async function handleRequest(req, res) {
         project,
       });
     }
-    const projects = await Promise.all(
-      projectsList.map(async (project) => withTrial(await getProjectStatus(project, deployConfig, { fast, force, cacheTtlMs, ...passStatsOptions }), project)),
-    );
+    const projects = await mapLimit(projectsList, Number(appConfig.get('performance.statusConcurrency')) || 4,
+      async (project) => withTrial(await getProjectStatus(project, deployConfig, { fast, force, cacheTtlMs, ...passStatsOptions }), project));
     return sendJson(res, 200, {
       running: state.running,
       shutdownOnFinish: state.shutdownOnFinish,
@@ -1410,7 +1483,7 @@ async function handleRequest(req, res) {
     const project = getProjects().find((p) => p.id === url.searchParams.get('projectId'));
     if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
     const [records, rawTasks] = await Promise.all([
-      Promise.all((await listRuns(RUNS_DIR)).map((r) => getRun(RUNS_DIR, r.id))),
+      mapLimit(await listRunIds(RUNS_DIR), 4, (id) => getRun(RUNS_DIR, id)),
       fs.promises.readFile(path.join(project.path, 'scripts', 'auto-improve', 'tasks.json'), 'utf8').catch(() => '[]'),
     ]);
     let tasks = [];
@@ -1484,8 +1557,9 @@ async function handleRequest(req, res) {
         const error = launchFromPilot(offer.provider);
         if (error) return sendJson(res, 409, { error });
       } else if (body.accept && offer.kind === 'switch') {
+        const live = liveProviders(await cycleUsages());
         for (const step of state.queue) {
-          if (step.status === 'pending' && step.provider === offer.from) switchEngine(step, offer.to, enabledProviders());
+          if (step.status === 'pending' && step.provider === offer.from) switchEngine(step, offer.to, live);
         }
         if (offer.redo && state.running) state.queue.splice(state.activeStepIndex + 1, 0, offer.redo);
         broadcast('steps', { queue: state.queue });
@@ -1516,7 +1590,7 @@ async function handleRequest(req, res) {
   if (req.method === 'GET' && url.pathname === '/api/issue') {
     const project = getProjects().find((p) => p.id === url.searchParams.get('projectId'));
     if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
-    const result = await fetchIssueThread(project.path, url.searchParams.get('number'));
+    const result = await fetchIssueThread(project.path, url.searchParams.get('number'), { trustedOnly: appConfig.get('features.issuesDeConfiance') !== false });
     return result.error ? sendJson(res, 502, { error: result.error }) : sendJson(res, 200, result.thread);
   }
 
@@ -1567,12 +1641,10 @@ async function handleRequest(req, res) {
     step.failureAnalysis.issueNumber = created.number;
     delete step.failureAnalysis.issueError;
     if (savedRun) {
-      const tmpFile = path.join(RUNS_DIR, `${savedRun.id}.json.tmp`);
-      const finalFile = path.join(RUNS_DIR, `${savedRun.id}.json`);
-      fs.writeFileSync(tmpFile, `${JSON.stringify(savedRun, null, 2)}\n`, 'utf8');
-      fs.renameSync(tmpFile, finalFile);
+      await writeRecord(RUNS_DIR, savedRun);
     } else {
       broadcast('steps', { queue: state.queue });
+      if (state.runId) await persistRun(!state.running);
     }
     invalidateProjectStatusCache(project.path);
     return sendJson(res, 200, { ok: true, url: created.url, number: created.number });
@@ -1885,6 +1957,7 @@ async function handleRequest(req, res) {
       if (!body) return;
       const defaultBypass = Boolean(appConfig.get('features.defaultBypassPipeline') ?? true);
       let directFailures = [];
+      let ignoredIssues = 0;
       const directIssueFix = body.directIssueFix === true;
       const projects = getProjects();
       if (directIssueFix) {
@@ -1898,13 +1971,11 @@ async function handleRequest(req, res) {
         const selected = projects.filter((p) => Array.isArray(body.projects) && body.projects.includes(p.id));
         const found = await Promise.all(selected.map(async (p) => {
           if (issue) return [p.id, { issueNumbers: [issue] }];
-          const result = await runAsync('gh', [
-            'api', '--paginate', 'repos/{owner}/{repo}/issues?state=open&per_page=100',
-            '--jq', '.[] | select(.pull_request == null) | .number',
-          ], p.path, { timeoutMs: 60000 });
+          const result = await runAsync('gh', OPEN_ISSUES_ARGS, p.path, { timeoutMs: 60000 });
           if (result.status !== 0) return [p.id, { error: p.name }];
-          const numbers = result.stdout.split(/\s+/).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0);
-          return [p.id, { issueNumbers: [...new Set(numbers)].sort((a, b) => a - b) }];
+          const { numbers, ignored } = parseOpenIssues(result.stdout, { trustedOnly: appConfig.get('features.issuesDeConfiance') !== false });
+          ignoredIssues += ignored.length;
+          return [p.id, { issueNumbers: numbers }];
         }));
         directFailures = found.flatMap(([, entry]) => entry.error ? [entry.error] : []);
         const perProject = Object.fromEntries(found.filter(([, entry]) => !entry.error));
@@ -1938,7 +2009,10 @@ async function handleRequest(req, res) {
       if (stop?.error) return sendJson(res, 400, { error: stop.error });
       const run = stop && new UntilRun(stop.until, runParams, projects);
       const queue = run ? run.start() : buildQueue(runParams, projects);
-      const warning = directFailures.length ? `Impossible de lister les issues de ${directFailures.join(', ')}.` : '';
+      const warning = [
+        directFailures.length && `Impossible de lister les issues de ${directFailures.join(', ')}.`,
+        ignoredIssues && `${ignoredIssues} issue${ignoredIssues > 1 ? 's' : ''} laissée${ignoredIssues > 1 ? 's' : ''} de côté : écrite${ignoredIssues > 1 ? 's' : ''} par une personne extérieure au dépôt (Paramètres › Issues de confiance seulement).`,
+      ].filter(Boolean).join(' ');
       if (queue.length === 0) {
         return sendJson(res, 400, { error: warning || (directIssueFix ? 'Aucune issue ouverte à corriger.' : 'Aucune étape sélectionnée.') });
       }

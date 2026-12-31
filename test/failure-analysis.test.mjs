@@ -130,7 +130,7 @@ test('après une étape en échec, l’analyse a lieu et l’étape suivante du 
     {
       state: { queue, logsByStep: {}, activeChildren: new Map() },
       buildStepSummary, nextSteps, shouldAnalyzeFailure, cureTokensLeft: () => Infinity,
-      appConfig: { get: () => undefined }, exhaustedEngines: new Map(), pilotOffer: null,
+      appConfig: { get: () => undefined }, exhaustedEngines: new Map(), runnerUpdateFailed: new Set(), pilotOffer: null,
       getProjects: () => [{ id: 'p', path: '/p', name: 'P' }],
       beginRun() {}, finishRun: async () => {}, persistRun() {}, broadcast() {}, appendLog() {},
       setActiveChild() {}, pilotStep: async () => true, pilotRedo: async () => {}, allowedStep: () => true, runnerSupports: () => true,

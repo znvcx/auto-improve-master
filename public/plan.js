@@ -21,6 +21,7 @@ function railHtml(lanes = 1) {
 
 /* ---------- Contenu du programme ---------- */
 
+// Aussi utilisé par mindmap.js et vitrine.js, chargés après.
 const plural = (n, one, many = `${one}s`) => `${n} ${n > 1 ? many : one}`;
 const planOn = (key) => planSettings[key] !== false;
 
@@ -76,9 +77,19 @@ function planCure(projects) {
     ? 'Pour l’activer, règle la démonstration du projet dans la Vitrine (Menu, Vitrine, Projets) ou ajoute « epreuve » à son config.json. Utilise des données fictives.'
     : 'Valeurs piégées dans les champs, requêtes hostiles, pages lentes, erreurs JavaScript. Seule une adresse de ton ordinateur est acceptée.';
   const contest = planOn('features.tournoi') && agents > 1 && allowedPools.length > 1;
-  return [
+  const known = cureResumeInput.checked ? projects.filter((p) => p.openFindings > 0) : [];
+  const resume = known.length > 0;
+  const partial = resume && known.length < projects.length;
+  const found = known.reduce((n, p) => n + p.openFindings, 0);
+  const opening = resume && !partial ? [
+    { title: 'Audit complet', skipped: true, text: `Sauté : ${plural(found, 'défaut déjà trouvé', 'défauts déjà trouvés')} à corriger.`, more: 'Pour chercher de nouveaux défauts, décoche « Reprendre les défauts déjà trouvés » dans les Réglages détaillés.' },
+  ] : [
     { title: 'Épreuve du réel', text: trialText, more: trialOn ? trialMore : '', skipped: !trialOn || without },
+    ...(partial ? [{ title: 'Reprise', text: `Sans nouvel audit pour ${known.map((p) => p.name).join(', ')} : ${plural(found, 'défaut déjà trouvé', 'défauts déjà trouvés')} à corriger.` }] : []),
     { title: 'Audit complet', lanes: 4, text: 'Quatre auditeurs lisent tout le projet en parallèle : sécurité, bugs, données, performance.', more: 'Un contre-enquêteur essaie ensuite de réfuter chaque constat : ce qui ne tient pas est écarté. AIM glisse aussi de petits bugs dans une copie du projet pour compter ceux que tes tests attrapent.' },
+  ];
+  return [
+    ...opening,
     { title: `Jusqu’à ${plural(max, 'correction')}`, lanes: agents, text: `Des plus graves aux moins graves${agents > 1 ? `, ${agents} à la fois dans des copies isolées` : ', une à la fois'}. Chacune a son commit et sa preuve.`, more: contest ? 'Tournoi : un défaut critique, ou qui a déjà résisté, est confié à plusieurs IA. Chaque solution doit passer les tests écrits par les autres, et la meilleure est gardée.' : '' },
     { title: 'Tests renforcés', text: 'L’IA écrit des tests pour les bugs glissés qui étaient passés inaperçus.', more: 'Ils sont gardés seulement s’ils en attrapent au moins un de plus.' },
     ...(trialOn && !without ? [{ title: 'Nouvelle épreuve', text: 'La même qu’au début, pour comparer.' }] : []),
@@ -102,7 +113,7 @@ function planIssues() {
 function protections() {
   const cure = runMode === 'cure';
   const guard = planSettings['behavior.gardien'] ?? 'cure';
-  const cap = Number(planSettings['behavior.cureMaxTokens'] ?? 15);
+  const cap = Number(planSettings['behavior.cureMaxTokens'] ?? 6);
   const proof = planSettings['behavior.preuve'] ?? 'souple';
   const cage = {
     claude: [true, 'Liste fermée', 'Claude ne peut lancer que des commandes connues : tests, lint, lecture.'],
@@ -117,7 +128,7 @@ function protections() {
     { name: 'Gardien des comportements', on: guard === 'toujours' || (guard === 'cure' && cure), state: guard === 'off' ? 'Désactivé' : guard === 'cure' && !cure ? 'Pendant une Cure' : 'Actif', text: 'Refuse une correction qui change autre chose que le défaut visé.', search: 'Gardien des comportements' },
     { name: 'Contre-expertise', on: reviewInput.checked && !reviewInput.disabled, state: reviewInput.checked && !reviewInput.disabled ? 'Activée' : 'Désactivée', text: 'Une seconde IA relit chaque changement avant le commit.', open: 'engine-more' },
     { name: 'IA isolée', on: cage[0], state: cage[1], text: cage[2], search: cage[3] },
-    ...(cure ? [{ name: 'Plafond de tokens', on: cap > 0, state: cap > 0 ? `${cap} M par projet` : 'Sans limite', text: 'Une fois atteint, l’étape en cours se termine et AIM passe au bilan.', search: 'Plafond de tokens par Cure' }] : []),
+    ...(cure ? [{ name: 'Plafond de tokens', on: cap > 0, state: cap > 0 ? `${cap} M par projet` : 'Sans limite', text: 'Relectures du cache non comptées. Une fois atteint, l’étape en cours se termine et AIM passe au bilan.', search: 'Plafond de tokens par Cure' }] : []),
   ];
 }
 

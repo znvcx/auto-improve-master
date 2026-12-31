@@ -877,7 +877,9 @@ test('réglages de la Cure : valeurs par défaut, bornes et choix validés', () 
     assert.equal(store.get('behavior.defaultRunMode'), 'entretien');
     assert.equal(store.get('behavior.essaimAgents'), 3);
     assert.equal(store.get('behavior.gardien'), 'cure');
-    assert.equal(store.get('behavior.cureMaxTokens'), 15);
+    assert.equal(store.get('behavior.cureMaxTokens'), 6);
+    assert.equal(store.get('features.cureReprise'), false);
+    assert.equal(store.get('features.issuesDeConfiance'), true);
     assert.equal(store.get('features.isolationGemini'), true);
     const clean = sanitizeStoredConfig({ 'behavior.preuve': 'laxiste', 'behavior.engineConcurrency': 50, 'behavior.cureCorrections': 12 }).values;
     assert.equal(clean['behavior.preuve'], 'souple');
@@ -886,6 +888,22 @@ test('réglages de la Cure : valeurs par défaut, bornes et choix validés', () 
     for (const key of ['features.cure', 'features.epreuve', 'features.tournoi', 'features.contagion', 'features.lecons', 'features.reposSousAgents', 'features.controleAvantPasse', 'features.consigneEvoluee', 'behavior.mutationBudgetSec']) {
       assert.ok(CONFIG_SCHEMA.some((f) => f.key === key && f.secret === false), key);
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('une écriture impossible ne fait pas croire que le réglage est enregistré', () => {
+  const dir = makeTmpDir();
+  try {
+    const configFile = path.join(dir, 'c.json');
+    const store = createAppConfigStore({ configFile, historyFile: path.join(dir, 'h.json') });
+    fs.mkdirSync(configFile);
+    assert.throws(() => store.update({ 'behavior.cureCorrections': 12 }));
+    assert.notEqual(store.get('behavior.cureCorrections'), 12);
+    fs.rmdirSync(configFile);
+    assert.equal(store.update({ 'behavior.cureCorrections': 12 }).ok, true);
+    assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).values['behavior.cureCorrections'], 12);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

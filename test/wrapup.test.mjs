@@ -44,6 +44,23 @@ const choiceFor = (plan, extra = {}) => ({
   ...extra,
 });
 
+test('fin de journée : une branche jamais poussée est publiée, un dépôt injoignable est signalé', async (t) => {
+  const { dir, project } = setup(t);
+  git(dir, 'checkout', '-q', '-b', 'nouvelle');
+  const branch = { ...project, branch: 'nouvelle' };
+  const plan = await planProject(ROOT, branch);
+  assert.ok(plan.actions.some((a) => a.id === 'push'), JSON.stringify(plan.notes));
+  assert.ok(!plan.notes.some((n) => /injoignable/.test(n)));
+  assert.equal((await runWrapupProject(ROOT, branch, choiceFor(plan), 'step', ctx())).outcome, 'terminé');
+  assert.equal(git(dir, 'rev-parse', 'origin/nouvelle'), git(dir, 'rev-parse', 'HEAD'));
+
+  git(dir, 'checkout', '-q', '-b', 'autre');
+  git(dir, 'remote', 'set-url', 'origin', path.join(dir, 'absent.git'));
+  const offline = await planProject(ROOT, { ...project, branch: 'autre' });
+  assert.ok(offline.notes.some((n) => /injoignable/.test(n)));
+  assert.ok(!offline.actions.some((a) => a.id === 'push'));
+});
+
 test('nextPatchVersion', () => {
   assert.equal(nextPatchVersion('1.4.9'), '1.4.10');
   assert.equal(nextPatchVersion(null), '0.1.0');

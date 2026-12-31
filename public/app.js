@@ -180,8 +180,10 @@ const UNTIL_HELP = {
 /* Objectif du lancement : seuls les réglages utiles à cet objectif restent visibles. Le programme (plan.js) l'explique. */
 const RUN_MODES = ['entretien', 'cure', 'issues'];
 const cureInput = $('cure-corrections');
+const cureResumeInput = $('cure-reprise');
 let runMode = RUN_MODES.includes(prefs.mode) ? prefs.mode : 'entretien';
 if (prefs.cureCorrections !== undefined) cureInput.value = prefs.cureCorrections;
+if (prefs.cureReprise !== undefined) cureResumeInput.checked = prefs.cureReprise === true;
 
 function renderMode() {
   for (const btn of document.querySelectorAll('[data-run-mode]')) btn.setAttribute('aria-pressed', String(btn.dataset.runMode === runMode));
@@ -236,6 +238,7 @@ function savePrefs() {
     localStorage.setItem(STORE_KEY, JSON.stringify({
       mode: runMode,
       cureCorrections: cureInput.value,
+      cureReprise: cureResumeInput.checked,
       order: projectOrder,
       excluded: [...excluded],
       pool,
@@ -289,7 +292,7 @@ async function postJson(url, body) {
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(url.startsWith('/api/setup') && adminTokenHeader()) },
+      headers: { 'Content-Type': 'application/json', ...adminTokenHeader() },
       body: JSON.stringify(body || {}),
     });
     const data = await res.json().catch(() => ({}));
@@ -1759,6 +1762,7 @@ runForm.addEventListener('submit', async (e) => {
     projects,
     mode: runMode,
     cureCorrections: Number(cureInput.value),
+    cureReprise: cureResumeInput.checked,
     catalogIterations: runMode === 'issues' ? 0 : Number(catalogInput.value),
     runIssues: runMode === 'issues' || runIssuesInput.checked,
     maxIssues: Number(maxIssuesInput.value),
@@ -1860,7 +1864,8 @@ function stepIssueNumber(step) {
     const m = step.label?.match(/#(\d+)/);
     if (m) return Number(m[1]);
   }
-  const log = logsByStep[step?.id] || '';
+  // Annoncé au début du journal ; en direct, le numéro est relevé à l'arrivée de la ligne.
+  const log = (logsByStep[step?.id] || '').slice(0, 20_000);
   const m = log.match(/^=== .*: issue #(\d+) ===/m);
   return m ? Number(m[1]) : null;
 }
@@ -2191,11 +2196,11 @@ function formatSingleLogLine(line) {
 
 let logPrefixCache = { viewKey: '', prefixRaw: '', prefixHtml: '', prefixLines: 0 };
 
-function formatLogHtml(rawText, viewKey = '') {
+function formatLogHtml(rawText, viewKey = '', fullText = rawText) {
   const banners = [];
   const step = viewKey && viewKey !== '__all__' ? queue.find((s) => s.id === viewKey) : null;
   if (step) {
-    const s = stepSummaryOf(step, rawText);
+    const s = stepSummaryOf(step, fullText);
     const toneClass = s.achieved === 'no'
       ? 'log-banner-err'
       : (s.achieved === 'yes' ? 'log-banner-ok' : 'log-banner-info');
@@ -2208,7 +2213,7 @@ function formatLogHtml(rawText, viewKey = '') {
       + renderFailureAnalysis(step),
     );
   } else {
-    const summary = extractLogSummary(rawText);
+    const summary = extractLogSummary(fullText);
     if (summary.title || summary.objective) {
       const head = [summary.title, summary.areaLine].filter(Boolean).join(' — ');
       banners.push(
@@ -2224,6 +2229,10 @@ function formatLogHtml(rawText, viewKey = '') {
     } else if (['commit', 'constats', 'déployé'].includes(summary.outcome)) {
       banners.push(`<div class="log-banner log-banner-ok"><strong>${esc(summary.outcome)}</strong>${summary.detail ? ` — ${esc(summary.detail)}` : ''}</div>`);
     }
+  }
+
+  if (fullText.length > rawText.length) {
+    banners.push('<div class="log-banner">Seule la fin du journal est affichée. « Télécharger » donne le texte complet.</div>');
   }
 
   // Au-delà de ~200 ko, on échappe directement pour garder un affichage fluide.
@@ -2310,17 +2319,31 @@ function renderLog() {
     selectedStepLabel.textContent = 'Journal complet';
   }
 
-  const text = getCurrentLogText() || 'En attente de sortie…';
-  logOutput.innerHTML = formatLogHtml(text, selectedStepId || '__all__');
+  const full = getCurrentLogText() || 'En attente de sortie…';
+  const text = full.slice(logWindowStart(full));
+  const html = formatLogHtml(text, selectedStepId || '__all__', full);
+  if (html === renderedLog) return;
+  renderedLog = html;
+  logOutput.innerHTML = html;
   if (autoScroll) logOutput.scrollTop = logOutput.scrollHeight;
+}
+
+let renderedLog = null;
+
+/** Seule la fin d'un long journal est affichée. Le début avance par paliers, pour ne pas tout remettre en forme à chaque ligne. */
+function logWindowStart(text, max = 150_000, jump = 50_000) {
+  if (text.length <= max) return 0;
+  const from = Math.ceil((text.length - max) / jump) * jump;
+  return text.indexOf('\n', from) + 1 || from;
 }
 
 function scheduleRenderLog() {
   if (logRenderRaf !== null) return;
-  logRenderRaf = requestAnimationFrame(() => {
+  // Quelques fois par seconde suffisent pour suivre un journal, même quand plusieurs agents écrivent ensemble.
+  logRenderRaf = setTimeout(() => {
     logRenderRaf = null;
     renderLog();
-  });
+  }, 150);
 }
 
 function fmtRemainingTime(ms) {
@@ -3066,9 +3089,13 @@ function connectEvents() {
   es.addEventListener('log', (e) => {
     const data = JSON.parse(e.data);
     const step = queue.find((s) => s.id === data.stepId);
-    const hadIssue = step ? stepIssueNumber(step) : null;
-    logsByStep[data.stepId] = (logsByStep[data.stepId] || '') + data.text;
-    if (step && !hadIssue && stepIssueNumber(step)) renderSteps();
+    const log = (logsByStep[data.stepId] || '') + data.text;
+    logsByStep[data.stepId] = log.length > 550_000 ? `[... tronqué ...]\n${log.slice(-500_000)}` : log;
+    const issue = Number(data.text.match(/^=== .*: issue #(\d+) ===/m)?.[1]);
+    if (step && issue && !stepIssueNumber({ ...step, id: null })) {
+      step.issueNumber = issue;
+      renderSteps();
+    }
     if (!selectedStepId || data.stepId === selectedStepId) scheduleRenderLog();
   });
 
@@ -3185,7 +3212,7 @@ async function applyToolUpdateNow() {
   updateBannerTitle.textContent = 'Téléchargement de la mise à jour…';
   updateBannerDetail.textContent = '';
   try {
-    const res = await fetch('/api/tool-update/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const res = await fetch('/api/tool-update/apply', { method: 'POST', headers: { 'Content-Type': 'application/json', ...adminTokenHeader() }, body: '{}' });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       updateBannerTitle.textContent = 'Échec de la mise à jour';
@@ -3215,7 +3242,7 @@ async function applyToolUpdateNow() {
       syncBtn.disabled = true;
       syncBtn.textContent = 'Synchronisation…';
       try {
-        const sr = await fetch('/api/tool-update/sync-runners', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const sr = await fetch('/api/tool-update/sync-runners', { method: 'POST', headers: { 'Content-Type': 'application/json', ...adminTokenHeader() }, body: '{}' });
         if (sr.ok) {
           syncBtn.textContent = 'Scripts synchronisés ✓';
           updateBannerDetail.textContent = 'Redémarre le serveur pour charger la nouvelle version.';
@@ -3244,7 +3271,7 @@ async function restartToolServer() {
   updateBannerDetail.textContent = 'La page va se recharger automatiquement.';
   updateBannerActions.innerHTML = '';
   try {
-    await fetch('/api/tool-update/restart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    await fetch('/api/tool-update/restart', { method: 'POST', headers: { 'Content-Type': 'application/json', ...adminTokenHeader() }, body: '{}' });
   } catch {
     // Le serveur peut couper la connexion en redémarrant.
   }
@@ -3293,6 +3320,7 @@ window.applyRunConfig = (values) => {
     runModeDefaultApplied = true;
     if (prefs.mode === undefined) setRunMode(values['behavior.defaultRunMode']);
     if (prefs.cureCorrections === undefined && values['behavior.cureCorrections']) cureInput.value = values['behavior.cureCorrections'];
+    if (prefs.cureReprise === undefined) cureResumeInput.checked = values['features.cureReprise'] === true;
   }
   openItemsByDefault = values['features.expandOpenItems'] === true;
   modelsShown = values['appearance.modelsShown'] ?? 4;

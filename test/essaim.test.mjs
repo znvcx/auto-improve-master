@@ -10,8 +10,8 @@ import { addMotif, loadMotifs, MOTIF_MARKER, parseMotifLine } from '../lib/conta
 import { findBrowser } from '../lib/capture.mjs';
 import { isLocalUrl, probe, runTrial, toFindings, trialConfig } from '../lib/epreuve.mjs';
 import { buildQueue, nextSteps } from '../lib/queue.mjs';
-import { deservesTournament, pickWave, pickWinner, relayLine } from '../scripts/essaim.mjs';
-import { repo } from './renfort-outils.mjs';
+import { deservesTournament, keepDelivered, pickWave, pickWinner, planJobs, relayLine } from '../scripts/essaim.mjs';
+import { FIXED, GOOD_TEST, repo } from './renfort-outils.mjs';
 
 const ESSAIM = path.join(import.meta.dirname, '..', 'scripts', 'essaim.mjs');
 const constat = (id, extra = {}) => ({ id, titre: `Défaut ${id}`, domaine: 'bugs', gravite: 'moyenne', fichier: `src/${id}.mjs:1`, probleme: 'p', scenario: 's', correction: '', etat: 'ouvert', essais: 0, ...extra });
@@ -25,6 +25,27 @@ test('essaim : vague sans deux constats du même fichier, les plus graves d’ab
   assert.equal(pickWinner([{ n: 1, points: 1, lignes: 5 }, { n: 2, points: 2, lignes: 50 }, { n: 3, points: 2, lignes: 9 }]).n, 3);
   assert.equal(relayLine('agent 1', '=== Résultat : commit ==='), '[agent 1] → Résultat : commit');
   assert.match(relayLine('agent 1', '__AIM_USAGE__ {}'), /^__AIM_USAGE__/);
+});
+
+test('essaim : un tournoi laisse les autres agents avancer sur les défauts suivants', () => {
+  const wave = [constat('c1', { gravite: 'critique' }), constat('c2'), constat('c3')];
+  const plan = (agents, engines = ['claude', 'codex', 'agy']) => planJobs(wave, engines, agents, 'claude').map((j) => `${j.c.id}:${j.p}${j.tournoi ? '*' : ''}`);
+  assert.deepEqual(plan(3), ['c1:claude*', 'c1:codex*', 'c2:claude']);
+  assert.deepEqual(plan(4), ['c1:claude*', 'c1:codex*', 'c1:agy*', 'c2:claude']);
+  assert.deepEqual(plan(2), ['c1:claude*', 'c1:codex*']);
+  assert.deepEqual(plan(3, ['claude']), ['c1:claude', 'c2:claude', 'c3:claude']);
+});
+
+test('essaim : une correction livrée mais non intégrée peut être reprise', (t) => {
+  const s = repo(t, `${`fs.writeFileSync('src/calcul.mjs', ${JSON.stringify(FIXED)}); fs.writeFileSync('test/calcul.test.mjs', ${JSON.stringify(GOOD_TEST)});`} resume('fix(calcul): respecte le plafond');`);
+  s.write('.auto-improve/cure.json', JSON.stringify({ debut: 'x', constats: [constat('c1')] }));
+  s.write('livre/travail.patch', 'diff --git a/note.txt b/note.txt\nnew file mode 100644\n--- /dev/null\n+++ b/note.txt\n@@ -0,0 +1 @@\n+livré\n');
+  const id = keepDelivered(path.join(s.dir, 'livre'), s.dir, { constat: constat('c1'), provider: 'claude', model: null, reason: 'conflit' });
+  fs.rmSync(path.join(s.dir, 'livre'), { recursive: true });
+  const r = s.run(['--retry', id]);
+  assert.equal(r.status, 0, r.out);
+  assert.equal(s.data('cure.json').constats[0].etat, 'corrigé');
+  assert.match(s.prompts()[0], /\+livré/, 'le correctif gardé sert de point de départ');
 });
 
 const TWO = `const id = prompt.match(/Défaut (c\\d)/)[1];
@@ -96,6 +117,8 @@ test('file d’une Cure : phases dans l’ordre, épreuve seulement si une démo
   assert.deepEqual(labels({ cure: { corrections: 2, agents: 1 } }), ['Cure : audit complet', 'Cure : correction (1/2)', 'Cure : correction (2/2)', 'Cure : tests renforcés', 'Cure : bilan']);
   const swarm = buildQueue({ ...base, cure: { corrections: 9, agents: 3, tournoi: ['claude', 'codex'], epreuves: ['a'] } }, PROJECTS);
   assert.deepEqual(swarm.map((s) => s.label.replace('Cure : ', '')), ['épreuve du réel', 'audit complet', 'corrections (vague 1/3)', 'corrections (vague 2/3)', 'corrections (vague 3/3)', 'tests renforcés', 'nouvelle épreuve', 'bilan']);
+  const resumed = labels({ cure: { corrections: 1, agents: 1, epreuves: ['a'], reprises: ['a'] } });
+  assert.deepEqual(resumed, ['Cure : correction (1/1)', 'Cure : tests renforcés', 'Cure : nouvelle épreuve', 'Cure : bilan'], 'reprise : ni audit ni première épreuve');
   const args = swarm[2].args.join(' ');
   assert.match(args, /essaim\.mjs --agents 3 --tournoi claude,codex --provider claude .*--review codex/);
   assert.ok(swarm.every((s) => s.kind === 'cure'));
@@ -193,6 +216,15 @@ test('essaim : le correctif refusé dans un atelier est conservé dans le projet
   assert.match(s.read(`.auto-improve/patches/${id}.patch`), /export const casse/);
   assert.equal(s.data(`patches/${id}.json`).taskId, 'cure-c1');
   assert.deepEqual(s.data('ateliers.json'), []);
+});
+
+test('essaim : le travail coupé par le quota dans un atelier est sauvegardé dans le projet', (t) => {
+  const s = repo(t, "fs.writeFileSync('src/calcul.mjs', '// travail en cours\\n'); process.stderr.write(\"You've hit your 5-hour limit · resets 10pm (Europe/Zurich)\\n\"); process.exitCode = 1;");
+  s.write('.auto-improve/cure.json', JSON.stringify({ debut: 'x', constats: [constat('c1')] }));
+  const r = s.run(['--agents', '1', '--provider', 'claude'], {}, ESSAIM);
+  const backup = r.out.match(/git apply (\S+)/)?.[1];
+  assert.ok(backup, r.out);
+  assert.match(s.read(backup), /travail en cours/);
 });
 
 test('un descendant impossible à arrêter ne retient pas le processus', { skip: process.platform !== 'win32' && 'taskkill : Windows seulement' }, () => {

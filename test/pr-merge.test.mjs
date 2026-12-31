@@ -35,7 +35,30 @@ test('mergePr remonte l’erreur de gh', async () => {
   assert.deepEqual(r, { ok: false, error: 'checks requis' });
 });
 
-import { prFixPrompt, runPrFix } from '../lib/pr-fix.mjs';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { engineEnv, runAsync } from '../lib/exec.mjs';
+import { hideModulesLink, prFixPrompt, runPrFix } from '../lib/pr-fix.mjs';
+
+test('engineEnv : ni jeton GitHub ou npm, ni clé d’un autre moteur', () => {
+  const base = { PATH: 'x', gh_token: 'a', NPM_TOKEN: 'b', ANTHROPIC_API_KEY: 'c', OPENAI_API_KEY: 'd' };
+  assert.deepEqual(engineEnv('claude', base), { PATH: 'x', ANTHROPIC_API_KEY: 'c' });
+  assert.deepEqual(engineEnv(null, base), { PATH: 'x' });
+});
+
+test('hideModulesLink : le lien node_modules ne part pas dans le commit d’une PR', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-lien-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', dir]);
+  // Un fichier joue le lien : comme lui, il échappe au motif « node_modules/ », sur tous les systèmes.
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n');
+  fs.writeFileSync(path.join(dir, 'node_modules'), 'lien');
+  const git = (args, cwd) => runAsync('git', args, cwd);
+  await hideModulesLink(git, dir);
+  assert.equal((await git(['status', '--porcelain'], dir)).stdout.trim(), '?? .gitignore');
+});
 
 test('prFixPrompt mentionne conflits et tests', () => {
   const pr = { number: 7, title: 'T', headRefName: 'feat', baseRefName: 'main' };

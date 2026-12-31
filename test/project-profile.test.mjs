@@ -131,14 +131,21 @@ test('un fichier déjà refusé par node --check ne bloque pas la passe', (t) =>
   assert.equal(s.git('status', '--porcelain'), '');
 });
 
-test('un ancien runner est mis à jour et commité seul, sauf modifications en cours', (t) => {
+test('un ancien runner est mis à jour et commité seul, sauf modifications en cours', async (t) => {
   const s = makeProject(t, '#!/usr/bin/env node\n// ancien\n// AIM_RUNNER_V2\n');
   fs.writeFileSync(path.join(s.dir, 'index.html'), 'en cours\n');
-  assert.equal(autoUpdateRunner(ROOT, s.dir, 'Vitrine'), false);
+  assert.equal(await autoUpdateRunner(ROOT, s.dir, 'Vitrine'), false);
   s.git('checkout', '--', 'index.html');
 
-  assert.equal(autoUpdateRunner(ROOT, s.dir, 'Vitrine'), true);
+  const hook = path.join(s.dir, '.git', 'hooks', 'pre-commit');
+  fs.mkdirSync(path.dirname(hook), { recursive: true });
+  fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await assert.rejects(autoUpdateRunner(ROOT, s.dir, 'Vitrine'), /commit refusé/);
+  assert.equal(s.git('status', '--porcelain'), '', 'un commit refusé ne laisse rien derrière lui');
+  fs.rmSync(hook);
+
+  assert.equal(await autoUpdateRunner(ROOT, s.dir, 'Vitrine'), true);
   assert.equal(s.git('show', '--name-only', '--format=', 'HEAD').trim(), 'scripts/auto-improve/run.mjs');
   assert.equal(s.read('../scripts/auto-improve/run.mjs'), renderRunner(fs.readFileSync(TEMPLATE, 'utf8'), 'Vitrine'));
-  assert.equal(autoUpdateRunner(ROOT, s.dir, 'Vitrine'), false);
+  assert.equal(await autoUpdateRunner(ROOT, s.dir, 'Vitrine'), false);
 });

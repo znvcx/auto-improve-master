@@ -189,7 +189,9 @@ test('buildSite : seuls les projets visibles avec capture, et jamais une page é
   await assert.rejects(buildSite({ toolRoot: ROOT, config: s.config, backupDir: s.backupDir }), /ne vient pas d’AIM/);
   assert.equal(fs.readFileSync(path.join(s.dir, 'index.html'), 'utf8'), '<h1>À moi</h1>');
   s.config.site.adopt = true;
+  fs.writeFileSync(path.join(s.dir, 'assets', 'og.jpg'), 'mon image');
   await buildSite({ toolRoot: ROOT, config: s.config, backupDir: s.backupDir });
+  assert.equal(fs.readFileSync(path.join(s.backupDir, 'og.jpg'), 'utf8'), 'mon image');
   assert.equal(fs.readFileSync(path.join(s.backupDir, 'index.html'), 'utf8'), '<h1>À moi</h1>');
 });
 

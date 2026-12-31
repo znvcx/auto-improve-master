@@ -158,17 +158,19 @@ AIM n'écrit que `index.html` et `assets/`, et n'efface rien sur le serveur. Pou
 La Cure s'adresse à un projet que tu veux rendre nettement plus solide en une fois. Coche-le, choisis **Cure**, fixe le nombre maximal de corrections et lance. AIM enchaîne :
 
 1. **Épreuve du réel**, si le projet a une démonstration locale : AIM la lance, parcourt ses pages dans un navigateur, saisit des valeurs piégées et envoie des requêtes hostiles. Il relève les erreurs, les failles visibles et les pages lentes. Seule une adresse de ton ordinateur est acceptée, et les requêtes d'écriture du navigateur sont bloquées.
-2. **Audit** : quatre auditeurs en lecture seule (sécurité, bugs, données, performance) travaillent en parallèle. Un contre-enquêteur essaie ensuite de réfuter chaque constat. Ce qui ne tient pas est écarté.
+2. **Audit** : quatre auditeurs en lecture seule (sécurité, bugs, données, performance) travaillent en parallèle. Un contre-enquêteur essaie ensuite de réfuter chaque constat. Ce qui ne tient pas est écarté, les doublons sont retirés.
 3. **Mesure des tests** : AIM injecte de petits bugs dans une copie du projet et compte ceux que tes tests attrapent.
 4. **Corrections**, des plus graves aux moins graves, chacune dans son commit avec sa preuve.
 5. **Tests renforcés** : l'IA écrit des tests pour les bugs injectés qui étaient passés inaperçus. Ils sont gardés s'ils en attrapent au moins un.
 6. **Nouvelle épreuve et bilan** : défauts corrigés, prouvés, restants, et part des bugs injectés attrapés avant et après.
 
+**Reprise.** Une Cure s'est arrêtée avant d'avoir tout corrigé ? Coche **Reprendre les défauts déjà trouvés** dans les Réglages détaillés : elle s'attaque directement aux défauts restants, sans refaire l'audit.
+
 Le bilan s'ouvre depuis **Actions › Bilan de la Cure**. Il est aussi écrit dans `.auto-improve/cure-bilan.md`.
 
-**Essaim.** Plusieurs corrections avancent en même temps, chacune dans une copie isolée du projet (un « worktree » Git). Elles sont ensuite intégrées une par une, et les vérifications sont relancées à chaque fois. Un travail en conflit est abandonné et son défaut reste à traiter. Un projet qui utilise les workspaces npm est corrigé un défaut à la fois.
+**Essaim.** Plusieurs corrections avancent en même temps, chacune dans une copie isolée du projet (un « worktree » Git). Elles sont ensuite intégrées une par une, et les vérifications sont relancées à chaque fois. Une correction qui ne peut pas être intégrée est gardée dans « Correctifs refusés », et son défaut reste à traiter. Un projet qui utilise les workspaces npm est corrigé un défaut à la fois.
 
-**Tournoi.** Si plusieurs IA sont activées, un défaut critique, ou qui a déjà résisté, leur est confié en parallèle. Chaque solution doit passer les tests écrits par les autres. La meilleure est gardée.
+**Tournoi.** Si plusieurs IA sont activées et qu'au moins deux agents travaillent, un défaut critique, ou qui a déjà résisté, est confié à deux ou trois d'entre elles pendant que les autres agents avancent sur les défauts suivants. Chaque solution doit passer les tests écrits par les autres. La meilleure est gardée.
 
 Pour l'épreuve du réel, AIM reprend la démonstration réglée dans la [vitrine](#6-vitrine-facultatif). Sans vitrine, ajoute ceci au `scripts/auto-improve/config.json` du projet :
 
@@ -232,10 +234,12 @@ Une variable absente garde sa valeur du thème clair : ajoute aussi `--ok`, `--w
 - Un changement trop gros, qui touche un **fichier protégé** ou qui fait échouer **tes vérifications** est entièrement annulé. Il reste consultable dans « Correctifs refusés ».
 - **Projet déjà en échec** : les vérifications sont lancées avant l'IA, une fois par version du code. Si elles échouent, la passe sert d'abord à les réparer.
 - **Preuve par le test** : pour un bug, une faille ou une lenteur, AIM retire la correction, relance le test et vérifie qu'il échoue. Le résultat est écrit dans le commit. En mode souple (par défaut), une correction sans preuve est redemandée une fois, puis acceptée avec une mention. En mode strict, elle est refusée.
-- **Gardien des comportements** : pendant une Cure, une IA cherche ce que la correction aurait changé en dehors du défaut visé et l'écrit sous forme de test. AIM lance ce test sur l'ancien et le nouveau code. Si l'écart est réel, la correction est renvoyée à son auteur, puis refusée s'il persiste. Un écart indispensable doit être annoncé (« Changement voulu ») et il est écrit dans le commit. Le gardien ne voit que ce qu'il pense à tester : relis quand même les commits.
+- **Gardien des comportements** : pendant une Cure, une IA cherche ce que la correction aurait changé en dehors du défaut visé et l'écrit sous forme de test. AIM lance ce test sur l'ancien et le nouveau code. Si l'écart est réel, la correction est renvoyée à son auteur, puis refusée s'il persiste. Un écart mineur, comme un message ajouté, est noté dans le commit sans rien bloquer. Un écart indispensable doit être annoncé (« Changement voulu ») et il est écrit dans le commit. Le gardien ne voit que ce qu'il pense à tester : relis quand même les commits.
 - **Tests affaiblis** : un changement qui supprime ou désactive un test est refusé.
 - Option **Contre-expertise** : une seconde IA relit le changement avant le commit. Si elle le refuse (ou si tes vérifications échouent), l'auteur reprend **une fois** son travail en connaissant la raison du refus.
-- **Plafond de tokens** : une Cure s'arrête à 15 millions de tokens par projet, cache compris (réglable). L'étape en cours se termine, donc le total peut dépasser un peu le plafond, puis AIM fait le bilan.
+- **Plafond de tokens** : une Cure s'arrête à 6 millions de tokens par projet (réglable), sans compter les relectures du cache, bien moins chères. Le budget est partagé entre les étapes, pour qu'une seule correction difficile n'emporte pas tout. L'étape en cours se termine, donc le total peut dépasser un peu le plafond, puis AIM fait le bilan.
+- **Issues de confiance** : l'IA ne suit que les issues et les réponses des membres du dépôt, et les issues créées par AIM. Pour autoriser celle d'une autre personne, relis-la puis donne-lui le label `source:auto-improve` sur GitHub.
+- **Ton travail pendant une passe** : si tu modifies un fichier pendant que l'IA travaille, il est sauvegardé dans `.auto-improve/sauvegardes/` avant tout retour arrière, et la commande pour le remettre s'affiche. Tes commits restent sur la branche.
 - **IA isolée** : voir ci-dessous.
 - Quota d'un moteur épuisé : la tâche est arrêtée **sans compter comme un échec**, et les étapes suivantes de ce moteur sont sautées au lieu d'échouer une à une.
 - **Pousser** et **Fin de journée** envoient les commits locaux. Un déploiement GitHub Actions utilise le code déjà poussé. Une publication YunoHost ajoute le commit de version et son tag.
@@ -370,7 +374,8 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
   | Corrections par Cure | 9 (1 à 30) |
   | Agents en parallèle sur un projet | 3 (1 à 6) |
   | Projets en parallèle par moteur | 2 (1 à 4) |
-  | Plafond de tokens par Cure | 15 millions (0 : sans limite) |
+  | Plafond de tokens par Cure | 6 millions, hors cache (0 : sans limite) |
+  | Reprendre une Cure sans nouvel audit | désactivé (se coche aussi au lancement) |
   | Gardien des comportements | pendant une Cure (ou désactivé, à chaque passe) |
   | Isoler Gemini | activé |
   | Attente d'une commande figée (Gemini) | 5 minutes (0 : jamais arrêté avant 45 minutes) |

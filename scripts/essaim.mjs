@@ -32,6 +32,19 @@ export function pickWave(constats, agents) {
 /** Un tournoi coûte un moteur de plus par défaut : réservé aux cas critiques ou qui ont déjà échoué. */
 export const deservesTournament = (c, engines) => engines.length > 1 && (c?.gravite === 'critique' || c?.essais > 0);
 
+/**
+ * Travaux d'une vague. Un tournoi porte sur un seul défaut : les autres agents continuent sur les suivants,
+ * pour qu'un défaut difficile ne prenne pas toute la vague.
+ */
+export function planJobs(wave, engines, agents, provider) {
+  if (!deservesTournament(wave[0], engines)) return wave.map((c) => ({ c, p: provider, tournoi: false }));
+  const rivals = engines.slice(0, Math.max(2, Math.min(3, agents - 1)));
+  return [
+    ...rivals.map((p) => ({ c: wave[0], p, tournoi: true })),
+    ...wave.slice(1, 1 + Math.max(0, agents - rivals.length)).map((c) => ({ c, p: provider, tournoi: false })),
+  ];
+}
+
 /** Meilleure livraison : celle qui passe le plus de tests des autres, puis la plus courte. */
 export function pickWinner(entries) {
   return [...entries].sort((a, b) => b.points - a.points || a.lignes - b.lignes)[0] ?? null;
@@ -44,13 +57,25 @@ export function relayLine(tag, line) {
 }
 
 /** Les correctifs refusés d'un atelier rejoignent ceux du projet : l'atelier est effacé juste après. */
-export function keepRefused(shop, root) {
-  const dir = (base) => path.join(base, '.auto-improve', 'patches');
+export function keepRefused(shop, root, folder = 'patches') {
+  const dir = (base) => path.join(base, '.auto-improve', folder);
   let names;
   try { names = fs.readdirSync(dir(shop)); } catch { return 0; }
   fs.mkdirSync(dir(root), { recursive: true });
   for (const name of names) fs.copyFileSync(path.join(dir(shop), name), path.join(dir(root), name));
   return names.filter((n) => n.endsWith('.patch')).length;
+}
+
+/** Travail livré mais pas intégré : gardé parmi les correctifs refusés, d'où il peut être retenté. */
+export function keepDelivered(out, root, { constat, provider, model, reason }) {
+  const dir = path.join(root, '.auto-improve', 'patches');
+  const id = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-cure-${constat.id}`.replace(/[^A-Za-z0-9_-]/g, '-');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.copyFileSync(path.join(out, 'travail.patch'), path.join(dir, `${id}.patch`));
+  fs.writeFileSync(path.join(dir, `${id}.json`), `${JSON.stringify({
+    id, taskId: `cure-${constat.id}`, issue: null, title: constat.titre, date: new Date().toISOString(), reason, output: '', provider, model,
+  }, null, 2)}\n`);
+  return id;
 }
 
 async function main() {
@@ -113,11 +138,11 @@ async function main() {
   if (args.includes('--dry')) return console.log(`(simulation : ${wave.length} correction(s) en parallèle)`);
   if (!wave.length) return finish('rien à faire', 'Cure : plus aucun constat ouvert.');
 
-  const tournament = deservesTournament(wave[0], engines);
-  const jobs = tournament ? engines.map((p) => ({ c: wave[0], p })) : wave.map((c) => ({ c, p: provider }));
-  console.log(tournament
-    ? `Tournoi sur « ${wave[0].titre} » : ${engines.join(', ')}.`
-    : `Essaim de ${jobs.length} agent(s) : ${wave.map((c) => c.titre).join(' ; ')}.`);
+  const jobs = planJobs(wave, engines, agents, provider);
+  const rivals = jobs.filter((j) => j.tournoi);
+  const others = jobs.filter((j) => !j.tournoi);
+  if (rivals.length) console.log(`Tournoi sur « ${wave[0].titre} » : ${rivals.map((j) => j.p).join(', ')}.`);
+  if (others.length) console.log(`Essaim de ${others.length} agent(s) : ${others.map((j) => j.c.titre).join(' ; ')}.`);
 
   const shops = [];
   try {
@@ -140,9 +165,13 @@ async function main() {
     // Le plafond de tokens restant est partagé entre les agents.
     const share = Math.floor((Number(process.env.AIM_TOKENS_MAX) || 0) / Math.max(1, active.length));
     await Promise.all(active.map((job, i) => run(job.dir, ['--cible', '.auto-improve/cible.json', ...engineArgs(job.p)], {
-      tag: tournament ? job.p : `agent ${i + 1}`,
+      tag: job.tournoi ? job.p : `agent ${i + 1}`,
       env: { AIM_BRANCH: 'HEAD', AIM_BASELINE: '0', AIM_LIVRAISON: job.out, AIM_TOKENS_MAX: share ? String(share) : '', AIM_DIRECT_ISSUE_PROMPT: '' },
     })));
+    // Travail interrompu (quota, étape passée) : gardé lui aussi, avant que les ateliers soient effacés.
+    for (const job of active) {
+      try { keepRefused(job.dir, root, 'sauvegardes'); } catch (err) { console.log(`[avertissement] Travail interrompu non conservé : ${err.message}`); }
+    }
     if (skipped) return console.log('=== Résultat : étape passée ===');
 
     const read = (job) => { try { return JSON.parse(fs.readFileSync(path.join(job.out, 'resultat.json'), 'utf8')); } catch { return null; } };
@@ -151,9 +180,10 @@ async function main() {
       if (read(job)?.entry.outcome === 'livré') continue;
       try { keepRefused(job.dir, root); } catch (err) { console.log(`[avertissement] Correctif refusé non conservé : ${err.message}`); }
     }
-    const ready = delivered.filter((d) => d.result.entry.outcome === 'livré');
-    let order = delivered;
-    if (tournament && ready.length > 1) {
+    const contest = delivered.filter((d) => d.job.tournoi);
+    const ready = contest.filter((d) => d.result.entry.outcome === 'livré');
+    let champion = ready[0] ?? contest[0];
+    if (ready.length > 1) {
       console.log('\nÉpreuve croisée : chaque solution passe les tests des autres …');
       for (const a of ready) {
         a.points = 0;
@@ -166,18 +196,27 @@ async function main() {
         }
         a.lignes = a.result.lignes ?? 0;
       }
-      const winner = pickWinner(ready);
-      console.log(`Solution retenue : ${winner.job.p}.`);
-      order = [winner, ...delivered.filter((d) => d !== winner)];
-    } else if (tournament) order = [...ready, ...delivered.filter((d) => !ready.includes(d))];
+      champion = pickWinner(ready);
+      console.log(`Solution retenue : ${champion.job.p}.`);
+    }
+    const losers = contest.filter((d) => d !== champion);
+    const order = [...(champion ? [champion] : []), ...delivered.filter((d) => !d.job.tournoi), ...losers];
 
     const outcomes = [];
-    for (const [i, d] of order.entries()) {
-      const r = await run(root, ['--integrer', d.job.out, ...(tournament && i > 0 ? ['--perdant'] : [])], { tag: 'intégration' });
-      outcomes.push(r.text.match(/=== Résultat : (.+) ===/)?.[1] ?? 'échec');
+    for (const d of order) {
+      const lost = losers.includes(d);
+      const r = await run(root, ['--integrer', d.job.out, ...(lost ? ['--perdant'] : [])], { tag: 'intégration' });
+      const outcome = r.text.match(/^=== Résultat : (.+) ===\s*$/m)?.[1] ?? 'échec';
+      outcomes.push(outcome);
+      if (lost || outcome === 'commit' || d.result.entry.outcome !== 'livré') continue;
+      try {
+        const reason = r.text.match(/^Erreur : (.+)$/m)?.[1] ?? r.text.match(/^=== Résultat : .+ ===\s*\n(.+)$/m)?.[1] ?? 'Intégration impossible.';
+        const id = keepDelivered(d.job.out, root, { constat: d.job.c, provider: d.job.p, model: d.job.p === provider ? option('model') ?? null : null, reason });
+        console.log(`Correction non intégrée, conservée : .auto-improve/patches/${id}.patch`);
+      } catch (err) { console.log(`[avertissement] Correction non conservée : ${err.message}`); }
     }
     const count = (o) => outcomes.filter((x) => x === o).length;
-    const detail = `${count('commit')} correction(s) intégrée(s) sur ${tournament ? 1 : active.length}${count('conflit') ? `, ${count('conflit')} en conflit (à refaire)` : ''}${count('rien à faire') ? `, ${count('rien à faire')} défaut(s) écarté(s)` : ''}.`;
+    const detail = `${count('commit')} correction(s) intégrée(s) sur ${new Set(active.map((j) => j.c.id)).size}${count('conflit') ? `, ${count('conflit')} en conflit (à refaire)` : ''}${count('rien à faire') ? `, ${count('rien à faire')} défaut(s) écarté(s)` : ''}.`;
     if (count('commit')) return finish('commit', detail);
     if (count('quota épuisé')) return finish('quota épuisé', detail);
     return finish(count('rien à faire') || count('conflit') ? 'rien à faire' : 'échec', detail);

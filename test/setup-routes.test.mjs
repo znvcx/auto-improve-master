@@ -413,6 +413,22 @@ test('handleSetupRoute exige AIM_ADMIN_TOKEN sur les routes sensibles et d’éc
   }
 });
 
+test('prepareProjectFiles : changer une vérification garde le libellé et le délai des autres', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-checks-'));
+  try {
+    const file = path.join(dir, 'scripts', 'auto-improve', 'config.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const slow = { label: 'Tests longs', command: 'npm test', timeoutMs: 900000 };
+    fs.writeFileSync(file, JSON.stringify({ checks: [slow] }));
+    prepareProjectFiles({ toolRoot: path.join(import.meta.dirname, '..'), dir, name: 'Essai', configEdits: { checks: { jsLint: true, commands: ['npm test', 'npm run lint'] } } });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).checks, [
+      { label: 'node --check', kind: 'js-lint' }, slow, { label: 'npm run lint', command: 'npm run lint' },
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('prepareProjectFiles : un config.json mal formé est signalé et reste intact', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-config-'));
   try {

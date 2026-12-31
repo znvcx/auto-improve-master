@@ -23,7 +23,6 @@ let mapGoal = null; // vue visée par une animation
 let mapRaf = 0;
 
 const fmtDay = (d) => new Date(d).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
 
 /* ---------- Disposition ---------- */
 

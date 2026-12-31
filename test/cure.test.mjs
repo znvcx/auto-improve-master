@@ -36,6 +36,100 @@ test('Cure : audit contre-vérifié, correction prouvée, puis bilan ; le dépô
   assert.equal(s.git('worktree', 'list').trim().split('\n').length, 1, 'aucun atelier oublié');
 });
 
+// Le faux moteur joue la personne : il modifie un fichier suivi et en crée un autre pendant que l'IA travaille.
+const PERSONNE = `${save('src/calcul.mjs', `${FIXED}// travail en cours\n`)}${save('src/nouveau.mjs', 'export const precieux = 1;\n')}`;
+
+test('Cure : le travail de la personne pendant l’audit est sauvegardé et se remet en place', (t) => {
+  // Une seule fois, avec un texte qui n'est pas en UTF-8 : la sauvegarde doit le rendre à l'octet près.
+  const s = repo(t, `if (prompt.includes("Tu es l'AUDITEUR « bugs »") && !fs.existsSync('.auto-improve/deja')) {
+  fs.writeFileSync('.auto-improve/deja', ''); ${PERSONNE} fs.writeFileSync('src/latin1.txt', Buffer.from('caf\\u00e9\\n', 'latin1'));
+}\n${CURE_ENGINE}`);
+  const audit = s.run(['--cure', 'audit'], { AIM_MUTATION_SEC: '1' });
+  assert.equal(audit.status, 0, audit.out);
+  assert.equal(s.data('cure.json').constats.length, 2, 'l’audit va au bout');
+  assert.equal(s.git('status', '--porcelain'), '');
+  assert.ok(!fs.existsSync(path.join(s.dir, '.auto-improve', 'patches')), 'pas un correctif refusé à retenter');
+
+  const backup = audit.out.match(/git apply (\S+)/)?.[1];
+  assert.ok(backup, audit.out);
+  s.git('apply', backup);
+  assert.match(s.read('src/calcul.mjs'), /travail en cours/);
+  assert.match(s.read('src/nouveau.mjs'), /precieux/);
+  assert.deepEqual(fs.readFileSync(path.join(s.dir, 'src/latin1.txt')), Buffer.from('café\n', 'latin1'));
+});
+
+// Rangé à part : l'ajouter aux correctifs refusés purgerait le plus ancien d'entre eux.
+const backupsOf = (s) => {
+  assert.ok(!fs.existsSync(path.join(s.dir, '.auto-improve', 'patches')), 'pas un correctif refusé');
+  const dir = path.join(s.dir, '.auto-improve', 'sauvegardes');
+  assert.ok(fs.existsSync(dir), 'travail sauvegardé');
+  return fs.readdirSync(dir).map((f) => s.read(`.auto-improve/sauvegardes/${f}`)).join('\n');
+};
+
+test('quota épuisé en pleine correction : les fichiers sont conservés avant le retour arrière', (t) => {
+  const s = repo(t, `${PERSONNE}process.stderr.write("You've hit your 5-hour limit · resets 10pm (Europe/Zurich)\\n"); process.exitCode = 1;`);
+  const r = s.run();
+  assert.match(r.out, /=== Résultat : quota épuisé ===/);
+  assert.equal(s.git('status', '--porcelain'), '');
+  assert.match(backupsOf(s), /travail en cours[\s\S]*precieux/);
+});
+
+test('quota et sauvegarde impossible : les fichiers restent en place et aucun correctif refusé n’est purgé', (t) => {
+  const s = repo(t, `${PERSONNE}process.stderr.write("You've hit your 5-hour limit · resets 10pm (Europe/Zurich)\\n"); process.exitCode = 1;`);
+  const ids = Array.from({ length: 20 }, (_, i) => `2000-01-01T00-00-${String(i).padStart(2, '0')}-t1`);
+  for (const id of ids) {
+    s.write(`.auto-improve/patches/${id}.json`, JSON.stringify({ id, taskId: 't1', title: 'À reprendre', reason: 'échec', output: '' }));
+    s.write(`.auto-improve/patches/${id}.patch`, 'diff --git a/correctif.txt b/correctif.txt\nnew file mode 100644\n--- /dev/null\n+++ b/correctif.txt\n@@ -0,0 +1 @@\n+texte\n');
+  }
+  s.write('.auto-improve/sauvegardes', 'un fichier occupe la place du dossier');
+  const r = s.run();
+  assert.match(r.out, /=== Résultat : quota épuisé ===/);
+  assert.match(r.out, /Sauvegarde impossible/);
+  assert.match(s.read('src/calcul.mjs'), /travail en cours/);
+  assert.match(s.read('src/nouveau.mjs'), /precieux/);
+  const kept = fs.readdirSync(path.join(s.dir, '.auto-improve', 'patches')).filter((f) => f.endsWith('.json')).sort();
+  assert.deepEqual(kept, ids.map((id) => `${id}.json`));
+  const reprise = s.run(['--retry', ids[0], '--dry']);
+  assert.equal(reprise.status, 0, reprise.out);
+  assert.match(reprise.out, /simulation/);
+});
+
+test('quota du relecteur : le travail est conservé avant le retour arrière', (t) => {
+  const s = repo(t, `if (process.env.FAUX_NOM === 'codex') { console.log(JSON.stringify({ type: 'turn.failed', error: { message: "You've hit your usage limit. Try again later." } })); process.exitCode = 1; }
+else { ${PERSONNE}resume('refactor(calcul): essai'); }`);
+  const r = s.run(['--review', 'codex']);
+  assert.match(r.out, /=== Résultat : quota épuisé ===/);
+  assert.match(backupsOf(s), /travail en cours[\s\S]*precieux/);
+});
+
+test('intégration refusée par les vérifications : les fichiers sont conservés avant le retour arrière', (t) => {
+  const s = repo(t, '', { config: { checks: [{ label: 'Contrôle', command: 'node .auto-improve/controle.cjs' }], baseline: false } });
+  s.write('.auto-improve/controle.cjs', `const fs = require('node:fs'); ${PERSONNE} process.exit(1);`);
+  s.write('.auto-improve/livraison/resultat.json', JSON.stringify({ entry: { id: 'cure-c1', outcome: 'livré', detail: 'essai' }, message: 'fix: essai' }));
+  s.write('.auto-improve/livraison/travail.patch', 'diff --git a/livre.txt b/livre.txt\nnew file mode 100644\n--- /dev/null\n+++ b/livre.txt\n@@ -0,0 +1 @@\n+livré\n');
+  const r = s.run(['--integrer', '.auto-improve/livraison'], { AIM_BASELINE: '0' });
+  assert.match(r.out, /en échec après intégration/);
+  assert.equal(s.git('status', '--porcelain'), '');
+  assert.match(backupsOf(s), /travail en cours[\s\S]*precieux/);
+});
+
+test('intégration refusée : le plus ancien des 20 correctifs refusés reste disponible pour une reprise', (t) => {
+  const s = repo(t, '', { config: { checks: [{ label: 'Contrôle', command: 'node .auto-improve/controle.cjs' }], baseline: false } });
+  const ajout = (f) => `diff --git a/${f} b/${f}\nnew file mode 100644\n--- /dev/null\n+++ b/${f}\n@@ -0,0 +1 @@\n+texte\n`;
+  s.write('.auto-improve/controle.cjs', "process.exitCode = require('node:fs').existsSync('livre.txt') ? 1 : 0;");
+  const ids = Array.from({ length: 20 }, (_, i) => `2000-01-01T00-00-${String(i).padStart(2, '0')}-t1`);
+  for (const id of ids) {
+    s.write(`.auto-improve/patches/${id}.json`, JSON.stringify({ id, taskId: 't1', title: 'À reprendre', reason: 'échec', output: '' }));
+    s.write(`.auto-improve/patches/${id}.patch`, ajout('correctif.txt'));
+  }
+  s.write('.auto-improve/livraison/resultat.json', JSON.stringify({ entry: { id: 'cure-c1', outcome: 'livré', detail: 'essai' }, message: 'fix: essai' }));
+  s.write('.auto-improve/livraison/travail.patch', ajout('livre.txt'));
+  assert.match(s.run(['--integrer', '.auto-improve/livraison']).out, /en échec après intégration/);
+  const reprise = s.run(['--retry', ids[0], '--dry']);
+  assert.equal(reprise.status, 0, reprise.out);
+  assert.match(reprise.out, /simulation/);
+});
+
 test('filet : les tests ajoutés doivent attraper au moins un bug injecté, et rien d’autre ne bouge', (t) => {
   const s = repo(t, CURE_ENGINE, { source: FIXED });
   const survivor = { file: 'src/calcul.mjs', index: FIXED.indexOf(' > '), from: ' > ', to: ' < ', line: 2, text: 'if (n > max) return max;' };
@@ -49,6 +143,27 @@ test('filet : les tests ajoutés doivent attraper au moins un bug injecté, et r
   const r2 = useless.run(['--cure', 'filet'], { AIM_MAX_RETRIES: '0' });
   assert.equal(r2.status, 1, r2.out);
   assert.match(r2.out, /n'attrapent aucun des bugs injectés/);
+});
+
+test('Cure : un défaut réel laissé sans correction reste au bilan, un doublon disparaît', (t) => {
+  const s = repo(t, `if (prompt.includes("Tu es l'AUDITEUR « bugs »")) json({ constats: [${JSON.stringify(FINDING)}, { ...${JSON.stringify(FINDING)}, titre: 'Le même autrement' }] });
+else if (prompt.includes("Tu es l'AUDITEUR")) json({ constats: [] });
+else if (prompt.includes('CONTRE-ENQUÊTEUR')) json({ avis: [{ id: 'c1', confirme: true, gravite: 'haute' }, { id: 'c2', confirme: false, raison: 'Doublon de c1.' }] });
+else resume('fix(calcul): rien\\nCorrection impossible : fichier protégé.');`);
+  assert.equal(s.run(['--cure', 'audit'], { AIM_MUTATION_SEC: '1' }).status, 0);
+  assert.deepEqual(s.data('cure.json').constats.map((c) => c.id), ['c1']);
+  s.run(['--cure', 'suivant']);
+  const [c1] = s.data('cure.json').constats;
+  assert.deepEqual([c1.etat, c1.note], ['non résolu', 'fichier protégé.']);
+});
+
+test('filet : un bug listé est retrouvé même si le code a bougé depuis l’audit', (t) => {
+  const s = repo(t, CURE_ENGINE, { source: `// une ligne de plus\n\n${FIXED}` });
+  s.write('.auto-improve/cure.json', JSON.stringify({ filet: { survivants: [{ file: 'src/calcul.mjs', index: FIXED.indexOf(' > '), from: ' > ', to: ' < ', line: 2, text: 'if (n > max) return max;' }] }, constats: [] }));
+  const r = s.run(['--cure', 'filet']);
+  assert.equal(r.status, 0, r.out);
+  assert.match(s.git('log', '-1', '--format=%B'), /attrapés en plus : 1 sur 1/);
+  assert.deepEqual(s.data('cure.json').filet.survivants, []);
 });
 
 test('atelier : retiré sans toucher aux dépendances du projet', (t) => {

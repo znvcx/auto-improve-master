@@ -111,8 +111,16 @@ test('GitHub : la branche distante et le run confirmé pilotent les deux parcour
     });
     assert.equal((await request('GET', '/api/status')).body.projects[0].deployment.code, 'first');
     assert.equal((await deployGithubWorkflow(project, 'étape', ctx)).outcome, 'déployé');
-    const status = (await request('GET', '/api/status')).body.projects[0].deployment;
+    assert.equal((await request('GET', '/api/status')).body.projects[0].deployment.code, 'first', 'réponse gardée en mémoire');
+    const status = (await request('GET', '/api/status?force=1')).body.projects[0].deployment;
     assert.equal(status.eligible, false);
+    process.env.AIM_ADMIN_TOKEN = 'jeton-de-test';
+    try {
+      assert.equal((await request('POST', '/api/deploy', { projectId: project.id })).status, 401, 'le jeton d’administration protège le déploiement');
+      assert.equal((await request('POST', '/api/vitrine/save', {})).status, 401);
+    } finally {
+      delete process.env.AIM_ADMIN_TOKEN;
+    }
     assert.equal(status.lastDeploy.sha, first);
     assert.equal((await deploymentStatus(project, { getConfig: () => false })).eligible, true);
     assert.equal((await request('POST', '/api/deploy', { projectId: project.id })).status, 409);
@@ -135,7 +143,7 @@ test('GitHub : la branche distante et le run confirmé pilotent les deux parcour
 
     const third = commit(second);
     git(origin, 'update-ref', 'refs/heads/develop', third);
-    assert.equal((await request('GET', '/api/status')).body.projects[0].deployment.eligible, true);
+    assert.equal((await request('GET', '/api/status?force=1')).body.projects[0].deployment.eligible, true);
     runSha = third;
     watchCode = 1;
     assert.equal((await deployGithubWorkflow(project, 'étape', ctx)).outcome, 'échec');
