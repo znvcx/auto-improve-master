@@ -12,6 +12,11 @@ import { fileURLToPath } from 'node:url';
 import { deploymentStatus, deployGithubWorkflow } from '../lib/deploy.mjs';
 import { planProject, runWrapupProject } from '../lib/wrapup.mjs';
 
+// Les cycles d'essai ne vont pas dans l'historique de la personne, limité à 30.
+const RUNS = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-runs-'));
+process.env.AIM_RUNS_DIR = RUNS;
+test.after(() => fs.rmSync(RUNS, { recursive: true, force: true }));
+
 test('GitHub : la branche distante et le run confirmé pilotent les deux parcours de déploiement', { timeout: 60000 }, async (t) => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-deploy-'));
@@ -315,6 +320,8 @@ test('Déploiement groupé : exécute les projets sélectionnés l’un après l
     }
 
     assert.deepEqual(events, ['start:alpha', 'end:alpha', 'start:beta', 'end:beta']);
+    while (!fs.readdirSync(RUNS).length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+    assert.equal(fs.readdirSync(RUNS).length, 1, 'cycle enregistré dans le dossier d’essai');
     assert.equal((await deploymentStatus(a.project)).lastDeploy.sha, a.sha);
     assert.equal((await deploymentStatus(b.project)).lastDeploy.sha, b.sha);
     assert.equal((await request('POST', '/api/deploy-batch', {

@@ -162,7 +162,7 @@ La Cure s'adresse à un projet que tu veux rendre nettement plus solide en une f
 3. **Mesure des tests** : AIM injecte de petits bugs dans une copie du projet et compte ceux que tes tests attrapent.
 4. **Corrections**, des plus graves aux moins graves, chacune dans son commit avec sa preuve.
 5. **Tests renforcés** : l'IA écrit des tests pour les bugs injectés qui étaient passés inaperçus. Ils sont gardés s'ils en attrapent au moins un.
-6. **Nouvelle épreuve et bilan** : défauts corrigés, prouvés, restants, et part des bugs injectés attrapés avant et après.
+6. **Nouvelle épreuve et bilan** : défauts corrigés, prouvés, restants, et part des bugs injectés attrapés avant et après. Si aucune vérification du projet ne lance de tests pour le code concerné, le bilan indique « non mesuré » et cite les tests que rien ne lance.
 
 **Reprise.** Une Cure s'est arrêtée avant d'avoir tout corrigé ? Coche **Reprendre les défauts déjà trouvés** dans les Réglages détaillés : elle s'attaque directement aux défauts restants, sans refaire l'audit.
 
@@ -170,7 +170,7 @@ Le bilan s'ouvre depuis **Actions › Bilan de la Cure**. Il est aussi écrit da
 
 **Essaim.** Plusieurs corrections avancent en même temps, chacune dans une copie isolée du projet (un « worktree » Git). Elles sont ensuite intégrées une par une, et les vérifications sont relancées à chaque fois. Une correction qui ne peut pas être intégrée est gardée dans « Correctifs refusés », et son défaut reste à traiter. Un projet qui utilise les workspaces npm est corrigé un défaut à la fois.
 
-**Tournoi.** Si plusieurs IA sont activées et qu'au moins deux agents travaillent, un défaut critique, ou qui a déjà résisté, est confié à deux ou trois d'entre elles pendant que les autres agents avancent sur les défauts suivants. Chaque solution doit passer les tests écrits par les autres. La meilleure est gardée.
+**Tournoi.** Si plusieurs IA sont activées et qu'au moins deux agents travaillent, un défaut critique, ou qui a déjà résisté, est confié à deux ou trois d'entre elles pendant que les autres agents avancent sur les défauts suivants. Chaque solution doit passer les tests écrits par les autres. La meilleure est gardée. S'il reste des agents libres, ils prennent d'autres défauts des mêmes fichiers ; en cas de conflit, la correction est refaite sans compter d'essai.
 
 Pour l'épreuve du réel, AIM reprend la démonstration réglée dans la [vitrine](#6-vitrine-facultatif). Sans vitrine, ajoute ceci au `scripts/auto-improve/config.json` du projet :
 

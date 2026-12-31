@@ -77,7 +77,8 @@ const MOTIFS_FILE = path.join(HERE, '.auto-improve', 'motifs.json');
 // Consigne de méthode retenue par « npm run evoluer » (scripts/evoluer.mjs).
 const CONSIGNE_FILE = path.join(HERE, '.auto-improve', 'consigne.json');
 const VITRINE_DATA_DIR = path.join(HERE, '.auto-improve', 'vitrine');
-const RUNS_DIR = path.join(HERE, '.runs');
+// Les tests écrivent ailleurs : l'historique est limité, ils en chasseraient les vrais cycles.
+const RUNS_DIR = process.env.AIM_RUNS_DIR ? path.resolve(process.env.AIM_RUNS_DIR) : path.join(HERE, '.runs');
 const PILOT_FILE = path.join(HERE, '.auto-improve', 'pilot.json');
 const APP_CONFIG_FILE = path.join(HERE, '.auto-improve', 'app-config.json');
 const APP_CONFIG_HISTORY_FILE = path.join(HERE, '.auto-improve', 'app-config-history.json');
@@ -1654,8 +1655,8 @@ async function handleRequest(req, res) {
     const project = getProjects().find((p) => p.id === url.searchParams.get('projectId'));
     if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
     try {
-      const { debut = null, fin = null, filet = {}, constats = [] } = JSON.parse(fs.readFileSync(path.join(project.path, '.auto-improve', 'cure.json'), 'utf8'));
-      return sendJson(res, 200, { debut, fin, filet: { avant: filet.avant ?? null, apres: filet.apres ?? null }, constats });
+      const { debut = null, fin = null, filet = {}, testsNonLances = [], constats = [] } = JSON.parse(fs.readFileSync(path.join(project.path, '.auto-improve', 'cure.json'), 'utf8'));
+      return sendJson(res, 200, { debut, fin, filet: { avant: filet.avant ?? null, apres: filet.apres ?? null }, testsNonLances, constats });
     } catch (err) {
       if (err?.code !== 'ENOENT') return sendJson(res, 500, { error: 'Bilan de la Cure illisible.' });
       return sendJson(res, 200, { debut: null, constats: [] });

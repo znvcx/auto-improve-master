@@ -296,6 +296,7 @@ async function openCureModal(project) {
     ? `<b>${fixed.length} défaut${s(fixed.length)} corrigé${s(fixed.length)}</b>${proved ? `, dont ${proved} prouvé${s(proved)} par un test` : ''}.`
     : '<b>Aucun défaut corrigé pour l’instant.</b>'} ${left ? `Il en reste ${left} à traiter : relance une Cure pour continuer.` : 'Il ne reste rien à traiter.'}</p>
     ${net ? `<section class="net"><h3>Bugs glissés exprès que tes tests attrapent</h3>${net}</section>` : ''}
+    ${data.testsNonLances?.length ? `<p class="muted">Aucune vérification ne lance ces tests : ${esc(data.testsNonLances.slice(0, 5).join(', '))}${data.testsNonLances.length > 5 ? '…' : ''}. Ajoute leur commande aux vérifications du projet.</p>` : ''}
     ${group('Corrigés', fixed)}${group('À traiter', [...of('ouvert'), ...of('non résolu')])}${group('Écartés après vérification', of('écarté'))}`;
 }
 

@@ -262,6 +262,10 @@ function buildPrompt(task, known = [], memory = '') {
   const verify = checks.length
     ? `Vérifie avec : ${checks.map((c) => c.label).join(', puis ')}. Si une vérification échoue à cause de ton changement, corrige-le ou annule-le.${PROVIDER === 'agy' && ISOLATION ? ' Dans ton bac à sable, lance seulement les tests des fichiers concernés, jamais la suite complète : l\'outil la relance ensuite lui-même. Écris le résumé (règle 9) avant ta dernière vérification et ne laisse aucune commande en arrière-plan.' : ''}`
     : 'Aucune vérification automatique n\'existe ici : relis attentivement ton diff.';
+  const idle = task.scope === 'report' ? [] : idleTests();
+  const idleRule = idle.length
+    ? ` Aucune de ces vérifications ne lance ${idle.slice(0, 3).join(', ')} : écris tes tests de ce langage au même endroit et sous la même forme, l'outil les lancera lui-même pour la preuve. Ne les lance jamais depuis une autre suite de tests.`
+    : '';
   const scope =
     task.scope === 'report'
       ? `Ce sous-agent est un AUDIT : ne modifie aucun fichier du projet. Consigne uniquement tes constats dans ${PENDING_REL} (règle 10).`
@@ -301,7 +305,7 @@ Règles :
 4. Ne supprime rien sans avoir vérifié par recherche dans tout le projet (imports dynamiques et lazy compris) que c'est inutilisé.
 5. ${CONFIG.projectRule}
 6. N'exécute aucun commit, push, git add ni git stash. Ne lance aucun serveur.
-7. ${verify}${PROVIDER === 'claude' ? ` Seules ces commandes shell sont autorisées, toute autre est refusée sans que tu puisses demander : n'insiste pas, n'utilise ni redirection, ni heredoc, ni enchaînement (&&, ;, |) : ${SHELL_ALLOWED.join(', ')}. Pour lire, préfère les outils Read, Grep et Glob.` : ''}
+7. ${verify}${idleRule}${PROVIDER === 'claude' ? ` Seules ces commandes shell sont autorisées, toute autre est refusée sans que tu puisses demander : n'insiste pas, n'utilise ni redirection, ni heredoc, ni enchaînement (&&, ;, |) : ${SHELL_ALLOWED.join(', ')}. Pour lire, préfère les outils Read, Grep et Glob.` : ''}
 8. S'il n'y a rien d'utile à faire sur cet axe, ne modifie rien : c'est un résultat acceptable.
 9. Quand tu as fini, écris ${path.relative(ROOT, SUMMARY_FILE).replaceAll('\\', '/')} en français :
    - première ligne : le message de commit, au format « type(scope): message » (type parmi fix, feat, refactor, perf, test, docs, chore ; moins de 72 caractères). Si tu n'as rien modifié, écris « aucun changement ».
@@ -849,11 +853,11 @@ async function reviewDiff(task, logPath, previous = null, proof = null) {
       : '';
   const details = clip(task.focus, 3500);
   const retryNote = previous?.reason
-    ? `\nCeci est une NOUVELLE TENTATIVE après un refus précédent : ${previous.reason}${previous.output ? `\nMotif du refus précédent :\n${clip(previous.output, 1200)}` : ''}\nVérifie d'abord si le problème signalé est corrigé. S'il est résolu et qu'aucun bug grave ou faille de sécurité n'a été introduit, réponds « VERDICT: OK » sans ajouter de nouvelles exigences.`
+    ? `\nCeci est une NOUVELLE TENTATIVE après un refus précédent : ${previous.reason}${previous.output ? `\nMotif du refus précédent :\n${clip(previous.output, 1200)}` : ''}\nVérifie d'abord si le problème signalé est corrigé. S'il est résolu et qu'aucun bug grave ou faille de sécurité n'a été introduit, réponds « VERDICT: OK » sans ajouter de nouvelles exigences. Un autre problème ne justifie un rejet que si une personne le rencontrerait en usage courant, ou s'il perd des données ou ouvre une faille. Sinon, accepte et signale-le dans l'explication.`
     : '';
   const policy = STRICT_REVIEW
     ? "Refuse seulement pour un problème réel et vérifié introduit par le diff : bug, régression, faille de sécurité, perte de données, ou changement contraire à l'objectif. Ne refuse pas pour du style, des espaces, un cas préexistant hors périmètre (sauf si l'objectif demande de le corriger), ni une hypothèse purement théorique sans impact concret."
-    : "Sois pragmatique et rapide : n'émets « VERDICT: REJET » QUE pour un bug avéré, une régression certaine, une faille de sécurité concrète ou une perte de données introduits par ce diff. N'émets JAMAIS de rejet pour : couverture de tests jugée partielle, cas supplémentaires dans d'autres modules, style, nommage, micro-optimisation, cas préexistant hors des lignes modifiées, ou erreur liée au bac à sable en lecture seule.";
+    : "Sois pragmatique et rapide : n'émets « VERDICT: REJET » QUE pour un bug avéré, une régression certaine, une faille de sécurité concrète ou une perte de données introduits par ce diff. N'émets JAMAIS de rejet pour : couverture de tests jugée partielle, cas supplémentaires dans d'autres modules, style, nommage, micro-optimisation, cas préexistant hors des lignes modifiées, situation rare qui demande plusieurs circonstances improbables à la fois (sauf perte de données, faille ou risque pour le matériel : signale-la dans l'explication et accepte), ou erreur liée au bac à sable en lecture seule.";
   const prompt = `Tu relis un changement proposé par un autre modèle sur ${CONFIG.name}, avant son commit. Ne modifie aucun fichier.${noShell}${tools}
 Objectif annoncé : ${task.title}${details ? `\nContexte et consignes de la tâche :\n${details}` : ''}${retryNote}
 ${policy}
@@ -1727,7 +1731,33 @@ const repairTask = (base) => ({
 // ── Lancer seulement les tests utiles, ou toute la suite si on ne sait pas les cibler.
 const SAFE_PATH = /^[\w@./ -]+$/;
 
-function targetedCommands(files) {
+// Outils de test par langage. Une commande dont on ne reconnaît pas l'outil est supposée tout couvrir.
+const TEST_TOOLS = {
+  js: /\b(?:node|npx|bun|deno|vitest|jest|mocha|ava|playwright|cypress|tsx|ts-node|c8|nyc)\b/i,
+  php: /\b(?:php|phpunit|pest|composer)\b/i,
+  py: /\b(?:python[\d.]*|py|pytest|tox|nox|uv|poetry|unittest)\b/i,
+  autre: /\b(?:dotnet|cargo|go|mvn|gradlew?|swift|flutter|Invoke-Pester)\b/i,
+};
+const langOf = (f) => (/\.[cm]?[jt]sx?$/i.test(f) ? 'js' : /\.php$/i.test(f) ? 'php' : /\.py$/i.test(f) ? 'py' : null);
+
+/** Commandes de vérification capables de lancer les tests de ce langage. */
+function commandsFor(lang) {
+  const scripts = readJson(path.join(ROOT, 'package.json'), {}).scripts ?? {};
+  const all = (CONFIG.checks ?? []).filter((c) => c.command).map((c) => c.command);
+  return all.filter((command) => {
+    const text = command + [...command.matchAll(/\b(?:npm|pnpm|yarn)\s+(?:run\s+)?([\w:.-]+)/g)].map((m) => ` ${scripts[m[1]] ?? ''}`).join('');
+    return TEST_TOOLS[lang].test(text) || !Object.values(TEST_TOOLS).some((re) => re.test(text));
+  });
+}
+
+/** Tests présents dans le projet qu'aucune de ses vérifications ne lance. */
+function idleTests() {
+  if (!(CONFIG.checks ?? []).some((c) => c.command)) return [];
+  const idle = Object.fromEntries(['js', 'php', 'py'].map((lang) => [lang, !commandsFor(lang).length]));
+  return trackedFiles().filter((f) => isTest(f) && idle[langOf(f)] && /(?:^|[._-])(?:test|spec)s?[._-]|Test\.php$/i.test(path.posix.basename(f)));
+}
+
+function targetedCommands(files, cwd = ROOT) {
   if (!files.length || !files.every((f) => SAFE_PATH.test(f) && !f.startsWith('-'))) return null;
   const list = files.map((f) => `"${f}"`).join(' ');
   if (CONFIG.testCible) return [CONFIG.testCible.replaceAll('{fichiers}', list)];
@@ -1738,7 +1768,11 @@ function targetedCommands(files) {
     if (/\bvitest\b/.test(script) || (deps.vitest && !/--test\b/.test(script))) return [`npx --no-install vitest run ${list}`];
     if (/\bjest\b/.test(script)) return [`npx --no-install jest ${list}`];
     const node = script.match(/\bnode\s+([^&|;"]*--test\b[^&|;"]*)/);
-    if (!node) return null;
+    if (!node) {
+      // Aucune vérification ne lance ces tests : ceux écrits pour Node se lancent quand même directement.
+      const native = files.every((f) => { try { return /['"]node:test['"]/.test(fs.readFileSync(path.join(cwd, f), 'utf8')); } catch { return false; } });
+      return native && !commandsFor('js').length ? [`node --test ${list}`] : null;
+    }
     const flags = node[1].split(/\s+/).filter((t) => /^--[\w-]+(=[\w./:@-]+)?$/.test(t) && !/^--(watch|test-reporter)/.test(t));
     return [`node ${[...new Set(['--test', ...flags])].join(' ')} ${list}`];
   }
@@ -1748,8 +1782,8 @@ function targetedCommands(files) {
 }
 
 /** Lance ces tests dans `cwd` ; null si le projet n'a aucune commande de test. */
-async function runTests(files, { cwd = ROOT, timeoutMs = CHECK_TIMEOUT_MS } = {}) {
-  const commands = targetedCommands(files) ?? (CONFIG.checks ?? []).filter((c) => c.command).map((c) => c.command);
+async function runTests(files, { cwd = ROOT, timeoutMs = CHECK_TIMEOUT_MS, lang = null } = {}) {
+  const commands = targetedCommands(files, cwd) ?? (lang ? commandsFor(lang) : (CONFIG.checks ?? []).filter((c) => c.command).map((c) => c.command));
   if (!commands.length) return null;
   const deadline = Date.now() + timeoutMs;
   for (const command of commands) {
@@ -2031,12 +2065,20 @@ function mutationsOf(file, source) {
   return found;
 }
 
+const netCovers = (file) => Boolean(langOf(file) && commandsFor(langOf(file)).length);
+
+/** Phrase du journal et du bilan sur les tests que rien ne lance. */
+const idleText = (idle) => `Tests qu'aucune vérification ne lance : ${idle.slice(0, 5).join(', ')}${idle.length > 5 ? ` et ${idle.length - 5} autre(s)` : ''}. Ajoute leur commande aux vérifications du projet.`;
+
 /** { essayes, attrapes, survivants } ; null quand le projet ne s'y prête pas (la raison est affichée). */
 async function measureNet({ only = null, extraFiles = [], max = 60, budgetMs = MUTATION_BUDGET_MS } = {}) {
   const files = trackedFiles();
   const tests = [...new Set([...files.filter((f) => isTest(f) && CODE_RE.test(f)), ...extraFiles])];
   const sources = files.filter((f) => isCode(f) && /\.([cm]?[jt]sx?|php|py)$/.test(f) && !PROTECTED.some((re) => re.test(f)));
   if (!tests.length || !sources.length) return say('Mesure du filet : aucun test, ou langage non pris en charge.') ?? null;
+  // Un bug glissé dans un langage que les vérifications ne testent pas passerait toujours : le score serait faux.
+  const tested = (f) => netCovers(f);
+  if (!(only ? only.map((m) => m.file) : sources).some(tested)) return say('Mesure du filet impossible : aucune vérification ne lance de tests pour le code mesurable (JavaScript, PHP, Python).') ?? null;
   let dir;
   try {
     dir = openShop();
@@ -2051,14 +2093,14 @@ async function measureNet({ only = null, extraFiles = [], max = 60, budgetMs = M
     // Les fichiers les plus retouchés d'abord : c'est là qu'une régression est la plus probable.
     const heat = new Map();
     for (const f of git('log', '-n', '200', '--name-only', '--format=').split('\n')) if (f) heat.set(f, (heat.get(f) ?? 0) + 1);
-    const picked = sources.sort((a, b) => (heat.get(b) ?? 0) - (heat.get(a) ?? 0)).slice(0, 15);
+    const picked = sources.filter(tested).sort((a, b) => (heat.get(b) ?? 0) - (heat.get(a) ?? 0)).slice(0, 15);
     const testText = new Map(tests.map((t) => { try { return [t, fs.readFileSync(path.join(dir, t), 'utf8')]; } catch { return [t, '']; } }));
     const near = (f) => {
       const stem = path.basename(f).replace(/\.[^.]+$/, '');
       const found = tests.filter((t) => testText.get(t).includes(stem));
       return found.length && found.length <= 8 ? found : [];
     };
-    let queue = only;
+    let queue = only?.filter((m) => tested(m.file));
     if (!queue) {
       let seed = Number.parseInt(git('rev-parse', 'HEAD').slice(0, 7), 16);
       const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
@@ -2082,7 +2124,7 @@ async function measureNet({ only = null, extraFiles = [], max = 60, budgetMs = M
       m.to = wanted.to;
       fs.writeFileSync(full, source.slice(0, m.index) + m.to + source.slice(m.index + m.from.length));
       try {
-        const r = await runTests(near(m.file), { cwd: dir, timeoutMs: Math.max(15_000, suiteMs * 3) });
+        const r = await runTests(near(m.file), { cwd: dir, timeoutMs: Math.max(15_000, suiteMs * 3), lang: langOf(m.file) });
         trials.push({ ...wanted, attrape: r?.status !== 0 });
         if (r?.status === 0) survivors.push(m);
       } finally {
@@ -2179,9 +2221,11 @@ async function cureAudit(state) {
   }
   // Les relevés de l'épreuve du réel sont des faits observés : pas de contre-enquête.
   for (const c of readJson(TRIAL_FILE)?.avant?.constats ?? []) add(c, oneOf(c.domaine, ['sécurité', 'bugs', 'performance', 'interface'], 'bugs'), 'épreuve');
+  const idle = idleTests();
+  if (idle.length) say(`[avertissement] ${idleText(idle)}`);
   const net = await measureNet();
   const all = [...constats, ...fresh];
-  writeJson(CURE_FILE, { debut: new Date().toISOString(), head: git('rev-parse', 'HEAD').trim(), filet: { avant: net && { essayes: net.essayes, attrapes: net.attrapes }, survivants: net?.survivants ?? [], essais: net?.essais ?? [] }, constats: all });
+  writeJson(CURE_FILE, { debut: new Date().toISOString(), head: git('rev-parse', 'HEAD').trim(), filet: { avant: net && { essayes: net.essayes, attrapes: net.attrapes }, survivants: net?.survivants ?? [], essais: net?.essais ?? [] }, testsNonLances: idle, constats: all });
   if (motifs.length) state.motifsVus = [...(state.motifsVus ?? []), ...motifs.map((m) => m.id)].slice(-300);
   const open = all.filter((c) => c.etat === 'ouvert');
   const count = SEVERITIES.map((g) => [g, open.filter((c) => c.gravite === g).length]).filter(([, n]) => n).map(([g, n]) => `${n} ${g}`).join(', ');
@@ -2260,6 +2304,7 @@ async function cureReport() {
   // Mêmes bugs qu'à l'audit : deux tirages différents ne se comparent pas.
   const sample = cure.filet?.essais ?? [];
   const after = await measureNet(sample.length ? { only: sample } : {});
+  if (sample.length && !after && !sample.some((m) => netCovers(m.file))) cure.filet.avant = null;
   if (sample.length && after) {
     // Ceux qui n'ont pas pu être rejoués (code disparu, temps écoulé) sortent aussi de la mesure « avant ».
     const key = (m) => `${m.file}\0${m.index}\0${m.from}\0${m.to}`;
@@ -2271,23 +2316,27 @@ async function cureReport() {
   const fixed = of('corrigé');
   const left = sortFindings([...of('ouvert'), ...of('non résolu')]);
   const pct = (n) => (n ? `${Math.round((100 * n.attrapes) / n.essayes)} %` : 'non mesuré');
+  const measured = cure.filet?.avant || after;
+  const idle = idleTests();
   const trial = readJson(TRIAL_FILE);
   const trialLine = trial?.avant && trial?.apres ? `- Épreuve du réel : ${trial.avant.constats.length} problème(s) avant, ${trial.apres.constats.length} après ; page la plus lente ${trial.avant.plusLente} ms avant, ${trial.apres.plusLente} ms après` : '';
   const lines = [
     `# Bilan de la cure : ${CONFIG.name}`, '',
     `- Défauts corrigés : ${fixed.length}, dont ${fixed.filter((c) => c.preuve === 'prouvee').length} prouvé(s) par un test`,
     `- Restent à traiter : ${left.length}`,
-    `- Bugs injectés attrapés par les tests : ${pct(cure.filet?.avant)} avant, ${pct(after)} après`,
+    `- Bugs injectés attrapés par les tests : ${measured ? `${pct(cure.filet?.avant)} avant, ${pct(after)} après` : 'non mesuré'}`,
+    idle.length ? `- ${idleText(idle)}` : '',
     trialLine, '',
     ...(fixed.length ? ['## Corrigés', ...fixed.map((c) => `- [${c.gravite}] ${c.titre} (${c.commit}${c.preuve === 'prouvee' ? ', prouvé' : ''})`), ''] : []),
     ...(left.length ? ['## À traiter', ...left.map((c) => `- [${c.gravite}] ${c.titre} (${c.fichier || c.domaine})${c.note ? ` : ${c.note}` : ''}`), ''] : []),
   ].filter((l, i, all) => l !== '' || all[i - 1] !== '');
   cure.fin = new Date().toISOString();
+  cure.testsNonLances = idle;
   cure.filet = { ...cure.filet, apres: after && { essayes: after.essayes, attrapes: after.attrapes } };
   writeJson(CURE_FILE, cure);
   fs.writeFileSync(path.join(DIR, 'cure-bilan.md'), `${lines.join('\n')}\n`);
   say(`\n${lines.join('\n')}`);
-  return { outcome: 'bilan', detail: `${fixed.length} défaut(s) corrigé(s), ${left.length} restant(s) ; filet : ${pct(cure.filet.avant)} avant, ${pct(after)} après.` };
+  return { outcome: 'bilan', detail: `${fixed.length} défaut(s) corrigé(s), ${left.length} restant(s) ; filet : ${measured ? `${pct(cure.filet.avant)} avant, ${pct(after)} après` : 'non mesuré'}.` };
 }
 
 // ── Écriture dans l'historique, commune aux passes, aux phases de la Cure et à l'intégration d'un essaim.
@@ -2491,7 +2540,7 @@ async function main() {
     if (!finding) return say('=== Résultat : rien à faire ===\nCure : plus aucun constat ouvert.');
     task = findingTask(finding);
   } else if (cure === 'filet') {
-    const survivors = loadCure().filet?.survivants ?? [];
+    const survivors = (loadCure().filet?.survivants ?? []).filter((m) => netCovers(m.file));
     if (!survivors.length) return say('=== Résultat : rien à faire ===\nCure : aucun bug injecté n\'est passé, ou la mesure n\'est pas possible ici.');
     task = netTask(survivors);
   } else {

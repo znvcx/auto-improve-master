@@ -177,3 +177,38 @@ test('atelier : retiré sans toucher aux dépendances du projet', (t) => {
   assert.equal(s.run(['--atelier', s.dir]).status, 1, 'un dossier inconnu n’est jamais effacé');
   assert.ok(fs.existsSync(path.join(s.dir, 'src')));
 });
+
+// Un projet dont la suite ne connaît que .NET, avec des tests Node à côté.
+const SANS_NODE = { checks: [{ label: 'tests .NET', command: 'echo dotnet test' }] };
+
+test('Cure : des tests que rien ne lance sont signalés et aucun score n’est inventé', (t) => {
+  const s = repo(t, CURE_ENGINE, { config: SANS_NODE });
+  const audit = s.run(['--cure', 'audit'], { AIM_MUTATION_SEC: '20' });
+  assert.equal(audit.status, 0, audit.out);
+  assert.match(audit.out, /Tests qu'aucune vérification ne lance : test\/calcul\.test\.mjs/);
+  assert.equal(s.data('cure.json').filet.avant, null);
+  assert.deepEqual(s.data('cure.json').testsNonLances, ['test/calcul.test.mjs']);
+
+  // Le test écrit pour Node sert quand même de preuve, et l'IA sait qu'elle ne doit pas le lancer d'ailleurs.
+  const fix = s.run(['--cure', 'suivant']);
+  assert.equal(fix.status, 0, fix.out);
+  assert.equal(s.data('cure.json').constats[0].preuve, 'prouvee', fix.out);
+  assert.ok(s.prompts().some((p) => /Ne les lance jamais depuis une autre suite/.test(p)));
+
+  // Une Cure d'avant cette règle avait enregistré 0 % : le bilan ne le reprend pas.
+  const cure = s.data('cure.json');
+  const essai = { file: 'src/calcul.mjs', index: 1, from: ' > ', to: ' < ', line: 2, text: 'x', attrape: false };
+  s.write('.auto-improve/cure.json', JSON.stringify({ ...cure, filet: { avant: { essayes: 1, attrapes: 0 }, survivants: [essai], essais: [essai] } }));
+  assert.match(s.run(['--cure', 'filet']).out, /rien à faire/);
+  const report = s.run(['--cure', 'bilan']);
+  assert.match(report.out, /attrapés par les tests : non mesuré/);
+  assert.match(report.out, /filet : non mesuré/);
+  assert.equal(s.data('cure.json').filet.avant, null);
+});
+
+test('Cure : « npm test » et une commande inconnue sont réputés lancer les tests', (t) => {
+  for (const command of ['npm test', 'make verif']) {
+    const s = repo(t, CURE_ENGINE, { config: { checks: [{ label: 'Tests', command }] } });
+    assert.doesNotMatch(s.run(['--cure', 'audit'], { AIM_MUTATION_SEC: '1' }).out, /aucune vérification ne lance/);
+  }
+});

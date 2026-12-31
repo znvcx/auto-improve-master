@@ -73,6 +73,17 @@ test('buildConfig fournit tous les champs exigés par le runner', (t) => {
   assert.equal(config.changelog, false);
 });
 
+test('detectStack lance les tests Node d’un projet .NET sans package.json', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-net-web-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const [f, c] of [['App.csproj', '<Project/>'], ['tests/web/ui.test.mjs', "import test from 'node:test';\ntest('x', () => {});\n"], ['tests/e2e/a.test.js', "require('vitest')"]]) {
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    fs.writeFileSync(path.join(dir, f), c);
+  }
+  assert.deepEqual(detectStack(dir).checks, [{ label: 'tests Node (tests/web)', command: 'node --test "tests/web/*.test.*js"' }]);
+  assert.equal(spawnSync('node --test "tests/web/*.test.*js"', { cwd: dir, shell: true, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('NODE_TEST'))) }).status, 0);
+});
+
 test('detectStack suit une redirection @AGENTS.md dans CLAUDE.md', (t) => {
   const dir = tmpDir(t);
   fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '@AGENTS.md\n');

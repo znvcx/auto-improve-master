@@ -26,6 +26,8 @@ export function pickWave(constats, agents) {
     wave.push(c);
     if (wave.length >= agents) break;
   }
+  // Agents encore libres : ils prennent d'autres défauts des mêmes fichiers. En cas de conflit, le travail est refait sans compter d'essai.
+  for (const c of open) if (wave.length < agents && !wave.includes(c)) wave.push(c);
   return wave;
 }
 

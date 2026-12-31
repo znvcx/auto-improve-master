@@ -19,6 +19,9 @@ const constat = (id, extra = {}) => ({ id, titre: `Défaut ${id}`, domaine: 'bug
 test('essaim : vague sans deux constats du même fichier, les plus graves d’abord', () => {
   const list = [constat('c1'), constat('c2', { gravite: 'critique', fichier: 'src/a.mjs:4' }), constat('c3', { fichier: 'src/a.mjs:90' }), constat('c4', { etat: 'corrigé' }), constat('c5')];
   assert.deepEqual(pickWave(list, 3).map((c) => c.id), ['c2', 'c1', 'c5']);
+  // Un agent libre prend un autre défaut du même fichier plutôt que de rester inactif.
+  assert.deepEqual(pickWave(list, 4).map((c) => c.id), ['c2', 'c1', 'c5', 'c3']);
+  assert.deepEqual(pickWave(list.filter((c) => c.fichier.startsWith('src/a')), 3).map((c) => c.id), ['c2', 'c3']);
   assert.equal(deservesTournament(list[1], ['claude']), false);
   assert.equal(deservesTournament(list[1], ['claude', 'codex']), true);
   assert.equal(deservesTournament(list[0], ['claude', 'codex']), false);
