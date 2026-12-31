@@ -292,10 +292,15 @@ async function openCureModal(project) {
     return `<div class="net-row"><span>${label}</span><span class="net-track" aria-hidden="true"><i style="width:${pct}%"></i></span><b>${pct} %</b></div>`;
   };
   const net = meter(data.fin ? 'Avant' : 'Mesuré', data.filet?.avant) + (data.fin ? meter('Après', data.filet?.apres) : '');
+  const scored = data.filet?.apres ?? data.filet?.avant;
+  const netNote = [
+    scored?.aveugle ? `Note calculée sur ${scored.essayes} bug${s(scored.essayes)} que l’IA n’a jamais vu${s(scored.essayes)}.` : data.fin ? 'Note flatteuse : l’IA avait vu ces bugs avant d’écrire les tests.' : '',
+    data.filet?.langages?.length ? `Elle porte sur le code ${data.filet.langages.join(', ')} seulement.` : '',
+  ].filter(Boolean).join(' ');
   body.innerHTML = `<p class="cure-lead">${fixed.length
     ? `<b>${fixed.length} défaut${s(fixed.length)} corrigé${s(fixed.length)}</b>${proved ? `, dont ${proved} prouvé${s(proved)} par un test` : ''}.`
     : '<b>Aucun défaut corrigé pour l’instant.</b>'} ${left ? `Il en reste ${left} à traiter : relance une Cure pour continuer.` : 'Il ne reste rien à traiter.'}</p>
-    ${net ? `<section class="net"><h3>Bugs glissés exprès que tes tests attrapent</h3>${net}</section>` : ''}
+    ${net ? `<section class="net"><h3>Bugs glissés exprès que tes tests attrapent</h3>${net}<p class="muted">${esc(netNote)}</p></section>` : ''}
     ${data.testsNonLances?.length ? `<p class="muted">Aucune vérification ne lance ces tests : ${esc(data.testsNonLances.slice(0, 5).join(', '))}${data.testsNonLances.length > 5 ? '…' : ''}. Ajoute leur commande aux vérifications du projet.</p>` : ''}
     ${group('Corrigés', fixed)}${group('À traiter', [...of('ouvert'), ...of('non résolu')])}${group('Écartés après vérification', of('écarté'))}`;
 }

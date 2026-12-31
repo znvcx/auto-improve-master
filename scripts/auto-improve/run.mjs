@@ -1668,6 +1668,7 @@ const GUARD = ['off', 'cure', 'toujours'].find((m) => m === (process.env.AIM_GAR
 // Tokens au-delà desquels aucune nouvelle tentative n'est lancée (0 : sans limite).
 const TOKEN_CAP = Math.max(0, Number(process.env.AIM_TOKENS_MAX || CONFIG.maxTokensPerRun) || 0);
 const MUTATION_BUDGET_MS = (Number(process.env.AIM_MUTATION_SEC) || CONFIG.mutationSec || 240) * 1000;
+const MUTATION_MAX = Number(process.env.AIM_MUTATION_MAX) || CONFIG.mutationMax || 60;
 const BASELINE_FILE = path.join(DIR, 'base.json');
 const LESSONS_FILE = path.join(DIR, 'lecons.json');
 const CURE_FILE = path.join(DIR, 'cure.json');
@@ -2070,8 +2071,27 @@ const netCovers = (file) => Boolean(langOf(file) && commandsFor(langOf(file)).le
 /** Phrase du journal et du bilan sur les tests que rien ne lance. */
 const idleText = (idle) => `Tests qu'aucune vérification ne lance : ${idle.slice(0, 5).join(', ')}${idle.length > 5 ? ` et ${idle.length - 5} autre(s)` : ''}. Ajoute leur commande aux vérifications du projet.`;
 
+const LANG_NAMES = { js: 'JavaScript', php: 'PHP', py: 'Python' };
+
+/** Une ligne sur deux de chaque fichier est gardée en témoin : ses bugs ne sont jamais montrés à l'IA et servent à noter les tests. */
+function markBlind(queue) {
+  const lines = new Map();
+  return queue.map((m) => {
+    const seen = lines.get(m.file) ?? lines.set(m.file, new Map()).get(m.file);
+    if (!seen.has(m.line)) seen.set(m.line, seen.size % 2 === 1);
+    return { ...m, temoin: seen.get(m.line) };
+  });
+}
+
+/** La note : les bugs témoins seuls ; tous les bugs quand il n'y a pas de témoin (très petit projet, Cure d'une version précédente). */
+function netScore(trials) {
+  const blind = trials.filter((m) => m.temoin);
+  const list = blind.length ? blind : trials;
+  return list.length ? { essayes: list.length, attrapes: list.filter((m) => m.attrape).length, aveugle: blind.length > 0 } : null;
+}
+
 /** { essayes, attrapes, survivants } ; null quand le projet ne s'y prête pas (la raison est affichée). */
-async function measureNet({ only = null, extraFiles = [], max = 60, budgetMs = MUTATION_BUDGET_MS } = {}) {
+async function measureNet({ only = null, extraFiles = [], max = MUTATION_MAX, budgetMs = MUTATION_BUDGET_MS } = {}) {
   const files = trackedFiles();
   const tests = [...new Set([...files.filter((f) => isTest(f) && CODE_RE.test(f)), ...extraFiles])];
   const sources = files.filter((f) => isCode(f) && /\.([cm]?[jt]sx?|php|py)$/.test(f) && !PROTECTED.some((re) => re.test(f)));
@@ -2104,9 +2124,13 @@ async function measureNet({ only = null, extraFiles = [], max = 60, budgetMs = M
     if (!queue) {
       let seed = Number.parseInt(git('rev-parse', 'HEAD').slice(0, 7), 16);
       const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
-      queue = picked.flatMap((f) => mutationsOf(f, fs.readFileSync(path.join(dir, f), 'utf8'))
-        .map((m) => ({ m, k: rnd() })).sort((a, b) => a.k - b.k).slice(0, 8).map(({ m }, rank) => ({ ...m, rank })))
-        .sort((a, b) => a.rank - b.rank).slice(0, max);
+      // Chaque fichier compte selon son nombre de bugs possibles : un petit fichier bien testé ne cache pas un gros qui ne l'est pas.
+      const found = picked.map((f) => mutationsOf(f, fs.readFileSync(path.join(dir, f), 'utf8')));
+      const total = found.reduce((n, list) => n + list.length, 0);
+      queue = markBlind(found.flatMap((list) => {
+        const quota = Math.max(2, Math.round((max * list.length) / total));
+        return list.map((m) => ({ m, k: rnd() })).sort((a, b) => a.k - b.k).slice(0, quota).map(({ m }, i) => ({ ...m, rank: i / quota }));
+      }).sort((a, b) => a.rank - b.rank).slice(0, max));
     }
     say(`Mesure du filet : ${queue.length} bug(s) à injecter dans une copie, un par un …`);
     const until = Date.now() + budgetMs;
@@ -2225,7 +2249,7 @@ async function cureAudit(state) {
   if (idle.length) say(`[avertissement] ${idleText(idle)}`);
   const net = await measureNet();
   const all = [...constats, ...fresh];
-  writeJson(CURE_FILE, { debut: new Date().toISOString(), head: git('rev-parse', 'HEAD').trim(), filet: { avant: net && { essayes: net.essayes, attrapes: net.attrapes }, survivants: net?.survivants ?? [], essais: net?.essais ?? [] }, testsNonLances: idle, constats: all });
+  writeJson(CURE_FILE, { debut: new Date().toISOString(), head: git('rev-parse', 'HEAD').trim(), filet: { avant: net && netScore(net.essais), survivants: net?.essais.filter((m) => !m.attrape && !m.temoin) ?? [], essais: net?.essais ?? [] }, testsNonLances: idle, constats: all });
   if (motifs.length) state.motifsVus = [...(state.motifsVus ?? []), ...motifs.map((m) => m.id)].slice(-300);
   const open = all.filter((c) => c.etat === 'ouvert');
   const count = SEVERITIES.map((g) => [g, open.filter((c) => c.gravite === g).length]).filter(([, n]) => n).map(([g, n]) => `${n} ${g}`).join(', ');
@@ -2302,7 +2326,10 @@ async function cureReport() {
   const cure = loadCure();
   if (!cure.debut) return { outcome: 'rien à faire', detail: 'Aucune cure à résumer.' };
   // Mêmes bugs qu'à l'audit : deux tirages différents ne se comparent pas.
-  const sample = cure.filet?.essais ?? [];
+  // Les témoins d'abord : noter les tests sur les bugs montrés à leur auteur gonflerait le résultat.
+  const trials = cure.filet?.essais ?? [];
+  const blind = trials.filter((m) => m.temoin);
+  const sample = blind.length ? blind : trials;
   const after = await measureNet(sample.length ? { only: sample } : {});
   if (sample.length && !after && !sample.some((m) => netCovers(m.file))) cure.filet.avant = null;
   if (sample.length && after) {
@@ -2310,13 +2337,16 @@ async function cureReport() {
     const key = (m) => `${m.file}\0${m.index}\0${m.from}\0${m.to}`;
     const replayed = new Set(after.essais.map(key));
     const before = sample.filter((m) => replayed.has(key(m)));
-    cure.filet.avant = { essayes: before.length, attrapes: before.filter((m) => m.attrape).length };
+    cure.filet.avant = netScore(before);
   }
   const of = (etat) => cure.constats.filter((c) => c.etat === etat);
   const fixed = of('corrigé');
   const left = sortFindings([...of('ouvert'), ...of('non résolu')]);
+  const note = after && netScore(after.essais);
   const pct = (n) => (n ? `${Math.round((100 * n.attrapes) / n.essayes)} %` : 'non mesuré');
   const measured = cure.filet?.avant || after;
+  const langs = [...new Set((after?.essais ?? sample).map((m) => LANG_NAMES[langOf(m.file)]).filter(Boolean))];
+  const scope = `${(note ?? cure.filet?.avant)?.aveugle ? `${(note ?? cure.filet.avant).essayes} bug(s) jamais montrés à l'IA` : 'bugs montrés à l\'IA qui a écrit les tests : note flatteuse'}${langs.length ? ` ; code ${langs.join(', ')} seulement` : ''}`;
   const idle = idleTests();
   const trial = readJson(TRIAL_FILE);
   const trialLine = trial?.avant && trial?.apres ? `- Épreuve du réel : ${trial.avant.constats.length} problème(s) avant, ${trial.apres.constats.length} après ; page la plus lente ${trial.avant.plusLente} ms avant, ${trial.apres.plusLente} ms après` : '';
@@ -2324,7 +2354,7 @@ async function cureReport() {
     `# Bilan de la cure : ${CONFIG.name}`, '',
     `- Défauts corrigés : ${fixed.length}, dont ${fixed.filter((c) => c.preuve === 'prouvee').length} prouvé(s) par un test`,
     `- Restent à traiter : ${left.length}`,
-    `- Bugs injectés attrapés par les tests : ${measured ? `${pct(cure.filet?.avant)} avant, ${pct(after)} après` : 'non mesuré'}`,
+    `- Bugs injectés attrapés par les tests : ${measured ? `${pct(cure.filet?.avant)} avant, ${pct(note)} après (${scope})` : 'non mesuré'}`,
     idle.length ? `- ${idleText(idle)}` : '',
     trialLine, '',
     ...(fixed.length ? ['## Corrigés', ...fixed.map((c) => `- [${c.gravite}] ${c.titre} (${c.commit}${c.preuve === 'prouvee' ? ', prouvé' : ''})`), ''] : []),
@@ -2332,11 +2362,11 @@ async function cureReport() {
   ].filter((l, i, all) => l !== '' || all[i - 1] !== '');
   cure.fin = new Date().toISOString();
   cure.testsNonLances = idle;
-  cure.filet = { ...cure.filet, apres: after && { essayes: after.essayes, attrapes: after.attrapes } };
+  cure.filet = { ...cure.filet, apres: note, langages: langs };
   writeJson(CURE_FILE, cure);
   fs.writeFileSync(path.join(DIR, 'cure-bilan.md'), `${lines.join('\n')}\n`);
   say(`\n${lines.join('\n')}`);
-  return { outcome: 'bilan', detail: `${fixed.length} défaut(s) corrigé(s), ${left.length} restant(s) ; filet : ${measured ? `${pct(cure.filet.avant)} avant, ${pct(after)} après` : 'non mesuré'}.` };
+  return { outcome: 'bilan', detail: `${fixed.length} défaut(s) corrigé(s), ${left.length} restant(s) ; filet : ${measured ? `${pct(cure.filet.avant)} avant, ${pct(note)} après` : 'non mesuré'}.` };
 }
 
 // ── Écriture dans l'historique, commune aux passes, aux phases de la Cure et à l'intégration d'un essaim.

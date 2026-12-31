@@ -178,6 +178,60 @@ test('atelier : retiré sans toucher aux dépendances du projet', (t) => {
   assert.ok(fs.existsSync(path.join(s.dir, 'src')));
 });
 
+// Six fonctions sans test : des bugs partout, sur des lignes différentes.
+const LIGNES = Array.from({ length: 6 }, (_, i) => `export const f${i} = (a, b) => a > b && b > ${i};`).join('\n');
+
+test('Cure : la note vient de bugs jamais montrés à l’IA', (t) => {
+  // L'auteur ne couvre que les lignes citées dans sa consigne.
+  const s = repo(t, `
+if (prompt.includes('passe inaperçue')) {
+  const vues = [...new Set([...prompt.matchAll(/src\\/calcul\\.mjs:(\\d+)/g)].map((m) => Number(m[1]) - 1))];
+  const cas = vues.map((i) => 'assert.equal(m.f' + i + '(' + (i + 2) + ',' + (i + 1) + '), true); assert.equal(m.f' + i + '(' + (i + 1) + ',' + (i + 1) + '), false); assert.equal(m.f' + i + '(' + (i + 1) + ',' + i + '), false); assert.equal(m.f' + i + '(0,' + (i + 1) + '), false);').join('\\n');
+  fs.writeFileSync('test/filet.test.mjs', "import test from 'node:test';\\nimport assert from 'node:assert/strict';\\nimport * as m from '../src/calcul.mjs';\\ntest('lignes vues', () => {\\n" + cas + '\\n});\\n');
+  resume('test(calcul): couvre les lignes citées');
+} else if (prompt.includes("Tu es l'AUDITEUR")) json({ constats: [] });`, {
+    source: `${LIGNES}\n`, tests: "import test from 'node:test';\nimport '../src/calcul.mjs';\ntest('chargement', () => {});\n",
+    config: { checks: [{ label: 'Tests', command: 'node --test' }] },
+  });
+  assert.equal(s.run(['--cure', 'audit']).status, 0);
+  const { filet } = s.data('cure.json');
+  const temoins = new Set(filet.essais.filter((m) => m.temoin).map((m) => m.line));
+  const montres = new Set(filet.essais.filter((m) => !m.temoin).map((m) => m.line));
+  assert.deepEqual([temoins.size, montres.size], [3, 3]);
+  assert.ok(filet.survivants.length && filet.survivants.every((m) => montres.has(m.line) && !temoins.has(m.line)));
+  assert.deepEqual(filet.avant, { essayes: 9, attrapes: 0, aveugle: true });
+
+  const renfort = s.run(['--cure', 'filet']);
+  assert.equal(renfort.status, 0, renfort.out);
+  const consigne = s.prompts().find((p) => p.includes('passe inaperçue'));
+  for (const line of temoins) assert.ok(!consigne.includes(`src/calcul.mjs:${line} `), `ligne ${line} montrée`);
+
+  // Les tests n'attrapent que les bugs montrés : la note ne doit pas monter.
+  const report = s.run(['--cure', 'bilan']);
+  assert.match(report.out, /attrapés par les tests : 0 % avant, 0 % après \(9 bug\(s\) jamais montrés à l'IA ; code JavaScript seulement\)/);
+  assert.deepEqual(s.data('cure.json').filet.apres, { essayes: 9, attrapes: 0, aveugle: true });
+});
+
+test('Cure : un petit fichier ne pèse pas autant qu’un gros, et un bilan sans mesure de départ note aussi à l’aveugle', (t) => {
+  const s = repo(t, CURE_ENGINE, { source: `${FIXED}${LIGNES}\n` });
+  s.write('src/petit.mjs', 'export const g = (a, b) => a > b && b > 1;\n');
+  s.git('add', '-A');
+  s.git('commit', '-q', '-m', 'petit');
+  assert.equal(s.run(['--cure', 'audit'], { AIM_MUTATION_MAX: '14' }).status, 0);
+  const cure = s.data('cure.json');
+  const count = (f) => cure.filet.essais.filter((m) => m.file === f).length;
+  assert.deepEqual([count('src/calcul.mjs'), count('src/petit.mjs')], [12, 2]);
+
+  s.write('.auto-improve/cure.json', JSON.stringify({ ...cure, filet: {} }));
+  assert.match(s.run(['--cure', 'bilan']).out, /non mesuré avant, \d+ % après \(\d+ bug\(s\) jamais montrés/);
+});
+
+test('Cure : le nombre de bugs injectés se règle', (t) => {
+  const s = repo(t, CURE_ENGINE, { source: `${FIXED}${LIGNES}\n` });
+  assert.equal(s.run(['--cure', 'audit'], { AIM_MUTATION_MAX: '4' }).status, 0);
+  assert.equal(s.data('cure.json').filet.essais.length, 4);
+});
+
 // Un projet dont la suite ne connaît que .NET, avec des tests Node à côté.
 const SANS_NODE = { checks: [{ label: 'tests .NET', command: 'echo dotnet test' }] };
 
