@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import {
   CONFIG_SCHEMA,
+  validateFieldValue,
   createAppConfigStore,
   DEFAULT_CONFIG,
   SECRET_MASK,
@@ -911,4 +912,20 @@ test('les réglages lus par le programme sont transmis à la page, jamais les se
     assert.ok(field?.public, `${key} doit exister et être public`);
     assert.equal(field.secret, false, key);
   }
+});
+
+test('validateFieldValue : un nombre vide, nul, booléen ou en liste est refusé au lieu de valoir 0 ou 1', () => {
+  const spec = CONFIG_SCHEMA.find((s) => s.key === 'behavior.cureMaxTokens');
+  for (const raw of ['', '  ', null, undefined, false, true, [], [5], {}]) {
+    assert.equal(validateFieldValue(spec, raw).ok, false, JSON.stringify(raw));
+  }
+  assert.deepEqual(validateFieldValue(spec, 0), { ok: true, value: 0 });
+  assert.deepEqual(validateFieldValue(spec, '12'), { ok: true, value: 12 });
+});
+
+test('attente d’une commande figée : 5 minutes par défaut, 0 pour ne jamais arrêter', () => {
+  const spec = CONFIG_SCHEMA.find((s) => s.key === 'behavior.attenteTachesMin');
+  assert.equal(spec.default, 5);
+  assert.equal(validateFieldValue(spec, 0).ok, true);
+  assert.equal(validateFieldValue(spec, 41).ok, false);
 });

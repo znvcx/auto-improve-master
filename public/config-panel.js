@@ -651,7 +651,8 @@
     if (!spec) return;
     let val = rawValue;
     if (spec.type === 'range' || spec.type === 'number') {
-      val = Number(rawValue);
+      // Un champ vidé reste vide : le serveur le refuse, au lieu d'enregistrer 0.
+      val = String(rawValue).trim() === '' ? '' : Number(rawValue);
     }
     cfgState.draft[key] = val;
     delete cfgState.errors[key];

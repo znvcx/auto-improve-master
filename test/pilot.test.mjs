@@ -77,3 +77,21 @@ test('savePilot : crée le dossier, garde les 50 derniers constats traités et s
     await fsp.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('savePilot : écritures simultanées dans l’ordre, et l’ancien fichier survit à une coupure', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'aim-pilot-'));
+  try {
+    const file = path.join(dir, 'pilot.json');
+    const settings = (i) => ({ mode: 'auto', keepAwake: false, lastRun: { i, texte: 'x'.repeat(i % 2 ? 50_000 : 10) }, handled: [], launched: {} });
+    await Promise.all(Array.from({ length: 12 }, (_, i) => savePilot(file, settings(i))));
+    assert.equal((await loadPilot(file)).lastRun.i, 11);
+    const write = fsp.writeFile;
+    t.mock.method(fsp, 'writeFile', async (target, data) => { await write(target, String(data).slice(0, 10)); throw new Error('coupure'); });
+    await assert.rejects(savePilot(file, settings(12)), /coupure/);
+    t.mock.restoreAll();
+    assert.equal((await loadPilot(file)).lastRun.i, 11);
+    assert.deepEqual(await fsp.readdir(dir), ['pilot.json']);
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});

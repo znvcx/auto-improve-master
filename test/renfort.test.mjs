@@ -104,3 +104,29 @@ test('mémoire : leçons du projet et motifs des autres projets, vus une seule f
   assert.doesNotMatch(first, /le mien|hors sujet/);
   assert.doesNotMatch(second, /date inversée/);
 });
+
+const STUCK = `if (process.env.FAUX_NOM === 'agy') {
+  fs.writeFileSync('src/calcul.mjs', ${JSON.stringify(FIXED)});
+  fs.writeFileSync('test/calcul.test.mjs', ${JSON.stringify(GOOD_TEST)});
+  if (!process.env.SANS_RESUME) resume('fix(calcul): respecte le plafond');
+  console.error('root agent idle; waiting for 1 background task(s) to finish');
+  setInterval(() => {}, 1000);
+}`;
+
+test('Gemini bloqué par une commande figée : arrêté, puis son travail est vérifié et commité', (t) => {
+  const s = repo(t, STUCK);
+  const r = s.run(['--provider', 'agy'], { AIM_ATTENTE_MIN: '0.03' });
+  assert.match(r.out, /attend une commande qui ne se termine pas/);
+  assert.match(r.out, /=== Résultat : commit ===/, r.out);
+  assert.equal(s.data('state.json').history[0].preuve, 'prouvee');
+  assert.equal(s.read('src/calcul.mjs'), FIXED);
+});
+
+test('Gemini arrêté avant son résumé pendant une Cure : la preuve par le test reste exigée', (t) => {
+  const s = repo(t, STUCK);
+  s.write('.auto-improve/cible.json', JSON.stringify({ id: 'c1', titre: 'Plafond ignoré', domaine: 'bugs', gravite: 'haute', fichier: 'src/calcul.mjs:2', probleme: 'p', scenario: 's', correction: '', etat: 'ouvert', essais: 0 }));
+  const r = s.run(['--cible', '.auto-improve/cible.json', '--provider', 'agy'], { AIM_ATTENTE_MIN: '0.03', AIM_GARDIEN: 'off', SANS_RESUME: '1' });
+  assert.match(r.out, /=== Résultat : commit ===/, r.out);
+  assert.equal(s.data('state.json').history[0].preuve, 'prouvee');
+  assert.match(s.git('log', '-1', '--format=%s'), /^fix: Plafond ignoré/);
+});

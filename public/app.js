@@ -279,11 +279,17 @@ async function withButtonLoading(btn, loadingLabel, fn) {
   }
 }
 
+/** Jeton saisi dans Paramètres, demandé aussi par l'assistant de configuration quand AIM_ADMIN_TOKEN est défini. */
+function adminTokenHeader() {
+  const token = sessionStorage.getItem('aim.adminToken');
+  return token ? { 'X-Admin-Token': token } : {};
+}
+
 async function postJson(url, body) {
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(url.startsWith('/api/setup') && adminTokenHeader()) },
       body: JSON.stringify(body || {}),
     });
     const data = await res.json().catch(() => ({}));

@@ -109,3 +109,15 @@ test('adresse vide : ni question, ni envoi', async () => {
   await t.sync();
   assert.equal(received.length, 0);
 });
+
+test('une coupure pendant l’enregistrement garde la réponse précédente', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-participation-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cible = path.join(dir, 'participation.json');
+  fs.writeFileSync(cible, JSON.stringify({ enabled: true, instance: 'abc' }));
+  const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (f, data, o) => { write(f, String(data).slice(0, 5), o); throw new Error('coupure'); });
+  assert.throws(() => createTelemetry({ app: 'essai', version: '1', file: cible, url: 'http://127.0.0.1:9/' }).set(false), /coupure/);
+  t.mock.restoreAll();
+  assert.equal(JSON.parse(fs.readFileSync(cible, 'utf8')).enabled, true);
+});

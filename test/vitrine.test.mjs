@@ -302,3 +302,12 @@ test('capture réelle dans un navigateur', { skip: findBrowser() ? false : 'aucu
     await browser.close();
   }
 });
+
+test('une nouvelle capture sans téléphone retire l’ancienne version téléphone', (t) => {
+  const s = setup(t);
+  const phone = path.join(s.shots, 'app-m.webp');
+  fs.writeFileSync(phone, 'ancien téléphone');
+  savePending(s.pendingDir, 'app', { desk: 'nouvelle', sha: 'c'.repeat(40) });
+  resolvePending(s.file, s.pendingDir, 'app', true);
+  assert.equal(fs.existsSync(phone), false);
+});

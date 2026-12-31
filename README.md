@@ -373,11 +373,12 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
   | Plafond de tokens par Cure | 15 millions (0 : sans limite) |
   | Gardien des comportements | pendant une Cure (ou désactivé, à chaque passe) |
   | Isoler Gemini | activé |
+  | Attente d'une commande figée (Gemini) | 5 minutes (0 : jamais arrêté avant 45 minutes) |
   | Preuve par le test | souple (ou désactivée, stricte) |
   | Temps de chaque mesure des tests | 240 s |
   | Épreuve du réel, tournoi, vérification avant la passe, leçons, contagion, repos, consigne du banc | activés |
 
-  Un projet peut fixer ses propres valeurs dans son `config.json` : `preuve`, `baseline`, `lecons`, `repos`, `mutationSec`, `gardien`, `isolation`, `maxTokensPerRun` (au-delà, pas de nouvelle tentative dans la même passe). `testCible` donne la commande qui lance seulement certains tests, avec `{fichiers}` à la place de leur liste.
+  Un projet peut fixer ses propres valeurs dans son `config.json` : `preuve`, `baseline`, `lecons`, `repos`, `mutationSec`, `gardien`, `isolation`, `attenteTachesMin`, `maxTokensPerRun` (au-delà, pas de nouvelle tentative dans la même passe). `testCible` donne la commande qui lance seulement certains tests, avec `{fichiers}` à la place de leur liste.
 - **Coupure** : l'historique est écrit au fil du cycle ; Windows ne se met pas en veille automatiquement pendant l'exécution.
 
 ## Licence

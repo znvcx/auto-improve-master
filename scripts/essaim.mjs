@@ -43,6 +43,16 @@ export function relayLine(tag, line) {
   return `[${tag}] ${line.replace(/^=== (Résultat : .*) ===$/, '→ $1')}`;
 }
 
+/** Les correctifs refusés d'un atelier rejoignent ceux du projet : l'atelier est effacé juste après. */
+export function keepRefused(shop, root) {
+  const dir = (base) => path.join(base, '.auto-improve', 'patches');
+  let names;
+  try { names = fs.readdirSync(dir(shop)); } catch { return 0; }
+  fs.mkdirSync(dir(root), { recursive: true });
+  for (const name of names) fs.copyFileSync(path.join(dir(shop), name), path.join(dir(root), name));
+  return names.filter((n) => n.endsWith('.patch')).length;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const option = (name) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
@@ -137,6 +147,10 @@ async function main() {
 
     const read = (job) => { try { return JSON.parse(fs.readFileSync(path.join(job.out, 'resultat.json'), 'utf8')); } catch { return null; } };
     const delivered = active.map((job) => ({ job, result: read(job) })).filter((d) => d.result);
+    for (const job of active) {
+      if (read(job)?.entry.outcome === 'livré') continue;
+      try { keepRefused(job.dir, root); } catch (err) { console.log(`[avertissement] Correctif refusé non conservé : ${err.message}`); }
+    }
     const ready = delivered.filter((d) => d.result.entry.outcome === 'livré');
     let order = delivered;
     if (tournament && ready.length > 1) {

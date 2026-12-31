@@ -518,7 +518,7 @@ async function lireDossiers(dir, drives = false) {
   try {
     const q = new URLSearchParams({ dir: dir || '' });
     if (drives) q.set('drives', '1');
-    const res = await fetch(`/api/setup/browse?${q}`);
+    const res = await fetch(`/api/setup/browse?${q}`, { headers: adminTokenHeader() });
     const data = await res.json();
     return res.ok ? data : { error: data.error || 'Lecture impossible.' };
   } catch {

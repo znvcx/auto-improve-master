@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { inferYunohostSuggestions, testSshConnection } from '../lib/setup.mjs';
+import { inferYunohostSuggestions, testSshConnection, writeEnvValues } from '../lib/setup.mjs';
 import { handleSetupRoute } from '../lib/setup-routes.mjs';
-import { upsertProjectEntry } from '../lib/onboard.mjs';
+import { prepareProjectFiles, upsertProjectEntry } from '../lib/onboard.mjs';
 import { hexToHue, hslToHex, pickDistinctColor, shouldRebalanceColors, spreadProjectColors } from '../lib/projects.mjs';
 
 /** Contexte factice : capture la réponse JSON au lieu d'utiliser un vrai serveur. */
@@ -321,4 +321,123 @@ test('handleSetupRoute POST /api/setup/project valide l’entrée avant de modif
 test('setup.js : viewProjects échappe p.workflow avec esc()', () => {
   const src = fs.readFileSync(path.join(import.meta.dirname, '..', 'public', 'setup.js'), 'utf8');
   assert.match(src, /GitHub Actions\$\{p\.workflow \? ` \(\$\{esc\(p\.workflow\)\}\)` : ''\}/);
+});
+
+test('writeEnvValues : une coupure pendant writeFileSync ne tronque pas .env existant', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-env-atomic-'));
+  const savedPort = process.env.PORT;
+  const envFile = path.join(dir, '.env');
+  const envExampleFile = path.join(dir, '.env.example');
+  const initialEnv = 'ANTHROPIC_API_KEY=sk-ant-1234567890\nPORT=4100\n';
+  fs.writeFileSync(envFile, initialEnv, { encoding: 'utf8', mode: 0o600 });
+  const origWriteFileSync = fs.writeFileSync.bind(fs);
+  t.mock.method(fs, 'writeFileSync', (target, _data, opts) => {
+    origWriteFileSync(target, 'PORT=', opts);
+    throw new Error('ENOSPC: écriture interrompue');
+  });
+  try {
+    assert.throws(
+      () => writeEnvValues(envFile, envExampleFile, { PORT: '4200' }),
+      /ENOSPC/,
+    );
+    assert.equal(fs.readFileSync(envFile, 'utf8'), initialEnv);
+    const leftovers = fs.readdirSync(dir).filter((f) => f.endsWith('.tmp'));
+    assert.deepEqual(leftovers, []);
+  } finally {
+    if (savedPort === undefined) delete process.env.PORT;
+    else process.env.PORT = savedPort;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('handleSetupRoute exige AIM_ADMIN_TOKEN sur les routes sensibles et d’écriture', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-setup-auth-'));
+  const savedToken = process.env.AIM_ADMIN_TOKEN;
+  const savedPort = process.env.PORT;
+  process.env.AIM_ADMIN_TOKEN = 'secret-token-123';
+  const callWithReq = (method, pathname, ctx, { headers = {}, remoteAddress = '127.0.0.1', search = '' } = {}) => handleSetupRoute(
+    { method, headers, socket: { remoteAddress } },
+    { headersSent: false },
+    new URL(`http://127.0.0.1:4100${pathname}${search}`),
+    ctx,
+  );
+  const localHeaders = { host: '127.0.0.1:4100', origin: 'http://127.0.0.1:4100' };
+
+  try {
+    fs.writeFileSync(path.join(dir, 'projects.json'), '[]');
+
+    // Sans jeton : POST /api/setup/env doit être refusé (401) et ne pas écrire .env
+    const envCtx = makeCtx(dir, { body: { values: { PORT: '4200' } } });
+    assert.equal(await callWithReq('POST', '/api/setup/env', envCtx.ctx, { headers: localHeaders }), true);
+    assert.equal(envCtx.sent[0].status, 401);
+    assert.equal(envCtx.sent[0].payload.authRequired, true);
+    assert.equal(fs.existsSync(path.join(dir, '.env')), false);
+
+    // Sans jeton : /api/setup/browse, /api/setup/project, /api/setup/project/remove refusés (401)
+    for (const [method, pathname] of [
+      ['GET', '/api/setup/browse'],
+      ['POST', '/api/setup/project'],
+      ['POST', '/api/setup/project/remove'],
+      ['POST', '/api/setup/inspect'],
+    ]) {
+      const { ctx, sent } = makeCtx(dir, { body: { id: 'x' } });
+      assert.equal(await callWithReq(method, pathname, ctx, { headers: localHeaders }), true);
+      assert.equal(sent[0].status, 401, `${method} ${pathname} doit renvoyer 401`);
+    }
+
+    // Lecture générale GET /api/setup reste accessible (résumé sans secrets)
+    const summaryCtx = makeCtx(dir);
+    assert.equal(await callWithReq('GET', '/api/setup', summaryCtx.ctx, { headers: localHeaders }), true);
+    assert.equal(summaryCtx.sent[0].status, 200);
+
+    // Avec un jeton valide (X-Admin-Token ou Bearer) : autorisé
+    const okEnvCtx = makeCtx(dir, { body: { values: { PORT: '4200' } } });
+    assert.equal(await callWithReq('POST', '/api/setup/env', okEnvCtx.ctx, {
+      headers: { ...localHeaders, 'x-admin-token': 'secret-token-123' },
+    }), true);
+    assert.equal(okEnvCtx.sent[0].status, 200);
+    assert.match(fs.readFileSync(path.join(dir, '.env'), 'utf8'), /^PORT=4200$/m);
+
+    const bearerBrowseCtx = makeCtx(dir);
+    assert.equal(await callWithReq('GET', '/api/setup/browse', bearerBrowseCtx.ctx, {
+      headers: { ...localHeaders, authorization: 'Bearer secret-token-123' },
+      search: `?dir=${encodeURIComponent(dir)}`,
+    }), true);
+    assert.equal(bearerBrowseCtx.sent[0].status, 200);
+  } finally {
+    if (savedToken === undefined) delete process.env.AIM_ADMIN_TOKEN;
+    else process.env.AIM_ADMIN_TOKEN = savedToken;
+    if (savedPort === undefined) delete process.env.PORT;
+    else process.env.PORT = savedPort;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('prepareProjectFiles : un config.json mal formé est signalé et reste intact', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-config-'));
+  try {
+    const file = path.join(dir, 'scripts', 'auto-improve', 'config.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{ "issuePipeline": false, }');
+    const toolRoot = path.join(import.meta.dirname, '..');
+    assert.throws(() => prepareProjectFiles({ toolRoot, dir, name: 'Essai' }), /mal formé/);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{ "issuePipeline": false, }');
+    assert.deepEqual(fs.readdirSync(path.dirname(file)), ['config.json']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('l’assistant de configuration envoie le jeton d’administration saisi dans Paramètres', async () => {
+  const read = (f) => fs.readFileSync(path.join(import.meta.dirname, '..', 'public', f), 'utf8');
+  const source = read('app.js').match(/function adminTokenHeader\(\)[\s\S]*?\n\}\r?\n[\s\S]*?async function postJson[\s\S]*?\n\}\r?\n/)[0];
+  const calls = [];
+  const post = new Function('fetch', 'sessionStorage', `${source}; return postJson;`)(
+    async (url, options) => { calls.push([url, options.headers['X-Admin-Token']]); return { ok: true, status: 200, json: async () => ({}) }; },
+    { getItem: () => 'jeton' },
+  );
+  await post('/api/setup/env', {});
+  await post('/api/run', {});
+  assert.deepEqual(calls, [['/api/setup/env', 'jeton'], ['/api/run', undefined]]);
+  assert.match(read('setup.js'), /\/api\/setup\/browse\?\$\{q\}`, \{ headers: adminTokenHeader\(\) \}/);
 });

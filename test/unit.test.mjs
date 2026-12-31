@@ -2031,3 +2031,32 @@ test('buildQueue équilibre le nombre de passes sur les projets moins avancés',
   }, list);
   assert.deepEqual(catchUp.map((s) => s.projectId), ['b', 'c', 'b']);
 });
+
+test('saveState écrit state.json atomiquement sans le tronquer en cas de coupure', (t) => {
+  const crashOnStateWrite = `
+    const fs = require('node:fs');
+    const origWrite = fs.writeFileSync;
+    fs.writeFileSync = (file, data, opts) => {
+      const target = String(file);
+      if (target.endsWith('state.json') || target.endsWith('state.json.tmp')) {
+        origWrite(file, String(data).slice(0, 10), opts);
+        process.exit(1);
+      }
+      return origWrite(file, data, opts);
+    };
+    require('node:module').syncBuiltinESMExports();
+  `;
+  const { dir, run, state } = runnerRepo(t, crashOnStateWrite);
+  const initialState = {
+    next: 1,
+    history: [{ id: 't1', outcome: 'commit', date: '2026-01-01T00:00:00.000Z' }],
+    stats: { totalPasses: 1, commits: 1 },
+    motifsVus: ['m1'],
+    triedIssues: [42],
+  };
+  fs.writeFileSync(path.join(dir, '.auto-improve', 'state.json'), `${JSON.stringify(initialState, null, 2)}\n`);
+
+  const res = run('--reset');
+  assert.notEqual(res.status, 0);
+  assert.deepEqual(state(), initialState, 'state.json doit rester intact après une coupure pendant la sauvegarde');
+});

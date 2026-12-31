@@ -1,5 +1,6 @@
 // Essaim, tournoi, file d'une Cure, contagion et épreuve du réel.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -181,4 +182,28 @@ require('node:http').createServer((req, res) => {
   assert.match(titles, /Code exécuté depuis un champ/);
   assert.match(titles, /inconnu is not defined/);
   assert.ok(!fs.existsSync(path.join(dir, 'ecriture.txt')), 'les requêtes d’écriture sont bloquées');
+});
+
+test('essaim : le correctif refusé dans un atelier est conservé dans le projet', (t) => {
+  const s = repo(t, "fs.writeFileSync('src/calcul.mjs', 'export const casse = ;\\n'); resume('fix(calcul): essai');");
+  s.write('.auto-improve/cure.json', JSON.stringify({ debut: 'x', constats: [constat('c1')] }));
+  const r = s.run(['--agents', '1', '--provider', 'claude'], { AIM_MAX_RETRIES: '0' }, ESSAIM);
+  assert.match(r.out, /0 correction\(s\) intégrée\(s\) sur 1/, r.out);
+  const id = r.out.match(/patches\/([\w-]+)\.patch/)[1];
+  assert.match(s.read(`.auto-improve/patches/${id}.patch`), /export const casse/);
+  assert.equal(s.data(`patches/${id}.json`).taskId, 'cure-c1');
+  assert.deepEqual(s.data('ateliers.json'), []);
+});
+
+test('un descendant impossible à arrêter ne retient pas le processus', { skip: process.platform !== 'win32' && 'taskkill : Windows seulement' }, () => {
+  // PATH vide : taskkill est introuvable, comme lorsqu'un bac à sable le refuse.
+  const script = `import { spawn } from 'node:child_process';
+    import { killTree } from ${JSON.stringify(new URL('../lib/capture.mjs', import.meta.url).href)};
+    const child = spawn('"' + process.execPath + '" -e "setTimeout(() => {}, 20000)"', { shell: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.on('data', () => {});
+    setTimeout(() => { process.env.PATH = ''; killTree(child); }, 800);`;
+  const started = Date.now();
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 15_000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(Date.now() - started < 10_000, 'le processus se termine sans attendre le descendant');
 });

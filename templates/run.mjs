@@ -60,6 +60,11 @@ const DEFAULT_MODELS = { claude: 'sonnet', agy: 'gemini-4-hydrogen-medium', code
 const PROVIDER_NAMES = { claude: 'Claude', agy: 'Antigravity', codex: 'Codex' };
 const EFFORT = 'medium';
 const CLAUDE_TIMEOUT_MS = 45 * 60 * 1000;
+// Gemini attend ses commandes en arrière-plan avant de rendre la main : une commande figée bloquerait la passe jusqu'au délai.
+// Après ce silence (minutes, 0 : jamais), il est arrêté et son travail est vérifié comme d'habitude.
+const IDLE_MINUTES = Number(process.env.AIM_ATTENTE_MIN ?? CONFIG.attenteTachesMin ?? 5);
+const IDLE_MS = IDLE_MINUTES > 0 ? IDLE_MINUTES * 60_000 : 0;
+const IDLE_RE = /root agent idle; waiting for \d+ background task/;
 // Délai d'une vérification (lint ou commande) : config.json › checkTimeoutMs, ou « timeoutMs » sur la vérification.
 const CHECK_TIMEOUT_MS = CONFIG.checkTimeoutMs ?? 10 * 60 * 1000;
 const CHECK_MAX_OUTPUT = 64 * 1024 * 1024;
@@ -186,8 +191,7 @@ function loadState() {
 }
 
 function saveState(state) {
-  fs.mkdirSync(DIR, { recursive: true });
-  fs.writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
+  writeJson(STATE_FILE, state);
 }
 
 function recordPassStat(stats, entry) {
@@ -255,7 +259,7 @@ function buildPrompt(task, known = [], memory = '') {
   const precision = profile?.taches[task.id]?.precision;
   const checks = activeChecks();
   const verify = checks.length
-    ? `Vérifie avec : ${checks.map((c) => c.label).join(', puis ')}. Si une vérification échoue à cause de ton changement, corrige-le ou annule-le.`
+    ? `Vérifie avec : ${checks.map((c) => c.label).join(', puis ')}. Si une vérification échoue à cause de ton changement, corrige-le ou annule-le.${PROVIDER === 'agy' && ISOLATION ? ' Dans ton bac à sable, lance seulement les tests des fichiers concernés, jamais la suite complète : l\'outil la relance ensuite lui-même. Écris le résumé (règle 9) avant ta dernière vérification et ne laisse aucune commande en arrière-plan.' : ''}`
     : 'Aucune vérification automatique n\'existe ici : relis attentivement ton diff.';
   const scope =
     task.scope === 'report'
@@ -484,6 +488,9 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
     // Messages d'erreur du moteur (pas le texte de l'IA, qui peut parler de limites de débit dans le code étudié).
     let errText = '';
     let timedOut = false;
+    let idle = false;
+    let released = false;
+    let idleTimer = null;
     let stdinError = null;
     stepCancellation.signal.throwIfAborted();
     const out = fs.createWriteStream(logPath, { flags: appendLog ? 'a' : 'w' });
@@ -494,6 +501,18 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
       say(`⏱ Délai dépassé : arrêt de ${PROVIDER_NAMES[PROVIDER]}.`);
       killTree(child);
     }, CLAUDE_TIMEOUT_MS);
+    // Le message n'est écrit qu'une fois : ensuite, chaque signe de vie relance l'attente.
+    const watchIdle = (text = '') => {
+      if (PROVIDER !== 'agy' || !IDLE_MS || timedOut || released) return;
+      idle ||= IDLE_RE.test(text);
+      if (!idle) return;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        released = true;
+        say(`⏱ ${PROVIDER_NAMES[PROVIDER]} attend une commande qui ne se termine pas : arrêt, puis vérification de son travail.`);
+        killTree(child);
+      }, IDLE_MS);
+    };
     const writeVisible = (text) => {
       onText?.(text);
       process.stdout.write(text);
@@ -507,6 +526,7 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
       try {
         evt = JSON.parse(trimmed);
       } catch {
+        watchIdle(line);
         writeVisible(`${line}\n`);
         return;
       }
@@ -551,6 +571,7 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
     child.stdout.on('data', (chunk) => {
+      watchIdle();
       lineBuf += stdoutDecoder.write(chunk);
       let nl;
       while ((nl = lineBuf.indexOf('\n')) !== -1) {
@@ -561,16 +582,19 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
     child.stderr.on('data', (chunk) => {
       const text = stderrDecoder.write(chunk);
       errText += text;
+      watchIdle(text);
       writeVisible(text);
     });
     child.on('error', (err) => {
       clearTimeout(timer);
+      clearTimeout(idleTimer);
       out.end();
       say(`Impossible de lancer « ${PROVIDER} » : ${err.message}`);
       resolve({ code: 1 });
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      clearTimeout(idleTimer);
       lineBuf += stdoutDecoder.end();
       const stderrTail = stderrDecoder.end();
       if (stderrTail) {
@@ -580,11 +604,11 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
       if (lineBuf.trim()) handleLine(lineBuf);
       out.end();
       // Un code d'erreur accompagné d'un message de limite : quota épuisé, et non échec de la tâche.
-      if (!timedOut && code !== 0) {
+      if (!timedOut && !released && code !== 0) {
         const line = errText.split('\n').find((l) => QUOTA_RE.test(l));
         if (line) lastQuota = line.trim().slice(0, 200);
       }
-      const exitCode = timedOut ? 1 : (code ?? 1);
+      const exitCode = timedOut ? 1 : released ? 0 : (code ?? 1);
       resolve({ code: stdinError && exitCode === 0 ? 1 : exitCode, denied });
     });
     child.stdin.on('error', (err) => {
@@ -1217,7 +1241,7 @@ async function ensureProfile() {
     type: clip(String(r.data.type ?? 'non précisé'), 120), resume: clip(String(r.data.resume ?? ''), 400),
     fingerprint: projectFingerprint(), date: new Date().toISOString(), taches,
   };
-  fs.writeFileSync(PROFILE_FILE, `${JSON.stringify(profile, null, 2)}\n`);
+  writeJson(PROFILE_FILE, profile);
   const skipped = TASKS.filter((t) => !isApplicable(t, profile));
   say(`Type détecté : ${profile.type}. ${skipped.length ? `Sans objet ici : ${skipped.map((t) => t.id).join(', ')}.` : 'Tous les sous-agents sont utiles.'}`);
   return profile;
@@ -1265,8 +1289,7 @@ function loadIssueCache(n) {
 }
 
 function saveIssueCache(n, cache) {
-  fs.mkdirSync(path.dirname(issueCacheFile(n)), { recursive: true });
-  fs.writeFileSync(issueCacheFile(n), `${JSON.stringify(cache, null, 2)}\n`);
+  writeJson(issueCacheFile(n), cache);
 }
 
 function framingPrompt(task, humans) {
@@ -2491,6 +2514,10 @@ Si une décision humaine est indispensable, écris « QUESTION: » suivi de la q
     const code = await runClaude(prompt, logPath, { appendLog: !isFirstAttempt });
     const trapped = restoreGit(gitBefore);
     stepCancellation.signal.throwIfAborted();
+    // Arrêté avant son résumé : sans la mention « fix », la preuve par le test ne serait pas exigée.
+    if (code === 0 && task.finding && !readSummary() && changedFiles().some((f) => !f.startsWith('.auto-improve/'))) {
+      fs.writeFileSync(SUMMARY_FILE, `fix: ${clip(task.title, 67)}\n`);
+    }
     if (direct && code === 0) {
       const question = readSummary().match(/^QUESTION\s*:\s*(.+)/i)?.[1];
       if (question) {

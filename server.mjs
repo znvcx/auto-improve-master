@@ -707,6 +707,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           AIM_PROJET: step.projectId,
           AIM_MOTIFS: getCfg('features.contagion') === false || typeof MOTIFS_FILE === 'undefined' ? '' : MOTIFS_FILE,
           AIM_ISOLATION: getCfg('features.isolationGemini') === false ? '0' : '1',
+          AIM_ATTENTE_MIN: String(getCfg('behavior.attenteTachesMin') ?? 5),
           AIM_GARDIEN: String(getCfg('behavior.gardien') ?? 'cure'),
           ...(step.kind === 'cure' && Number.isFinite(tokensLeft) && { AIM_TOKENS_MAX: String(tokensLeft) }),
           AIM_NAVIGATEUR: String(getCfg('vitrine.browserPath') ?? ''),
