@@ -419,3 +419,170 @@ test('YunoHost : /api/deploy ne change pas de branche si la version est invalide
     syncBuiltinESMExports();
   }
 });
+
+test('Déploiement groupé : stopBatchDeployOnFailure interrompt les projets suivants dès un échec', { timeout: 60000 }, async (t) => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-deploy-batch-stop-'));
+  const git = (cwd, ...args) => childProcess.execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const makeRepo = (id) => {
+    const local = path.join(dir, id);
+    git(dir, 'init', '-q', '--initial-branch=main', local);
+    const tree = childProcess.execFileSync('git', ['mktree'], {
+      cwd: local,
+      input: `100644 blob ${git(local, 'hash-object', '-w', path.join(root, 'README.md'))}\tREADME.md\n`,
+      encoding: 'utf8',
+    }).trim();
+    const sha = git(local, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit-tree', tree, '-m', 'Initial');
+    git(local, 'update-ref', 'refs/heads/main', sha);
+    git(local, 'checkout', '-q', '-f', 'main');
+    git(local, 'remote', 'add', 'origin', `https://github.com/exemple/${id}.git`);
+    return {
+      project: {
+        id,
+        name: `Projet ${id}`,
+        path: local,
+        branch: 'main',
+        workflow: 'deploy.yml',
+        deployType: 'github-workflow',
+        githubRepo: `exemple/${id}`,
+      },
+      sha,
+    };
+  };
+
+  const a = makeRepo('alpha');
+  const b = makeRepo('beta');
+  const c = makeRepo('gamma');
+  const projects = [a.project, b.project, c.project];
+  const byPath = new Map([[a.project.path, a], [b.project.path, b], [c.project.path, c]]);
+  const events = [];
+  const runsByRepo = new Map();
+  let nextRunId = 1;
+
+  const exec = childProcess.execFile;
+  const spawn = childProcess.spawn;
+  const fakeExec = t.mock.method(childProcess, 'execFile', (cmd, args, options, cb) => {
+    const cwd = typeof options === 'object' ? options.cwd : '';
+    const entry = byPath.get(cwd);
+    if (cmd === 'git' && args[0] === 'ls-remote' && entry) {
+      queueMicrotask(() => cb(null, `${entry.sha}\trefs/heads/main\n`, ''));
+      return;
+    }
+    if (cmd !== 'gh') return exec(cmd, args, options, cb);
+    if (args[0] === 'workflow' && args[1] === 'run') {
+      const id = nextRunId++;
+      events.push(`start:${entry.project.id}`);
+      runsByRepo.set(String(id), {
+        databaseId: id,
+        headSha: entry.sha,
+        headBranch: 'main',
+        event: 'workflow_dispatch',
+        status: 'completed',
+        conclusion: entry.project.id === 'beta' ? 'failure' : 'success',
+        createdAt: new Date().toISOString(),
+      });
+      queueMicrotask(() => cb(null, `https://github.com/${entry.project.githubRepo}/actions/runs/${id}\n`, ''));
+      return;
+    }
+    if (args[0] === 'run' && args[1] === 'view') {
+      const run = runsByRepo.get(String(args[2]));
+      queueMicrotask(() => cb(null, JSON.stringify(run), ''));
+      return;
+    }
+    queueMicrotask(() => cb(null, '[]', ''));
+  });
+
+  const fakeSpawn = t.mock.method(childProcess, 'spawn', (cmd, args, options) => {
+    if (cmd !== 'gh') return spawn(cmd, args, options);
+    const entry = byPath.get(options?.cwd);
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    });
+    setTimeout(() => {
+      events.push(`end:${entry.project.id}`);
+      child.emit('close', entry.project.id === 'beta' ? 1 : 0);
+    }, 30);
+    return child;
+  });
+
+  const exists = fs.existsSync;
+  const read = fs.readFileSync;
+  const projectsFile = path.join(root, 'projects.json');
+  const appConfigFile = path.join(root, '.auto-improve', 'app-config.json');
+  const fakeExists = t.mock.method(fs, 'existsSync', (file) => {
+    if (file === projectsFile || file === appConfigFile) return true;
+    if (file === path.join(root, '.env')) return false;
+    return exists(file);
+  });
+  const fakeRead = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === projectsFile) return JSON.stringify(projects);
+    if (file === appConfigFile) return JSON.stringify({ values: { 'features.stopBatchDeployOnFailure': true } });
+    return read(file, ...args);
+  });
+  let handler;
+  let port;
+  const fakeServer = t.mock.method(http, 'createServer', (listener) => {
+    handler = listener;
+    return { listen: (value) => { port = value; } };
+  });
+  syncBuiltinESMExports();
+  try {
+    await import('../server.mjs?deployBatchStopTest');
+    const request = (method, url, data) => new Promise((resolve) => {
+      const req = Readable.from(data ? [Buffer.from(JSON.stringify(data))] : []);
+      Object.assign(req, { method, url, headers: {
+        host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}`,
+        ...(data ? { 'content-type': 'application/json' } : {}),
+      } });
+      const res = new PassThrough();
+      res.writeHead = (status) => { res.statusCode = status; };
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => resolve({
+        status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+      }));
+      res.setHeader = () => {};
+      handler(req, res);
+    });
+
+    const beforeRuns = new Set(fs.readdirSync(RUNS));
+    const launch = await request('POST', '/api/deploy-batch', {
+      items: [{ projectId: 'alpha' }, { projectId: 'beta' }, { projectId: 'gamma' }],
+    });
+    assert.equal(launch.status, 200);
+    assert.equal(launch.body.count, 3);
+
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const st = await request('GET', '/api/status');
+      if (!st.body.running && events.length >= 4) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    assert.deepEqual(events, ['start:alpha', 'end:alpha', 'start:beta', 'end:beta']);
+    let newRunFile;
+    while (Date.now() < deadline) {
+      newRunFile = fs.readdirSync(RUNS).find((f) => f.endsWith('.json') && !beforeRuns.has(f));
+      if (newRunFile) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(newRunFile, 'le cycle doit être enregistré');
+    const savedRun = JSON.parse(fs.readFileSync(path.join(RUNS, newRunFile), 'utf8'));
+    assert.equal(savedRun.queue.length, 3);
+    assert.equal(savedRun.queue[0].status, 'done');
+    assert.equal(savedRun.queue[1].status, 'failed');
+    assert.equal(savedRun.queue[1].outcome, 'échec');
+    assert.equal(savedRun.queue[2].status, 'skipped');
+    assert.equal(savedRun.queue[2].outcome, 'annulé');
+    assert.match(savedRun.queue[2].detail, /Projet beta/);
+  } finally {
+    fakeExec.mock.restore();
+    fakeSpawn.mock.restore();
+    fakeExists.mock.restore();
+    fakeRead.mock.restore();
+    fakeServer.mock.restore();
+    syncBuiltinESMExports();
+  }
+});

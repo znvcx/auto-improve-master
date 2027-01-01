@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
+import vm from 'node:vm';
 import {
   CONFIG_SCHEMA,
   validateFieldValue,
@@ -946,4 +947,116 @@ test('attente d’une commande figée : 5 minutes par défaut, 0 pour ne jamais 
   assert.equal(spec.default, 5);
   assert.equal(validateFieldValue(spec, 0).ok, true);
   assert.equal(validateFieldValue(spec, 41).ok, false);
+});
+
+test('validateFieldValue : validation des URLs (protocole, hôte, port, identifiants et longueur)', () => {
+  const protoOnly = { key: 'test.proto', type: 'url', label: 'URL HTTPS', allowedProtocols: ['https:'] };
+  assert.equal(validateFieldValue(protoOnly, 'http://exemple.test/hook').ok, false);
+  assert.equal(validateFieldValue(protoOnly, 'https://[invalide').ok, false);
+  assert.deepEqual(validateFieldValue(protoOnly, 'https://exemple.test/hook'), {
+    ok: true,
+    value: 'https://exemple.test/hook',
+  });
+
+  const hostOnly = { key: 'test.host', type: 'url', label: 'URL hôte', allowedHosts: ['api.exemple.test'] };
+  assert.equal(validateFieldValue(hostOnly, 'https://autre.test/v1').ok, false);
+  assert.equal(validateFieldValue(hostOnly, 'https://api.exemple.test:8443/v1').ok, false);
+  assert.equal(validateFieldValue(hostOnly, 'https://user:pass@api.exemple.test/v1').ok, false);
+  assert.equal(validateFieldValue(hostOnly, 'http://api.exemple.test/v1').ok, true);
+  assert.equal(validateFieldValue(hostOnly, 'https://API.EXEMPLE.TEST/v1').ok, true);
+
+  const anthropicSpec = CONFIG_SCHEMA.find((s) => s.key === 'integrations.anthropicModelsUrl');
+  assert.equal(validateFieldValue(anthropicSpec, 'http://api.anthropic.com').ok, false);
+  assert.equal(validateFieldValue(anthropicSpec, 'https://evil.test').ok, false);
+  assert.equal(validateFieldValue(anthropicSpec, 'https://api.anthropic.com/v1/models').ok, true);
+
+  const plainUrl = { key: 'test.plain', type: 'url', label: 'URL libre', maxLength: 40 };
+  assert.deepEqual(validateFieldValue(plainUrl, ''), { ok: true, value: '' });
+  assert.deepEqual(validateFieldValue(plainUrl, null), { ok: true, value: '' });
+  assert.equal(validateFieldValue(plainUrl, 'ftp://exemple.test').ok, false);
+  assert.equal(validateFieldValue(plainUrl, `https://exemple.test/${'a'.repeat(30)}`).ok, false);
+  assert.equal(validateFieldValue(plainUrl, 'https://exemple.test/docs').ok, true);
+});
+
+test('config-panel.js : applyPublicConfig gère l’absence de #pools et les valeurs booléennes absentes', () => {
+  const source = fs.readFileSync(new URL('../public/config-panel.js', import.meta.url), 'utf8');
+  const makeClassList = () => {
+    const classes = new Set();
+    return {
+      toggle(name, force) {
+        if (force === undefined) {
+          if (classes.has(name)) classes.delete(name);
+          else classes.add(name);
+        } else if (force) {
+          classes.add(name);
+        } else {
+          classes.delete(name);
+        }
+        return classes.has(name);
+      },
+      contains: (name) => classes.has(name),
+    };
+  };
+
+  function loadPanel({ withPools }) {
+    const listeners = new Map();
+    const poolsEl = withPools ? { classList: makeClassList() } : null;
+    const styleEl = { id: 'aim-runtime-theme', textContent: '' };
+    const windowObj = {
+      aimTheme: { apply() {}, applyDefault() {} },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatchConfig(detail) {
+        for (const fn of listeners.get('aim:config') || []) fn({ detail });
+      },
+    };
+    const documentObj = {
+      documentElement: { dataset: {} },
+      title: '',
+      body: { classList: makeClassList() },
+      head: { appendChild() {} },
+      getElementById: (id) => (id === 'aim-runtime-theme' ? styleEl : null),
+      createElement: () => ({ id: '', textContent: '' }),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+    const ctx = vm.createContext({
+      window: windowObj,
+      document: documentObj,
+      $: (id) => (id === 'pools' ? poolsEl : null),
+      esc: (s) => String(s ?? ''),
+      fetch: async () => ({ ok: false, status: 404, text: async () => '{}' }),
+      sessionStorage: { getItem: () => null },
+      localStorage: { getItem: () => null },
+      URL,
+      Number,
+      String,
+      Boolean,
+      Array,
+      Object,
+      Math,
+      JSON,
+      Set,
+      Map,
+    });
+    vm.runInContext(source, ctx);
+    return { windowObj, poolsEl };
+  }
+
+  // Sans #pools dans le DOM : un booléen explicite ne doit pas lever d'erreur.
+  const withoutPools = loadPanel({ withPools: false });
+  assert.doesNotThrow(() => withoutPools.windowObj.dispatchConfig({ 'features.showNativeTerminals': false }));
+
+  // Avec #pools mais valeur absente : la classe ne doit pas être basculée.
+  const withPools = loadPanel({ withPools: true });
+  withPools.windowObj.dispatchConfig({});
+  assert.equal(withPools.poolsEl.classList.contains('hide-native-terminals'), false);
+
+  // Avec #pools et valeur booléenne : la classe suit exactement la valeur.
+  withPools.windowObj.dispatchConfig({ 'features.showNativeTerminals': false });
+  assert.equal(withPools.poolsEl.classList.contains('hide-native-terminals'), true);
+  withPools.windowObj.dispatchConfig({ 'features.showNativeTerminals': true });
+  assert.equal(withPools.poolsEl.classList.contains('hide-native-terminals'), false);
 });

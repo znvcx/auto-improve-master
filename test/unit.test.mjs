@@ -2118,6 +2118,25 @@ test('buildQueue équilibre le nombre de passes sur les projets moins avancés',
     projects: ['a', 'b', 'c'], catalogIterations: 1, balancePasses: true, passCounts: { a: 10, b: 7, c: 7 },
   }, list);
   assert.deepEqual(catchUp.map((s) => s.projectId), ['b', 'c', 'b']);
+
+  // File épuisée pour un projet moins avancé : les passes restantes vont aux autres projets sans étape vide.
+  const unequal = buildQueue({
+    projects: ['a', 'b'],
+    catalogIterations: 1,
+    balancePasses: true,
+    passCounts: { a: 0, b: 10 },
+    perProject: { a: { runIssues: false }, b: { runIssues: true, maxIssues: 2 } },
+  }, list.slice(0, 2));
+  assert.deepEqual(unequal.map((s) => s.projectId), ['a', 'a', 'b', 'b']);
+  assert.ok(unequal.every((s) => typeof s.kind === 'string' && typeof s.label === 'string'));
+
+  // Sans passCounts, même avec balancePasses, retombe sur le round-robin classique.
+  const withoutCounts = buildQueue({
+    projects: ['a', 'b'],
+    catalogIterations: 2,
+    balancePasses: true,
+  }, list.slice(0, 2));
+  assert.deepEqual(withoutCounts.map((s) => s.projectId), ['a', 'b', 'a', 'b']);
 });
 
 test('saveState écrit state.json atomiquement sans le tronquer en cas de coupure', (t) => {
