@@ -60,7 +60,7 @@ import { handleVitrineRoute, openVitrineKey } from './lib/vitrine-routes.mjs';
 import { planWrapup, runWrapupProject } from './lib/wrapup.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-// Réglages propres au poste (clés d'API, port…) : transmis aussi aux moteurs, à git et à gh.
+// Réglages propres au poste (clés d'API, port…) : transmis aussi à git et à gh. Les moteurs n'en reçoivent qu'une partie (engineEnv).
 const ENV_FILE = path.join(HERE, '.env');
 if (fs.existsSync(ENV_FILE)) {
   try {
