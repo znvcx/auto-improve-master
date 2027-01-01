@@ -26,7 +26,7 @@
 // taille limitée, lint + tests verts sinon retour arrière. Seule la correction directe autorise un push sur main.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1698,8 +1698,13 @@ function readJson(file, fallback = null) {
 
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(value, null, 2)}\n`);
-  fs.renameSync(`${file}.tmp`, file);
+  const tmp = path.join(path.dirname(file), `.${process.pid}.${randomUUID()}.${path.basename(file)}.tmp`);
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
 }
 
 let hasTestsMemo = null;

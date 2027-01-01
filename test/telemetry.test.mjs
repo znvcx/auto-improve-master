@@ -120,4 +120,24 @@ test('une coupure pendant l’enregistrement garde la réponse précédente', (t
   assert.throws(() => createTelemetry({ app: 'essai', version: '1', file: cible, url: 'http://127.0.0.1:9/' }).set(false), /coupure/);
   t.mock.restoreAll();
   assert.equal(JSON.parse(fs.readFileSync(cible, 'utf8')).enabled, true);
+  assert.deepEqual(fs.readdirSync(dir), ['participation.json']);
+});
+
+test('écritures concurrentes : un fichier temporaire unique évite ENOENT sur renameSync', (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-telemetry-concurrent-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const cible = path.join(tmpDir, 'participation.json');
+  const write = fs.writeFileSync;
+  let interleaved = false;
+  t.mock.method(fs, 'writeFileSync', (f, data, o) => {
+    write(f, data, o);
+    if (!interleaved) {
+      interleaved = true;
+      // Simule un autre processus qui écrit et renomme pendant l'écriture en cours.
+      createTelemetry({ app: 'essai', version: '1', file: cible, url: '' }).set(false);
+    }
+  });
+  createTelemetry({ app: 'essai', version: '1', file: cible, url: '' }).set(true);
+  t.mock.restoreAll();
+  assert.deepEqual(fs.readdirSync(tmpDir), ['participation.json']);
 });
