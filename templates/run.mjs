@@ -12,6 +12,7 @@
 //   … --pipeline                                     active le pipeline complet (cadrage + enquête + plan) pour une issue lourde
 //   … --no-pipeline                                  force la correction directe sans cadrage ni plan (comportement par défaut)
 //   node scripts/auto-improve/run.mjs --import-constats  publie constats.md en issues GitHub
+//   node scripts/auto-improve/run.mjs --publier-constats  publie les défauts connus qui n’ont pas encore d’issue
 //   node scripts/auto-improve/run.mjs --retry <id> retente un correctif refusé (.auto-improve/patches)
 //   node scripts/auto-improve/run.mjs --cure <phase> phase de la Cure : audit, suivant, filet ou bilan
 //   … --review <moteur> [--review-model <m>]       contre-expertise du diff avant le commit
@@ -80,6 +81,9 @@ const MAX_RETRIES = process.env.AIM_MAX_RETRIES !== undefined && Number.isFinite
   : (CONFIG.maxRetries ?? 1);
 const STRICT_REVIEW = process.env.AIM_STRICT_REVIEW === '1' || CONFIG.strictReview === true;
 // Le relecteur peut accepter une correction réussie en notant un problème secondaire, traité ensuite.
+// Issues créées pour les défauts d'une Cure, et détail des failles gardé hors des dépôts publics.
+const CURE_ISSUES = (process.env.AIM_CURE_ISSUES ?? (CONFIG.cureIssues === false ? '0' : '1')) !== '0';
+const DISCREET_SECURITY = (process.env.AIM_SECURITE_DISCRETE ?? (CONFIG.securiteDiscrete === false ? '0' : '1')) !== '0';
 const RESERVES = process.env.AIM_RESERVES !== undefined ? process.env.AIM_RESERVES !== '0' : CONFIG.reserves !== false;
 const DIRECT_ISSUE_PROMPT = process.env.AIM_DIRECT_ISSUE_PROMPT || '';
 const stepCancellation = new AbortController();
@@ -246,7 +250,7 @@ function printList(state) {
 function knownFindings() {
   try {
     const r = gh(['issue', 'list', '--state', 'all', '--label', ISSUE_SOURCE, '--limit', '60', '--json', 'title']);
-    return r.status === 0 ? JSON.parse(r.stdout).map((i) => i.title.slice(0, 80)) : [];
+    return r.status === 0 ? JSON.parse(r.stdout).map((i) => (privateIssue(i.title)?.titre ?? i.title).slice(0, 80)) : [];
   } catch {
     return [];
   }
@@ -996,36 +1000,86 @@ function titleKey(title) {
   return String(title).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-function publishFindings(task) {
-  const blocks = readPendingFindings();
-  if (blocks.length === 0) return;
-  say(`Constats à publier en issues GitHub : ${blocks.length}.`);
+// ── Issues GitHub : tout défaut détecté en a une, corrigé ou non, pour ne jamais avoir à le chercher deux fois.
+// Dans un dépôt public, le détail d'une faille reste sur ce poste jusqu'à sa correction : l'issue ne donne qu'une référence.
+const PRIVATE_FILE = path.join(DIR, 'issues-privees.json');
+const SECURITY_RE = /s[ée]curit[ée]|faille|vuln[ée]rab|\bxss\b|\bcsrf\b|injection|travers[ée]e de (?:chemin|r[ée]pertoire)|contourn|usurp/i;
 
+let issueSession = null;
+/** Étiquettes, issues existantes et visibilité du dépôt : lues une seule fois par passe. */
+function openIssueSession() {
+  if (issueSession) return issueSession;
   for (const [name, [color, description]] of Object.entries(ISSUE_LABELS)) {
     ghOrThrow(['label', 'create', name, '--color', color, '--description', description, '--force']);
   }
-  // Titres comparés sans casse, accents, ponctuation ni espaces : une légère reformulation ne crée pas de doublon.
-  const known = new Set(
-    JSON.parse(ghOrThrow(['issue', 'list', '--state', 'all', '--limit', '1000', '--json', 'title'])).map((i) => titleKey(i.title)),
-  );
+  const existing = JSON.parse(ghOrThrow(['issue', 'list', '--state', 'all', '--limit', '1000', '--json', 'number,title,state,stateReason']));
+  // Dans le doute, le dépôt est traité comme public.
+  let isPublic = true;
+  try { isPublic = JSON.parse(ghOrThrow(['repo', 'view', '--json', 'visibility'])).visibility === 'PUBLIC'; } catch { /* public */ }
+  issueSession = { existing, isPublic };
+  return issueSession;
+}
 
+/** Crée l'issue, ou retrouve celle qui porte déjà ce titre (ouverte seulement si `openOnly`). Rend { number, known }, ou { error }. */
+function createIssue({ title, body, origin, security = false, openOnly = false }) {
+  const session = openIssueSession();
+  let shownTitle = title;
+  let shownBody = body;
+  const secret = security && session.isPublic && DISCREET_SECURITY;
+  const ref = createHash('sha256').update(titleKey(title)).digest('hex').slice(0, 8);
+  if (secret) {
+    shownTitle = `Défaut de sécurité à corriger (réf. ${ref})`;
+    shownBody = `Un défaut de sécurité a été détecté. Ce dépôt est public : son détail n'est pas publié avant la correction. Il est gardé sur l'ordinateur qui l'a trouvé, dans ${path.relative(ROOT, PRIVATE_FILE).replaceAll('\\', '/')}, et AIM le retrouve tout seul quand il corrige cette issue.`;
+    writeJson(PRIVATE_FILE, { ...readJson(PRIVATE_FILE, {}), [ref]: { titre: title, detail: body } });
+  }
+  // Titres comparés sans casse, accents, ponctuation ni espaces : une légère reformulation ne crée pas de doublon.
+  const twin = session.existing.find((i) => titleKey(i.title) === titleKey(shownTitle) && (!openOnly || i.state === 'OPEN'));
+  if (twin) {
+    say(`Issue déjà existante : ${shownTitle}`);
+    return { number: twin.number ?? null, known: true };
+  }
+  // Un « @nom » cité dans du code ne doit notifier personne.
+  const quiet = (text) => text.replace(/@(?=[\w-])/g, '@\u200b');
+  fs.writeFileSync(ISSUE_BODY_FILE, `${quiet(shownBody)}\n\n---\nConsigné automatiquement par scripts/auto-improve/run.mjs (${origin}).\n`);
+  const r = gh(['issue', 'create', '--title', quiet(shownTitle), '--body-file', ISSUE_BODY_FILE, '--label', Object.keys(ISSUE_LABELS).join(',')]);
+  fs.rmSync(ISSUE_BODY_FILE, { force: true });
+  if (r.status !== 0) {
+    const error = (r.stderr || r.stdout || '').trim();
+    say(`Échec pour « ${shownTitle} » : ${error}`);
+    return { error };
+  }
+  const number = Number(r.stdout.trim().match(/(\d+)\s*$/)?.[1]) || null;
+  say(`Issue créée : ${r.stdout.trim()}`);
+  session.existing.push({ number, title: shownTitle, state: 'OPEN' });
+  return { number };
+}
+
+/** Vrai titre et détail d'une issue de sécurité gardée discrète ; null pour les autres. */
+function privateIssue(title) {
+  const ref = String(title).match(/\(réf\. ([0-9a-f]{8})\)/)?.[1];
+  return ref ? readJson(PRIVATE_FILE, {})?.[ref] ?? null : null;
+}
+
+/** Ajoute un défaut à la liste des constats à publier en issues. */
+function addPending(title, body) {
+  const before = fs.existsSync(PENDING_FILE) ? fs.readFileSync(PENDING_FILE, 'utf8').trimEnd() : '';
+  // Un titre Markdown dans le texte serait pris pour un autre constat.
+  fs.writeFileSync(PENDING_FILE, `${before}${before ? '\n\n' : ''}## ${clip(title, 140).replace(/\n/g, ' ')}\n\n${body.replace(/^## /gm, '### ')}\n`);
+}
+
+/** Publie les constats en attente. Rend les numéros d'issue par titre. */
+function publishFindings(task) {
+  const blocks = readPendingFindings();
+  const numbers = new Map();
+  if (blocks.length === 0) return numbers;
+  say(`Constats à publier en issues GitHub : ${blocks.length}.`);
   const failed = [];
   for (const b of blocks) {
-    if (known.has(titleKey(b.title))) {
-      say(`Issue déjà existante : ${b.title}`);
-      continue;
-    }
-    known.add(titleKey(b.title));
-    fs.writeFileSync(ISSUE_BODY_FILE, `${b.body}\n\n---\nConsigné automatiquement par scripts/auto-improve/run.mjs (tâche ${task.id}).\n`);
-    const r = gh(['issue', 'create', '--title', b.title, '--body-file', ISSUE_BODY_FILE, '--label', Object.keys(ISSUE_LABELS).join(',')]);
-    if (r.status === 0) {
-      say(`Issue créée : ${r.stdout.trim()}`);
-    } else {
-      failed.push(b);
-      say(`Échec pour « ${b.title} » : ${(r.stderr || r.stdout || '').trim()}`);
-    }
+    const security = task.area === 'sécurité' || SECURITY_RE.test(`${b.title}\n${b.body}`);
+    const done = createIssue({ title: b.title, body: b.body, origin: `tâche ${task.id}`, security });
+    if (done.error !== undefined) failed.push(b);
+    else if (done.number) numbers.set(titleKey(b.title), done.number);
   }
-  fs.rmSync(ISSUE_BODY_FILE, { force: true });
 
   if (failed.length) {
     fs.writeFileSync(PENDING_FILE, failed.map((b) => `## ${b.title}\n\n${b.body}\n`).join('\n'));
@@ -1033,6 +1087,40 @@ function publishFindings(task) {
   } else {
     fs.rmSync(PENDING_FILE, { force: true });
   }
+  return numbers;
+}
+
+/**
+ * Accorde les défauts de la Cure et les issues : une issue par défaut non corrigé, une issue fermée règle son défaut,
+ * un défaut écarté après vérification ferme la sienne. Une panne de GitHub ne bloque rien : la prochaine étape réessaie.
+ */
+function syncCureIssues() {
+  const cure = loadCure();
+  const pending = (c) => ['ouvert', 'non résolu'].includes(c.etat);
+  if (!CURE_ISSUES || !cure.constats.some((c) => c.issue || pending(c))) return;
+  try {
+    const { existing } = openIssueSession();
+    for (const c of cure.constats.filter((x) => x.issue)) {
+      const issue = existing.find((i) => i.number === c.issue);
+      if (issue?.state === 'CLOSED' && pending(c)) {
+        const dropped = ['NOT_PLANNED', 'DUPLICATE'].includes(issue.stateReason);
+        Object.assign(c, { etat: dropped ? 'écarté' : 'corrigé', note: `Issue #${c.issue} fermée sur GitHub.` });
+      } else if (issue?.state === 'OPEN' && c.etat === 'écarté') {
+        const r = gh(['issue', 'close', String(c.issue), '--reason', 'not planned', '--comment', `Défaut écarté après vérification. ${c.domaine === 'sécurité' ? '' : c.note ?? ''}`.trim()]);
+        if (r.status === 0) issue.state = 'CLOSED';
+      }
+    }
+    for (const c of sortFindings(cure.constats.filter((x) => pending(x) && !x.issue))) {
+      const body = [`**Gravité** : ${c.gravite}`, `**Domaine** : ${c.domaine}`, c.fichier && `**Fichier** : \`${c.fichier}\``, `**Problème**\n${c.probleme}`,
+        c.scenario && c.scenario !== c.probleme && `**Scénario**\n${c.scenario}`, c.correction && `**Correction proposée**\n${c.correction}`].filter(Boolean).join('\n\n');
+      const done = createIssue({ title: c.titre, body, origin: `Cure, défaut ${c.id}`, security: c.domaine === 'sécurité' || SECURITY_RE.test(c.titre), openOnly: true });
+      if (done.number) c.issue = done.number;
+      writeJson(CURE_FILE, cure);
+    }
+  } catch (err) {
+    say(`[avertissement] Défauts de la Cure non publiés en issues : ${err.message.split('\n')[0]}. Nouvel essai à la prochaine étape d'audit ou de bilan.`);
+  }
+  writeJson(CURE_FILE, cure);
 }
 
 // Issues à corriger : les issues ouvertes portant le label source:auto-improve, les plus anciennes d'abord.
@@ -1106,16 +1194,20 @@ async function pickIssue(number, state) {
     issue = issues.find((i) => i.number === Number(number));
   } else {
     const tried = triedIssues(state.history);
+    // Déjà corrigée par une Cure : l'issue se fermera quand le commit sera poussé.
+    for (const c of loadCure().constats) if (c.issue && c.etat === 'corrigé') tried.add(`issue-${c.issue}`);
     // Les issues jamais tentées passent avant celles déjà en échec : une issue difficile ne bloque pas les autres.
     issue = issues
       .sort((a, b) => ((failures.get(`issue-${a.number}`) ?? 0) - (failures.get(`issue-${b.number}`) ?? 0)) || a.number - b.number)
       .find((i) => !tried.has(`issue-${i.number}`) && !parkedIssue(i));
   }
   if (!issue) return null;
+  const hidden = privateIssue(issue.title);
+  if (hidden) issue = { ...issue, title: hidden.titre, body: `${hidden.detail}\n\nDéfaut de sécurité pas encore public : n'en donne pas le détail dans tes commentaires.` };
   const failureCount = failures.get(`issue-${issue.number}`) ?? 0;
   const lastFailure = failureCount ? [...state.history].reverse().find((h) => h.id === `issue-${issue.number}` && h.outcome === 'échec') : null;
   const labelNames = (issue.labels ?? []).map((l) => l.name).join(' ');
-  const isSensitive = /\b(s[ée]curit[ée]|security|xss|csrf|auth|chiffrement|crypto|secret|paiement|payment|injection)\b/i.test(`${issue.title} ${labelNames}`);
+  const isSensitive = Boolean(hidden) || /\b(s[ée]curit[ée]|security|xss|csrf|auth|chiffrement|crypto|secret|paiement|payment|injection)\b/i.test(`${issue.title} ${labelNames}`);
   return {
     failures: failureCount,
     id: `issue-${issue.number}`,
@@ -2280,6 +2372,9 @@ async function measureNet({ only = null, extraFiles = [], max = MUTATION_MAX, bu
 
 // ── Cure : audit complet, corrections par gravité, filet renforcé, bilan.
 const SEVERITIES = ['critique', 'haute', 'moyenne', 'basse'];
+// Les défauts moins graves que ce seuil ne sont pas corrigés par la Cure : leur issue les garde pour plus tard.
+const CURE_MIN = oneOf(process.env.AIM_CURE_GRAVITE || CONFIG.cureGraviteMin, SEVERITIES, 'moyenne');
+const inScope = (c) => SEVERITIES.indexOf(c.gravite) <= SEVERITIES.indexOf(CURE_MIN);
 const LENSES = [
   { domaine: 'sécurité', focus: 'Suis chaque entrée externe (route, formulaire, fichier, variable d\'URL, message, commande) jusqu\'à son usage : injection, traversée de chemin, XSS, CSRF, contrôle de droits absent ou contournable, accès aux données d\'un autre utilisateur, secret exposé, requête sortante manipulable, configuration dangereuse par défaut.' },
   { domaine: 'bugs', focus: 'Cherche les erreurs qui donnent un résultat faux ou un plantage : cas limites, valeurs nulles, dates et fuseaux, arrondis, conditions inversées, promesses non attendues, courses entre opérations, états impossibles, erreurs avalées.' },
@@ -2316,16 +2411,24 @@ async function cureAudit(state) {
   const old = loadCure();
   const dismissed = old.constats.filter((c) => c.etat === 'écarté').map((c) => c.titre).slice(-30);
   const stillOpen = old.constats.filter((c) => c.etat === 'ouvert');
+  // Les défauts qui ont déjà leur issue ne sont pas cherchés une seconde fois.
+  syncCureIssues();
+  let tracked = [];
+  try {
+    const inCure = new Set(old.constats.map((c) => c.issue).filter(Boolean));
+    tracked = (CURE_ISSUES ? openIssueSession().existing : []).filter((i) => i.state === 'OPEN' && !inCure.has(i.number)).slice(0, 60)
+      .map((i) => ({ id: `issue-${i.number}`, titre: clip(privateIssue(i.title)?.titre ?? i.title, 140), fichier: `issue #${i.number}` }));
+  } catch { /* sans GitHub, l'audit se passe de cette liste */ }
   const motifs = motifsFor(null, state, 12);
   const author = { provider: PROVIDER, model: MODEL };
   say(`Audit complet : ${LENSES.map((l) => l.domaine).join(', ')} …`);
-  const results = await Promise.all(LENSES.map((lens) => askJson(auditPrompt(lens, dismissed, motifs.filter((m) => m.domaine === lens.domaine), stillOpen), logPath, author)));
+  const results = await Promise.all(LENSES.map((lens) => askJson(auditPrompt(lens, dismissed, motifs.filter((m) => m.domaine === lens.domaine), [...stillOpen, ...tracked]), logPath, author)));
   stepCancellation.signal.throwIfAborted();
   if (quotaHit) return { outcome: 'quota épuisé', detail: 'Audit interrompu par le quota.' };
   if (results.every((r) => !r.data)) return { outcome: 'échec', detail: 'Audit sans réponse exploitable.' };
   // Un défaut écarté reste écarté, un défaut encore ouvert est repris tel quel.
   const constats = old.constats.filter((c) => c.etat === 'écarté' || c.etat === 'ouvert');
-  const known = new Set(constats.map((c) => titleKey(c.titre)));
+  const known = new Set([...constats, ...tracked].map((c) => titleKey(c.titre)));
   let seq = constats.reduce((n, c) => Math.max(n, Number(c.id.slice(1)) || 0), 0);
   const fresh = [];
   const add = (raw, domaine, source) => {
@@ -2341,7 +2444,7 @@ async function cureAudit(state) {
   if (fresh.length) {
     const judge = REVIEWER ? { provider: REVIEWER, model: REVIEW_MODEL } : author;
     say(`\nContre-enquête sur ${fresh.length} constat(s) par ${PROVIDER_NAMES[judge.provider]} …`);
-    const verdict = await askJson(verifyPrompt(fresh, stillOpen), logPath, judge);
+    const verdict = await askJson(verifyPrompt(fresh, [...stillOpen, ...tracked]), logPath, judge);
     stepCancellation.signal.throwIfAborted();
     if (quotaHit) return { outcome: 'quota épuisé', detail: 'Contre-enquête interrompue par le quota.' };
     for (const v of Array.isArray(verdict.data?.avis) ? verdict.data.avis : []) {
@@ -2362,6 +2465,7 @@ async function cureAudit(state) {
   const net = await measureNet();
   const all = [...constats, ...fresh];
   writeJson(CURE_FILE, { debut: new Date().toISOString(), head: git('rev-parse', 'HEAD').trim(), filet: { avant: net && netScore(net.essais), survivants: net?.essais.filter((m) => !m.attrape && !m.temoin) ?? [], essais: net?.essais ?? [] }, testsNonLances: idle, constats: all });
+  syncCureIssues();
   if (motifs.length) state.motifsVus = [...(state.motifsVus ?? []), ...motifs.map((m) => m.id)].slice(-300);
   const open = all.filter((c) => c.etat === 'ouvert');
   const count = SEVERITIES.map((g) => [g, open.filter((c) => c.gravite === g).length]).filter(([, n]) => n).map(([g, n]) => `${n} ${g}`).join(', ');
@@ -2370,10 +2474,10 @@ async function cureAudit(state) {
 }
 
 const sortFindings = (list) => [...list].sort((a, b) => a.essais - b.essais || SEVERITIES.indexOf(a.gravite) - SEVERITIES.indexOf(b.gravite));
-const nextFinding = () => sortFindings(loadCure().constats.filter((c) => c.etat === 'ouvert'))[0] ?? null;
+const nextFinding = () => sortFindings(loadCure().constats.filter((c) => c.etat === 'ouvert' && inScope(c)))[0] ?? null;
 
 const findingTask = (c) => ({
-  id: `cure-${c.id}`, area: c.domaine, title: c.titre, scope: 'fix', sensitive: c.domaine === 'sécurité', closed: true, finding: c.id,
+  id: `cure-${c.id}`, area: c.domaine, title: c.titre, scope: 'fix', sensitive: c.domaine === 'sécurité', closed: true, finding: c.id, closes: c.issue,
   focus: `Corrige ce défaut précis, relevé par un audit (gravité ${c.gravite}).
 Où : ${c.fichier || 'à localiser'}
 Problème : ${c.probleme}
@@ -2463,6 +2567,7 @@ function markFinding(id, outcome, detail, proof) {
 }
 
 async function cureReport() {
+  syncCureIssues();
   const cure = loadCure();
   if (!cure.debut) return { outcome: 'rien à faire', detail: 'Aucune cure à résumer.' };
   // Mêmes bugs qu'à l'audit : deux tirages différents ne se comparent pas.
@@ -2481,7 +2586,9 @@ async function cureReport() {
   }
   const of = (etat) => cure.constats.filter((c) => c.etat === etat);
   const fixed = of('corrigé');
-  const left = sortFindings([...of('ouvert'), ...of('non résolu')]);
+  const later = sortFindings(of('ouvert').filter((c) => !inScope(c) && !c.essais));
+  const left = sortFindings([...of('ouvert').filter((c) => !later.includes(c)), ...of('non résolu')]);
+  const leftLine = (c) => `- [${c.gravite}] ${c.titre} (${c.fichier || c.domaine}${c.issue ? `, issue #${c.issue}` : ''})${c.note ? ` : ${c.note}` : ''}`;
   const note = after && netScore(after.essais);
   const pct = (n) => (n ? `${Math.round((100 * n.attrapes) / n.essayes)} %` : 'non mesuré');
   const measured = cure.filet?.avant || after;
@@ -2494,12 +2601,14 @@ async function cureReport() {
     `# Bilan de la cure : ${CONFIG.name}`, '',
     `- Défauts corrigés : ${fixed.length}, dont ${fixed.filter((c) => c.preuve === 'prouvee').length} prouvé(s) par un test`,
     `- Restent à traiter : ${left.length}`,
+    later.length ? `- Mineurs, gardés pour plus tard : ${later.length}` : '',
     `- Bugs injectés attrapés par les tests : ${measured ? `${pct(cure.filet?.avant)} avant, ${pct(note)} après (${scope})` : 'non mesuré'}`,
     note?.parLangage ? `- Par langage : ${Object.entries(note.parLangage).map(([name, n]) => { const old = cure.filet?.avant?.parLangage?.[name]; return `${name} ${old ? `${pct(old)} avant, ` : ''}${pct(n)} après (${n.essayes} bug(s))`; }).join(' ; ')}` : '',
     idle.length ? `- ${idleText(idle)}` : '',
     trialLine, '',
     ...(fixed.length ? ['## Corrigés', ...fixed.map((c) => `- [${c.gravite}] ${c.titre} (${c.commit}${c.preuve === 'prouvee' ? ', prouvé' : ''})`), ''] : []),
-    ...(left.length ? ['## À traiter', ...left.map((c) => `- [${c.gravite}] ${c.titre} (${c.fichier || c.domaine})${c.note ? ` : ${c.note}` : ''}`), ''] : []),
+    ...(left.length ? ['## À traiter', ...left.map(leftLine), ''] : []),
+    ...(later.length ? ['## Mineurs, pour plus tard', ...later.map(leftLine), ''] : []),
   ].filter((l, i, all) => l !== '' || all[i - 1] !== '');
   cure.fin = new Date().toISOString();
   cure.testsNonLances = idle;
@@ -2507,7 +2616,7 @@ async function cureReport() {
   writeJson(CURE_FILE, cure);
   fs.writeFileSync(path.join(DIR, 'cure-bilan.md'), `${lines.join('\n')}\n`);
   say(`\n${lines.join('\n')}`);
-  return { outcome: 'bilan', detail: `${fixed.length} défaut(s) corrigé(s), ${left.length} restant(s) ; filet : ${measured ? `${pct(cure.filet.avant)} avant, ${pct(note)} après` : 'non mesuré'}.` };
+  return { outcome: 'bilan', detail: `${fixed.length} défaut(s) corrigé(s), ${left.length} restant(s)${later.length ? `, ${later.length} mineur(s) pour plus tard` : ''} ; filet : ${measured ? `${pct(cure.filet.avant)} avant, ${pct(note)} après` : 'non mesuré'}.` };
 }
 
 // ── Écriture dans l'historique, commune aux passes, aux phases de la Cure et à l'intégration d'un essaim.
@@ -2652,6 +2761,10 @@ async function main() {
 
   if (flag('list')) return printList(state);
   if (flag('import-constats')) return importFindings();
+  if (flag('publier-constats')) {
+    publishFindings({ id: 'publier-constats' });
+    return syncCureIssues();
+  }
   if (flag('reset')) {
     saveState({ ...state, next: 0 });
     return say('Catalogue remis au premier sous-agent.');
@@ -2735,7 +2848,7 @@ async function main() {
     } else {
       index = nextApplicable(index, loadProfile(), state.history);
     }
-    task = TASKS[index];
+    task = patch?.closes ? { ...TASKS[index], closes: patch.closes } : TASKS[index];
   }
   const announce = () => {
     if (task.id === REPAIR_ID) say(`\n=== ${CONFIG.name} : réparation ===`);
@@ -2854,6 +2967,7 @@ async function main() {
   let finalReviewVerdict = null;
   // Écarts bloquants relevés par le gardien ; null tant qu'il n'a pas cherché.
   let guardKnown = null;
+  let reserveLeft = '';
 
   const attempt = async (previous, canRetry, isFirstAttempt = false) => {
     finalReviewVerdict = null;
@@ -3062,7 +3176,7 @@ ${failOutput}`);
             const body = [...lines0.slice(1).filter((l) => !isNote(l)), ...(proof ? ['', `Preuve : ${PROOF_TEXT[proof.status]}${proof.status === 'prouvee' ? ` (${proof.tests.join(', ')})` : ''}.`] : []), ...(checked.note ? ['', checked.note] : []), ...(guardNote ? ['', guardNote] : []), ...(review.warning ? ['', review.warning] : [])].join('\n').trim();
             const email = { claude: 'noreply@anthropic.com', agy: 'noreply@antigravity.google', codex: 'noreply@openai.com' }[PROVIDER];
             const coAuthor = `${PROVIDER_NAMES[PROVIDER]} (${MODEL}) <${email}>`;
-            const message = `${subject}\n\n${body ? `${body}\n\n` : ''}${task.issue ? `Fixes #${task.issue}\n\n` : ''}Sous-agent automatique : ${task.id}\n\nCo-Authored-By: ${coAuthor}`;
+            const message = `${subject}\n\n${body ? `${body}\n\n` : ''}${task.issue ?? task.closes ? `Fixes #${task.issue ?? task.closes}\n\n` : ''}Sous-agent automatique : ${task.id}\n\nCo-Authored-By: ${coAuthor}`;
             const motif = proof?.status === 'prouvee' && ['sécurité', 'bugs', 'données', 'performance'].includes(task.area)
               ? { domaine: task.area, titre: clip(subject.replace(/^[^:]*:\s*/, ''), 140), resume: clip(body.split('\n').slice(0, 3).join(' '), 400) } : null;
             if (DELIVERY) {
@@ -3089,6 +3203,7 @@ ${failOutput}`);
             }
             task.committed?.();
             if (review.reserve) addReserve(task.finding, review.reserve);
+            if (review.reserve && !task.finding) reserveLeft = review.reserve;
             if (motif) say(`__AIM_MOTIF__ ${JSON.stringify(motif)}`);
             stepCanBeCancelled = false;
             if (process.connected) process.send('commit-termine');
@@ -3172,8 +3287,21 @@ ${failOutput}`);
   const pendingAfter = readPendingFindings().length;
   const addedFindings = Math.max(0, pendingAfter - pendingBefore);
   let publishError = null;
+  // Un défaut vu puis mal corrigé, ou signalé par le relecteur, ne doit pas se perdre : il a son issue lui aussi.
+  const ownFinding = !task.finding && !repairing && !task.closed;
+  const subject = readSummary().split('\n')[0] ?? '';
+  let lostTitle = '';
+  if (ownFinding && !issueMode && outcome === 'échec' && !interrupted && !quotaHit && /^\W*(?:fix|perf|security|hotfix)\b/i.test(subject)) {
+    lostTitle = clip(subject.replace(/^[^:]*:\s*/, ''), 140);
+    addPending(lostTitle, `${readSummary().split('\n').slice(1).join('\n').trim()}\n\nUne correction a été écrite, mais refusée : ${detail} Elle est gardée dans « Correctifs refusés ».`);
+  }
+  if (ownFinding && reserveLeft) addPending(`Suite de « ${clip(task.title, 110)} »`, reserveLeft);
   try {
-    if (!task.closed) publishFindings(task);
+    const numbers = task.closed ? null : publishFindings(task);
+    // Ce correctif, retenté plus tard, fermera l'issue.
+    const number = lostTitle && numbers?.get(titleKey(lostTitle));
+    const metaFile = createdPatchIds.length ? path.join(PATCH_DIR, `${createdPatchIds.at(-1)}.json`) : null;
+    if (number && metaFile && fs.existsSync(metaFile)) writeJson(metaFile, { ...readJson(metaFile, {}), closes: number });
   } catch (err) {
     publishError = err;
     say(`Constats non publiés : ${err instanceof Error ? err.message : String(err)}`);
@@ -3193,6 +3321,9 @@ ${failOutput}`);
 
   // En cas d'échec, on n'avance pas next pour ne pas sauter d'axe lors d'un incident passager.
   if (outcome === 'commit') {
+    // L'issue d'un défaut de la Cure, corrigée par une passe d'issues : le bilan de la Cure le sait aussi.
+    const twin = task.issue && loadCure().constats.find((c) => c.issue === task.issue && c.etat !== 'corrigé');
+    if (twin) markFinding(twin.id, outcome, detail, proof?.status);
     for (const pid of createdPatchIds) removePatch(pid);
     if (patch) removePatch(patch.id);
     if (autoPatch) removePatch(autoPatch.id);

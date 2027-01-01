@@ -31,7 +31,7 @@ import {
 } from './lib/pilot.mjs';
 import { getProjectStatus, invalidateProjectStatusCache, loadProjects, removeRunLock } from './lib/projects.mjs';
 import { buildProjectEvolution, computePassStatsSummary, parsePassHistoryJsonl } from './lib/pass-stats.mjs';
-import { buildQueue, cureStepBudget, cureTokensLeft, nextSteps, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
+import { buildQueue, cureStepBudget, cureTokensLeft, cureTreats, nextSteps, parseQuotaMarkerLine, parseStepOutcome, QUOTA_MARKER, redoStep, switchEngine } from './lib/queue.mjs';
 import { createAppConfigStore } from './lib/app-config.mjs';
 import { createTelemetry } from './lib/telemetry.mjs';
 import { listThemes } from './lib/themes.mjs';
@@ -402,7 +402,7 @@ function cureSettings(body, projects) {
 function openFindings(project) {
   try {
     const { constats } = JSON.parse(fs.readFileSync(path.join(project.path, '.auto-improve', 'cure.json'), 'utf8'));
-    return Array.isArray(constats) ? constats.filter((c) => c?.etat === 'ouvert').length : 0;
+    return Array.isArray(constats) ? constats.filter((c) => c?.etat === 'ouvert' && cureTreats(c, appConfig.get('behavior.cureGraviteMin'))).length : 0;
   } catch {
     return 0;
   }
@@ -783,6 +783,9 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           AIM_MOTIFS: getCfg('features.contagion') === false || typeof MOTIFS_FILE === 'undefined' ? '' : MOTIFS_FILE,
           AIM_ISOLATION: getCfg('features.isolationGemini') === false ? '0' : '1',
           AIM_ATTENTE_MIN: String(getCfg('behavior.attenteTachesMin') ?? 5),
+          AIM_CURE_GRAVITE: String(getCfg('behavior.cureGraviteMin') ?? 'moyenne'),
+          AIM_CURE_ISSUES: getCfg('features.cureIssues') === false ? '0' : '1',
+          AIM_SECURITE_DISCRETE: getCfg('features.securiteDiscrete') === false ? '0' : '1',
           AIM_GARDIEN: String(getCfg('behavior.gardien') ?? 'cure'),
           ...(step.kind === 'cure' && Number.isFinite(tokensLeft) && { AIM_TOKENS_MAX: String(cureStepBudget(state.queue, step, tokensLeft)) }),
           AIM_ISSUES_CONFIANCE: getCfg('features.issuesDeConfiance') === false ? '0' : '1',
@@ -1732,7 +1735,7 @@ async function handleRequest(req, res) {
     if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
     try {
       const { debut = null, fin = null, filet = {}, testsNonLances = [], constats = [] } = JSON.parse(fs.readFileSync(path.join(project.path, '.auto-improve', 'cure.json'), 'utf8'));
-      return sendJson(res, 200, { debut, fin, filet: { avant: filet.avant ?? null, apres: filet.apres ?? null, langages: filet.langages ?? [] }, testsNonLances, constats });
+      return sendJson(res, 200, { debut, fin, filet: { avant: filet.avant ?? null, apres: filet.apres ?? null, langages: filet.langages ?? [] }, testsNonLances, constats: constats.map((c) => ({ ...c, plusTard: c.etat === 'ouvert' && !c.essais && !cureTreats(c, appConfig.get('behavior.cureGraviteMin')) })) });
     } catch (err) {
       if (err?.code !== 'ENOENT') return sendJson(res, 500, { error: 'Bilan de la Cure illisible.' });
       return sendJson(res, 200, { debut: null, constats: [] });

@@ -9,13 +9,14 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cureTreats } from '../lib/queue.mjs';
 
 const RUNNER = 'scripts/auto-improve/run.mjs';
 const SEVERITIES = ['critique', 'haute', 'moyenne', 'basse'];
 
 /** Constats de la prochaine vague : les plus graves d'abord, jamais deux dans le même fichier. */
-export function pickWave(constats, agents) {
-  const open = constats.filter((c) => c.etat === 'ouvert')
+export function pickWave(constats, agents, min = 'basse') {
+  const open = constats.filter((c) => c.etat === 'ouvert' && cureTreats(c, min))
     .sort((a, b) => a.essais - b.essais || SEVERITIES.indexOf(a.gravite) - SEVERITIES.indexOf(b.gravite));
   const files = new Set();
   const wave = [];
@@ -136,7 +137,7 @@ async function main() {
 
   let cure;
   try { cure = JSON.parse(fs.readFileSync(path.join(root, '.auto-improve', 'cure.json'), 'utf8')); } catch { cure = { constats: [] }; }
-  const wave = pickWave(cure.constats, agents);
+  const wave = pickWave(cure.constats, agents, process.env.AIM_CURE_GRAVITE || 'moyenne');
   if (args.includes('--dry')) return console.log(`(simulation : ${wave.length} correction(s) en parallèle)`);
   if (!wave.length) return finish('rien à faire', 'Cure : plus aucun constat ouvert.');
 

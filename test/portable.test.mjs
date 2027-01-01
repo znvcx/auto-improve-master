@@ -198,7 +198,7 @@ test('resolveCommand : npm sous Windows sans métacaractères livrés à cmd.exe
 
 test('runner : titres de constats normalisés et issues tentées gardées dans l’historique', () => {
   const src = fs.readFileSync(path.join(ROOT, 'templates', 'run.mjs'), 'utf8');
-  assert.match(src, /known\.has\(titleKey\(b\.title\)\)/);
+  assert.match(src, /titleKey\(i\.title\) === titleKey\(shownTitle\)/);
   assert.match(src, /startsWith\('issue-'\)/);
 });
 

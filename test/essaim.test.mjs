@@ -30,6 +30,13 @@ test('essaim : vague sans deux constats du même fichier, les plus graves d’ab
   assert.match(relayLine('agent 1', '__AIM_USAGE__ {}'), /^__AIM_USAGE__/);
 });
 
+test('essaim : les défauts moins graves que le réglage ne sont pas corrigés', () => {
+  const list = [constat('c1', { gravite: 'basse' }), constat('c2'), constat('c3', { gravite: 'haute' })];
+  assert.deepEqual(pickWave(list, 3, 'moyenne').map((c) => c.id), ['c3', 'c2']);
+  assert.deepEqual(pickWave(list, 3, 'haute').map((c) => c.id), ['c3']);
+  assert.equal(pickWave(list, 3, 'basse').length, 3);
+});
+
 test('essaim : un tournoi laisse les autres agents avancer sur les défauts suivants', () => {
   const wave = [constat('c1', { gravite: 'critique' }), constat('c2'), constat('c3')];
   const plan = (agents, engines = ['claude', 'codex', 'agy']) => planJobs(wave, engines, agents, 'claude').map((j) => `${j.c.id}:${j.p}${j.tournoi ? '*' : ''}`);

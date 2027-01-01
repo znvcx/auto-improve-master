@@ -280,11 +280,13 @@ async function openCureModal(project) {
     return `<article class="card">
       <div class="card-line"><strong>${esc(c.titre)}</strong><span class="${tone}">${esc(label)} · ${esc(c.gravite)}</span></div>
       <p>${esc(c.probleme || '')}</p>
-      <p class="muted">${esc([c.fichier, c.preuve === 'prouvee' ? 'prouvé par un test' : '', c.commit ? `commit ${c.commit}` : '', c.note].filter(Boolean).join(' · '))}</p>
+      <p class="muted">${esc([c.fichier, c.preuve === 'prouvee' ? 'prouvé par un test' : '', c.commit ? `commit ${c.commit}` : '', c.note].filter(Boolean).join(' · '))}${c.issue && issueGithubUrl(project.id, c.issue) ? ` · <a href="${esc(issueGithubUrl(project.id, c.issue))}" target="_blank" rel="noreferrer">issue #${esc(c.issue)} ↗</a>` : ''}</p>
     </article>`;
   }).join('')}` : '');
   const proved = fixed.filter((c) => c.preuve === 'prouvee').length;
-  const left = of('ouvert').length + of('non résolu').length;
+  const later = data.constats.filter((c) => c.plusTard);
+  const todo = [...of('ouvert').filter((c) => !c.plusTard), ...of('non résolu')];
+  const left = todo.length;
   const s = (n) => (n > 1 ? 's' : '');
   const meter = (label, n) => {
     if (!n?.essayes) return '';
@@ -300,10 +302,10 @@ async function openCureModal(project) {
   ].filter(Boolean).join(' ');
   body.innerHTML = `<p class="cure-lead">${fixed.length
     ? `<b>${fixed.length} défaut${s(fixed.length)} corrigé${s(fixed.length)}</b>${proved ? `, dont ${proved} prouvé${s(proved)} par un test` : ''}.`
-    : '<b>Aucun défaut corrigé pour l’instant.</b>'} ${left ? `Il en reste ${left} à traiter : relance une Cure pour continuer.` : 'Il ne reste rien à traiter.'}</p>
+    : '<b>Aucun défaut corrigé pour l’instant.</b>'} ${left ? `Il en reste ${left} à traiter : relance une Cure pour continuer.` : later.length ? '' : 'Il ne reste rien à traiter.'}${later.length ? ` ${later.length} défaut${s(later.length)} mineur${s(later.length)} gardé${s(later.length)} pour plus tard : le mode Issues les corrige.` : ''}</p>
     ${net ? `<section class="net"><h3>Bugs glissés exprès que tes tests attrapent</h3>${net}<p class="muted">${esc(netNote)}</p></section>` : ''}
     ${data.testsNonLances?.length ? `<p class="muted">Aucune vérification ne lance ces tests : ${esc(data.testsNonLances.slice(0, 5).join(', '))}${data.testsNonLances.length > 5 ? '…' : ''}. Ajoute leur commande aux vérifications du projet.</p>` : ''}
-    ${group('Corrigés', fixed)}${group('À traiter', [...of('ouvert'), ...of('non résolu')])}${group('Écartés après vérification', of('écarté'))}`;
+    ${group('Corrigés', fixed)}${group('À traiter', todo)}${group('Mineurs, pour plus tard', later)}${group('Écartés après vérification', of('écarté'))}`;
 }
 
 $('cure-modal-close').addEventListener('click', () => $('cure-modal').close());

@@ -42,7 +42,23 @@ ${engine}`;
   const fake = path.join(dir, '.auto-improve', 'faux.cjs');
   fs.writeFileSync(fake, `const cp = require('node:child_process'); const { spawn, spawnSync } = cp;
 const moteur = (c) => /^(claude|codex|agy)(\\.exe)?$/.exec(require('node:path').basename(c))?.[1];
-cp.spawnSync = (c, a, o) => (moteur(c) ? { status: 0 } : c === 'gh' ? { status: 1, stdout: '', stderr: '' } : spawnSync(c, a, o));
+// Faux GitHub : ses issues vivent dans le fichier FAUX_GH ; sans lui, « gh » est en panne.
+const gh = (a) => {
+  const file = process.env.FAUX_GH;
+  if (!file) return { status: 1, stdout: '', stderr: 'gh en panne' };
+  const fs = require('node:fs');
+  const db = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const arg = (n) => a[a.indexOf(n) + 1];
+  const done = (v = '') => { fs.writeFileSync(file, JSON.stringify(db)); return { status: 0, stdout: typeof v === 'string' ? v : JSON.stringify(v), stderr: '' }; };
+  if (a[0] === 'repo') return done({ visibility: db.visibility });
+  if (a[0] !== 'issue') return done();
+  if (a[1] === 'list') return done(db.issues.filter((i) => arg('--state') !== 'open' || i.state === 'OPEN'));
+  if (a[1] === 'create') { db.issues.push({ number: db.issues.length + 1, title: arg('--title'), body: fs.readFileSync(arg('--body-file'), 'utf8'), state: 'OPEN', labels: [], comments: [] }); return done('https://example.invalid/issues/' + db.issues.length + '\\n'); }
+  const issue = db.issues.find((i) => i.number === Number(a[2]));
+  if (a[1] === 'close') Object.assign(issue, { state: 'CLOSED', stateReason: 'NOT_PLANNED' });
+  return done(issue);
+};
+cp.spawnSync = (c, a, o) => (moteur(c) ? { status: 0 } : c === 'gh' ? gh(a) : spawnSync(c, a, o));
 cp.spawn = (c, a, o) => (moteur(c) ? spawn(process.execPath, [${JSON.stringify(path.join(dir, '.auto-improve', 'moteur.cjs'))}, ...a], { ...o, env: { ...(o.env ?? process.env), FAUX_NOM: moteur(c) } }) : spawn(c, a, o));
 require('node:module').syncBuiltinESMExports();`);
   const journal = path.join(dir, '.auto-improve', 'consignes.jsonl');
