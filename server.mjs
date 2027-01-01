@@ -160,6 +160,16 @@ const allowedStep = (step) => [step.provider, step.review].every((p) => !p || en
 if (pilot.keepAwake) keepAwake();
 let pilotOffer = null; // suggestion en attente d'une réponse
 let saveChain = Promise.resolve();
+const runIssueLocks = new Map();
+function withRunLock(runId, fn) {
+  const prev = runIssueLocks.get(runId) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  runIssueLocks.set(runId, next);
+  next.finally(() => {
+    if (runIssueLocks.get(runId) === next) runIssueLocks.delete(runId);
+  }).catch(() => {});
+  return next;
+}
 let saveTimer = null;
 let pilotTimer = null;
 let sseHeartbeatTimer = null;
@@ -1615,43 +1625,49 @@ async function handleRequest(req, res) {
     const runId = body.runId ? String(body.runId).trim() : '';
     if (!stepId) return sendJson(res, 400, { error: 'Étape manquante.' });
 
-    let step = null;
-    let savedRun = null;
-    if (runId) {
-      savedRun = await getRun(RUNS_DIR, runId);
-      step = savedRun?.queue?.find((s) => s.id === stepId) || null;
-    } else {
-      step = state.queue.find((s) => s.id === stepId) || null;
-    }
-    if (!step || !step.failureAnalysis) {
-      return sendJson(res, 404, { error: 'Évaluation d’échec introuvable pour cette étape.' });
-    }
-    if (step.failureAnalysis.issueUrl) {
-      return sendJson(res, 200, {
-        ok: true,
-        url: step.failureAnalysis.issueUrl,
-        number: step.failureAnalysis.issueNumber || null,
-        alreadyCreated: true,
-      });
-    }
-    const project = getProjects().find((p) => p.id === step.projectId);
-    if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    const runIssueCreate = async () => {
+      let step = null;
+      let savedRun = null;
+      if (runId) {
+        savedRun = await getRun(RUNS_DIR, runId);
+        step = savedRun?.queue?.find((s) => s.id === stepId) || null;
+      } else {
+        step = state.queue.find((s) => s.id === stepId) || null;
+      }
+      if (!step || !step.failureAnalysis) {
+        return sendJson(res, 404, { error: 'Évaluation d’échec introuvable pour cette étape.' });
+      }
+      if (step.failureAnalysis.issueUrl) {
+        return sendJson(res, 200, {
+          ok: true,
+          url: step.failureAnalysis.issueUrl,
+          number: step.failureAnalysis.issueNumber || null,
+          alreadyCreated: true,
+        });
+      }
+      const project = getProjects().find((p) => p.id === step.projectId);
+      if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
 
-    const label = appConfig.get('behavior.failureAnalysisIssueLabel') || 'source:auto-improve';
-    const created = await createFailureIssue({ projectPath: project.path, step, analysis: step.failureAnalysis, label });
-    if (created.error) return sendJson(res, 500, { error: created.error });
+      const label = appConfig.get('behavior.failureAnalysisIssueLabel') || 'source:auto-improve';
+      const created = await createFailureIssue({ projectPath: project.path, step, analysis: step.failureAnalysis, label });
+      if (created.error) return sendJson(res, 500, { error: created.error });
 
-    step.failureAnalysis.issueUrl = created.url;
-    step.failureAnalysis.issueNumber = created.number;
-    delete step.failureAnalysis.issueError;
-    if (savedRun) {
-      await writeRecord(RUNS_DIR, savedRun);
-    } else {
-      broadcast('steps', { queue: state.queue });
-      if (state.runId) await persistRun(!state.running);
-    }
-    invalidateProjectStatusCache(project.path);
-    return sendJson(res, 200, { ok: true, url: created.url, number: created.number });
+      step.failureAnalysis.issueUrl = created.url;
+      step.failureAnalysis.issueNumber = created.number;
+      delete step.failureAnalysis.issueError;
+      if (savedRun) {
+        const next = saveChain.then(() => writeRecord(RUNS_DIR, savedRun), () => writeRecord(RUNS_DIR, savedRun));
+        saveChain = next.catch(() => {});
+        await next;
+      } else {
+        broadcast('steps', { queue: state.queue });
+        if (state.runId) await persistRun(!state.running);
+      }
+      invalidateProjectStatusCache(project.path);
+      return sendJson(res, 200, { ok: true, url: created.url, number: created.number });
+    };
+
+    return runId ? withRunLock(runId, runIssueCreate) : runIssueCreate();
   }
 
   if (req.method === 'GET' && url.pathname === '/api/cure') {

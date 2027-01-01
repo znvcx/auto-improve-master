@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import {
@@ -10,6 +13,7 @@ import {
   parseFailureAnalysisResponse,
   shouldAnalyzeFailure,
 } from '../lib/failure-analysis.mjs';
+import { getRun, saveRun, writeRecord } from '../lib/history.mjs';
 import { nextSteps } from '../lib/queue.mjs';
 import { buildStepSummary } from '../lib/step-summary.mjs';
 
@@ -143,4 +147,86 @@ test('après une étape en échec, l’analyse a lieu et l’étape suivante du 
   assert.deepEqual(queue.map((s) => s.status), ['failed', 'done']);
   assert.deepEqual(analyses, ['vague-1']);
   assert.equal(queue[0].summary.achieved, 'no');
+});
+
+test('writeRecord : écritures concurrentes sur le même cycle sans ENOENT ni corruption', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aim-write-record-'));
+  try {
+    const writes = Array.from({ length: 10 }, (_, i) =>
+      writeRecord(dir, { id: 'run-concurrent', complete: true, queue: [{ id: `s-${i}` }] }),
+    );
+    await Promise.all(writes);
+    const saved = await getRun(dir, 'run-concurrent');
+    assert.equal(saved?.id, 'run-concurrent');
+    assert.equal(saved?.queue?.length, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/failure-analysis/issue : deux clics concurrents sur un même cycle conservent les deux issues', async () => {
+  const runsDir = await mkdtemp(join(tmpdir(), 'aim-fa-issue-'));
+  try {
+    await saveRun(runsDir, {
+      id: 'run-1',
+      complete: true,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      finishedAt: '2026-01-01T00:01:00.000Z',
+      queue: [
+        { id: 'step-1', projectId: 'p1', status: 'failed', outcome: 'échec', failureAnalysis: { classification: 'structural', avoidable: true, cause: 'Cause 1', recommendation: 'Fix 1' } },
+        { id: 'step-2', projectId: 'p1', status: 'failed', outcome: 'échec', failureAnalysis: { classification: 'structural', avoidable: true, cause: 'Cause 2', recommendation: 'Fix 2' } },
+      ],
+      logsByStep: {},
+    });
+
+    const serveur = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
+    const lockHelper = serveur.slice(
+      serveur.indexOf('const runIssueLocks = new Map();'),
+      serveur.indexOf('let saveTimer = null;'),
+    );
+    const route = serveur.slice(
+      serveur.indexOf("if (req.method === 'POST' && url.pathname === '/api/failure-analysis/issue')"),
+      serveur.indexOf("if (req.method === 'GET' && url.pathname === '/api/cure')"),
+    );
+
+    const handle = runInNewContext(
+      `${lockHelper}\nasync function handle(req, res, url) {\n${route}\n}\nhandle`,
+      {
+        URL,
+        RUNS_DIR: runsDir,
+        saveChain: Promise.resolve(),
+        state: { queue: [], running: false, runId: null },
+        appConfig: { get: () => 'source:auto-improve' },
+        getProjects: () => [{ id: 'p1', path: '/p1', name: 'P1' }],
+        getRun,
+        writeRecord,
+        broadcast() {},
+        persistRun: async () => {},
+        invalidateProjectStatusCache() {},
+        createFailureIssue: async ({ step }) => {
+          await new Promise((r) => setTimeout(r, 15));
+          const num = step.id === 'step-1' ? 101 : 102;
+          return { url: `https://github.com/org/repo/issues/${num}`, number: num };
+        },
+        readJsonBody: async (req) => req.body,
+        sendJson: (_res, status, payload) => ({ status, payload }),
+      },
+    );
+
+    const callIssue = (stepId) => handle(
+      { method: 'POST', body: { stepId, runId: 'run-1' } },
+      {},
+      new URL('http://localhost/api/failure-analysis/issue'),
+    );
+
+    const [r1, r2] = await Promise.all([callIssue('step-1'), callIssue('step-2')]);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+
+    const updated = await getRun(runsDir, 'run-1');
+    assert.equal(updated.queue[0].failureAnalysis.issueUrl, 'https://github.com/org/repo/issues/101');
+    assert.equal(updated.queue[1].failureAnalysis.issueUrl, 'https://github.com/org/repo/issues/102');
+  } finally {
+    await rm(runsDir, { recursive: true, force: true });
+  }
 });
