@@ -662,6 +662,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
         provider: step.provider,
         model: step.model,
         onUsage: (entries) => recordStepTokenUsage(step, entries),
+        trustedOnly: appConfig.get('features.issuesDeConfiance') !== false,
       }));
       step.durationMs = Date.now() - t0;
       if (step.skipRequested) {
