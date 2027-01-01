@@ -378,10 +378,12 @@ test('evolution.js : cliquer sur un point ancien du graphique charge sa page et 
   };
 
   let scrolledToPass = null;
+  const recentEl = makeEl();
   const timelineEl = makeEl();
   const titleEl = makeEl();
   const evoBody = makeEl({
     querySelector(sel) {
+      if (sel === '.evo-recent-bar') return recentEl;
       if (sel === '.evo-timeline') return timelineEl;
       if (sel === '.evo-log-head .evo-section-title') return titleEl;
       const rowMatch = /^\[data-evo-row="(\d+)"\]$/.exec(sel);
@@ -458,7 +460,8 @@ test('evolution.js : cliquer sur un point ancien du graphique charge sa page et 
   assert.match(timelineEl.innerHTML, /class="evo-row is-selected" data-evo-row="1"/);
   assert.equal(scrolledToPass, 1);
   assert.doesNotMatch(timelineEl.innerHTML, /data-evo-more/);
-  assert.match(timelineEl.innerHTML, /data-evo-recent/);
+  assert.doesNotMatch(timelineEl.innerHTML, /data-evo-recent/);
+  assert.match(recentEl.innerHTML, /data-evo-recent/);
 
   // Clic sur « Revenir aux passes récentes » pour retrouver le haut de l'historique
   evoBody.dispatch('click', {
@@ -476,4 +479,5 @@ test('evolution.js : cliquer sur un point ancien du graphique charge sa page et 
   assert.match(timelineEl.innerHTML, /data-evo-row="220"/);
   assert.match(timelineEl.innerHTML, /data-evo-more/);
   assert.doesNotMatch(timelineEl.innerHTML, /data-evo-recent/);
+  assert.doesNotMatch(recentEl.innerHTML, /data-evo-recent/);
 });

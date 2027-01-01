@@ -165,16 +165,19 @@ function evoAreasBar(areas) {
 
 const EVO_PAGE = 100;
 
+function evoRecentButton(startOffset = 0) {
+  const offset = Math.max(0, Number(startOffset) || 0);
+  if (offset <= 0) return '';
+  return `<button type="button" class="btn btn-sm" data-evo-recent${evoLoadingMore ? ' disabled' : ''}>${evoLoadingMore ? 'Chargement…' : `Revenir aux passes récentes (${offset})`}</button>`;
+}
+
 function evoRows(items, totalCount, startOffset = 0) {
   const offset = Math.max(0, Number(startOffset) || 0);
-  const recentBtn = offset > 0
-    ? `<li><button type="button" class="btn btn-sm" data-evo-recent${evoLoadingMore ? ' disabled' : ''}>${evoLoadingMore ? 'Chargement…' : `Revenir aux passes récentes (${offset})`}</button></li>`
-    : '';
-  if (!items.length) return `${recentBtn}<li class="empty">Aucune passe ne correspond au filtre.</li>`;
+  if (!items.length) return '<li class="empty">Aucune passe ne correspond au filtre.</li>';
   const total = Number.isFinite(totalCount) ? totalCount : items.length;
   const shownEnd = offset + items.length;
   const left = Math.max(0, total - shownEnd);
-  return recentBtn + items.map((item) => {
+  return items.map((item) => {
     const meta = evoStatusMeta(item.status);
     const isSel = evoSelectedPass === item.passNumber;
     return `<li class="evo-row${isSel ? ' is-selected' : ''}" data-evo-row="${item.passNumber}">
@@ -202,8 +205,10 @@ function renderEvolutionList() {
   const items = evoData.timeline || [];
   const total = evoData.pagination?.total ?? items.length;
   const startOffset = evoData.pagination?.offset ?? 0;
+  const recentEl = evoBody.querySelector('.evo-recent-bar');
   const listEl = evoBody.querySelector('.evo-timeline');
   const titleEl = evoBody.querySelector('.evo-log-head .evo-section-title');
+  if (recentEl) recentEl.innerHTML = evoRecentButton(startOffset);
   if (listEl) listEl.innerHTML = evoRows(items, total, startOffset);
   if (titleEl) titleEl.textContent = `Historique des améliorations (${items.length}/${total})`;
 }
@@ -266,6 +271,7 @@ function renderEvolutionModal() {
           <input id="evo-search" type="search" placeholder="Chercher une correction, un domaine…" value="${esc(evoSearch)}" aria-label="Filtrer l’historique des passes">
         </div>
       </div>
+      <div class="evo-recent-bar">${evoRecentButton(pagination?.offset ?? 0)}</div>
       <ul class="evo-timeline">${evoRows(timeline, filteredTotal, pagination?.offset ?? 0)}</ul>
     </div>
   `;

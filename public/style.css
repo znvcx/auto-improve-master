@@ -1481,6 +1481,8 @@ body.hide-evolution-chart .evo-open-btn { display: none; }
 .evo-log-section { display: grid; gap: .6rem; }
 .evo-log-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .6rem; }
 .evo-log-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.evo-recent-bar { display: flex; justify-content: flex-start; }
+.evo-recent-bar:empty { display: none; }
 #evo-search {
   min-width: 210px;
   padding: .35rem .6rem;
