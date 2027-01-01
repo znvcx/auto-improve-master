@@ -10,8 +10,9 @@ import vm from 'node:vm';
 import { demoEnv, findBrowser, openBrowser, parseSteps, startDemo } from '../lib/capture.mjs';
 import {
   buildSite, fillText, fillWork, workStats, loadVitrine, normalizeVitrine, previewResponse, publishVitrine, remoteCommand, renderPage,
-  resolvePending, saveUpload, savePending, saveVitrine, slugId, suggestText, vitrineStatus,
+  resolvePending, saveUpload, savePending, pendingImage, saveVitrine, slugId, suggestText, vitrineStatus,
 } from '../lib/vitrine.mjs';
+import { handleVitrineRoute } from '../lib/vitrine-routes.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -312,4 +313,83 @@ test('une nouvelle capture sans téléphone retire l’ancienne version téléph
   savePending(s.pendingDir, 'app', { desk: 'nouvelle', sha: 'c'.repeat(40) });
   resolvePending(s.file, s.pendingDir, 'app', true);
   assert.equal(fs.existsSync(phone), false);
+});
+
+test('savePending préserve l’ancienne capture en attente si l’écriture échoue', (t) => {
+  const s = setup(t);
+  savePending(s.pendingDir, 'app', { desk: 'attente-1', phone: 'tel-1', light: 'lum-1', sha: 'a'.repeat(40) });
+  assert.throws(() => savePending(s.pendingDir, 'app', { desk: 'attente-2', phone: 12345, sha: 'b'.repeat(40) }));
+
+  assert.equal(fs.readFileSync(pendingImage(s.pendingDir, 'app', '.webp'), 'utf8'), 'attente-1');
+  assert.equal(fs.readFileSync(pendingImage(s.pendingDir, 'app', '-m.webp'), 'utf8'), 'tel-1');
+  assert.equal(fs.readFileSync(pendingImage(s.pendingDir, 'app', '-light.png'), 'utf8'), 'lum-1');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.pendingDir, 'app.json'), 'utf8')).sha, 'a'.repeat(40));
+  assert.equal(fs.readdirSync(s.pendingDir).length, 4);
+
+  // Une nouvelle écriture valide sans téléphone ni lumière nettoie bien les anciens fichiers inutilisés.
+  savePending(s.pendingDir, 'app', { desk: 'attente-2', sha: 'b'.repeat(40) });
+  assert.equal(fs.readFileSync(pendingImage(s.pendingDir, 'app', '.webp'), 'utf8'), 'attente-2');
+  assert.equal(pendingImage(s.pendingDir, 'app', '-m.webp'), null);
+  assert.equal(pendingImage(s.pendingDir, 'app', '-light.png'), null);
+  assert.equal(fs.readdirSync(s.pendingDir).length, 2);
+  resolvePending(s.file, s.pendingDir, 'app', true);
+  assert.equal(fs.readFileSync(path.join(s.shots, 'app.webp'), 'utf8'), 'attente-2');
+  assert.deepEqual(fs.readdirSync(s.pendingDir), []);
+});
+
+test('savePending préserve A si le remplacement par B échoue pendant les renommages', (t) => {
+  const s = setup(t);
+  savePending(s.pendingDir, 'app', { desk: 'attente-1', phone: 'tel-1', light: 'lum-1', sha: 'a'.repeat(40) });
+
+  const origRename = fs.renameSync;
+  let renames = 0;
+  fs.renameSync = (from, to) => {
+    renames++;
+    if (renames === 2 || String(to).endsWith('.json')) throw new Error('panne disque');
+    return origRename(from, to);
+  };
+  try {
+    assert.throws(() => savePending(s.pendingDir, 'app', { desk: 'attente-2', phone: 'tel-2', light: 'lum-2', sha: 'b'.repeat(40) }), /panne disque/);
+  } finally {
+    fs.renameSync = origRename;
+  }
+
+  resolvePending(s.file, s.pendingDir, 'app', true);
+  assert.equal(fs.readFileSync(path.join(s.shots, 'app.webp'), 'utf8'), 'attente-1');
+  assert.equal(fs.readFileSync(path.join(s.shots, 'app-m.webp'), 'utf8'), 'tel-1');
+  assert.equal(fs.readFileSync(path.join(s.shots, 'app-light.png'), 'utf8'), 'lum-1');
+  assert.equal(loadVitrine(s.file).items[0].capture.sha, 'a'.repeat(40));
+});
+
+test('GET /api/vitrine/pending/app-m.webp sert la capture bureau d’un projet app-m seul', async (t) => {
+  const s = setup(t, { items: [item({ id: 'app-m' })] });
+  savePending(s.pendingDir, 'app-m', { desk: 'bureau-app-m', sha: 'd'.repeat(40) });
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const handled = await handleVitrineRoute(req, res, url, {
+      toolRoot: ROOT,
+      file: s.file,
+      dataDir: s.base,
+      getConfig: () => true,
+      getProjects: () => [],
+      readJsonBody: async () => ({}),
+      sendJson: (r, status, data) => {
+        r.writeHead(status, { 'Content-Type': 'application/json' });
+        r.end(JSON.stringify(data));
+      },
+      isBusy: () => false,
+      launch: () => {},
+    });
+    if (!handled) {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  t.after(() => server.close());
+
+  const res = await fetch(`http://127.0.0.1:${server.address().port}/api/vitrine/pending/app-m.webp`);
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), 'bureau-app-m');
 });
