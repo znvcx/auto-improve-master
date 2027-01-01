@@ -162,7 +162,7 @@ La Cure s'adresse à un projet que tu veux rendre nettement plus solide en une f
    Chaque défaut confirmé reçoit aussitôt une **issue GitHub**, corrigé ou non : rien n'est à chercher deux fois. Elle se ferme quand la correction est poussée. Les défauts mineurs ne sont pas corrigés par la Cure : le mode **Issues** s'en charge plus tard (réglage « Défauts corrigés par la Cure »). Dans un dépôt public, l'issue d'une faille ne donne qu'une référence ; le détail reste sur ton PC jusqu'à la correction.
 3. **Mesure des tests** : AIM injecte de petits bugs dans une copie du projet et compte ceux que tes tests attrapent.
 4. **Corrections**, des plus graves aux moins graves, chacune dans son commit avec sa preuve.
-5. **Tests renforcés** : l'IA écrit des tests pour les bugs injectés qui étaient passés inaperçus. Ils sont gardés s'ils en attrapent au moins un. La moitié des bugs injectés ne lui est jamais montrée. Il y a trois étapes au plus ; elles s'arrêtent dès qu'il ne reste rien à couvrir.
+5. **Tests renforcés** : AIM lance toute la suite, repère le code que les tests n'exécutent jamais et découpe le projet en zones, des plus exposées aux moins exposées. À chaque étape, l'IA écrit les tests d'une zone. Un **examen caché** les note : AIM glisse dans la zone des bugs qu'il ne montre pas à l'IA, et refuse des tests qui n'en attrapent aucun de plus. Une zone déjà protégée est passée sans appeler l'IA. Les vrais bugs découverts en chemin deviennent des issues. Il y a six étapes au plus (réglage « Étapes de tests renforcés », jusqu'à 20). Le code exécuté se mesure en JavaScript lancé directement par Node ; ailleurs (PHP, Python, C#, Jest, Vitest), l'examen caché choisit seul.
 6. **Nouvelle épreuve et bilan** : défauts corrigés, prouvés, restants, et part des bugs injectés attrapés avant et après, calculée sur les bugs que l'IA n'a pas vus. Cette note juge les tests du projet, dans le code JavaScript, PHP, Python et C# seulement. Les fichiers C# qui pilotent le matériel, Windows ou le réseau ne reçoivent jamais de bug ; `mutationExclure` en écarte d'autres. Si aucune vérification du projet ne lance de tests pour le code concerné, le bilan indique « non mesuré » et cite les tests que rien ne lance.
 
 **Reprise.** Une Cure s'est arrêtée avant d'avoir tout corrigé ? Coche **Reprendre les défauts déjà trouvés** dans les Réglages détaillés : elle s'attaque directement aux défauts restants, sans refaire l'audit.
@@ -394,7 +394,9 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
   | Preuve par le test | souple (ou désactivée, stricte) |
   | Temps maximal de chaque mesure des tests | 480 s |
   | Bugs injectés par mesure | 60 |
-  | Étapes de tests renforcés | 3 |
+  | Étapes de tests renforcés | 6 (1 à 20) |
+  | Trouver seul le code sans tests | activé |
+  | Bugs cachés par examen | 12 |
   | Accepter avec réserve | activé : un problème rare et sans gravité est noté et traité ensuite, la correction n'est pas perdue |
   | Épreuve du réel, tournoi, vérification avant la passe, leçons, contagion, repos, consigne du banc | activés |
 

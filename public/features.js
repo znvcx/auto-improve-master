@@ -294,6 +294,11 @@ async function openCureModal(project) {
     return `<div class="net-row"><span>${label}</span><span class="net-track" aria-hidden="true"><i style="width:${pct}%"></i></span><b>${pct} %</b></div>`;
   };
   const net = meter(data.fin ? 'Avant' : 'Mesuré', data.filet?.avant) + (data.fin ? meter('Après', data.filet?.apres) : '');
+  const run = (label, n) => (n?.lignes ? meter(label, { essayes: n.lignes, attrapes: n.executees }) : '');
+  const ran = run(data.fin ? 'Avant' : 'Mesuré', data.filet?.couvertureAvant) + (data.fin ? run('Après', data.filet?.couvertureApres) : '');
+  const zones = data.filet?.zones ?? [];
+  const zoneText = (z) => (z.etat === 'impossible' ? `impossible à tester sans changer le code : ${z.note}`
+    : z.apres && z.avant ? `${z.avant.attrapes} bug${s(z.avant.attrapes)} caché${s(z.avant.attrapes)} sur ${z.avant.essayes} avant, ${z.apres.attrapes} sur ${z.apres.essayes} après` : 'les tests écrits n’ont pas été retenus');
   const scored = data.filet?.apres ?? data.filet?.avant;
   const netNote = [
     scored?.aveugle ? `Note calculée sur ${scored.essayes} bug${s(scored.essayes)} que l’IA n’a jamais vu${s(scored.essayes)}.` : data.fin ? 'Note flatteuse : l’IA avait vu ces bugs avant d’écrire les tests.' : '',
@@ -304,6 +309,8 @@ async function openCureModal(project) {
     ? `<b>${fixed.length} défaut${s(fixed.length)} corrigé${s(fixed.length)}</b>${proved ? `, dont ${proved} prouvé${s(proved)} par un test` : ''}.`
     : '<b>Aucun défaut corrigé pour l’instant.</b>'} ${left ? `Il en reste ${left} à traiter : relance une Cure pour continuer.` : later.length ? '' : 'Il ne reste rien à traiter.'}${later.length ? ` ${later.length} défaut${s(later.length)} mineur${s(later.length)} gardé${s(later.length)} pour plus tard : le mode Issues les corrige.` : ''}</p>
     ${net ? `<section class="net"><h3>Bugs glissés exprès que tes tests attrapent</h3>${net}<p class="muted">${esc(netNote)}</p></section>` : ''}
+    ${ran ? `<section class="net"><h3>Code que tes tests font tourner</h3>${ran}<p class="muted">Code JavaScript seulement. Un code exécuté n’est pas forcément bien vérifié : c’est l’autre note qui le dit.</p></section>` : ''}
+    ${zones.length ? `<section class="net"><h3>Zones choisies par AIM</h3><ul>${zones.map((z) => `<li><b>${esc(z.file)}</b>${z.fonctions.length ? ` (${esc(z.fonctions.slice(0, 3).join(', '))}${z.fonctions.length > 3 ? '…' : ''})` : ''} : ${esc(zoneText(z))}</li>`).join('')}</ul></section>` : ''}
     ${data.testsNonLances?.length ? `<p class="muted">Aucune vérification ne lance ces tests : ${esc(data.testsNonLances.slice(0, 5).join(', '))}${data.testsNonLances.length > 5 ? '…' : ''}. Ajoute leur commande aux vérifications du projet.</p>` : ''}
     ${group('Corrigés', fixed)}${group('À traiter', todo)}${group('Mineurs, pour plus tard', later)}${group('Écartés après vérification', of('écarté'))}`;
 }

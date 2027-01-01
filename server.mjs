@@ -832,6 +832,8 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           AIM_LECONS: getCfg('features.lecons') === false ? '0' : '1',
           AIM_REPOS: getCfg('features.reposSousAgents') === false ? '0' : '1',
           AIM_MUTATION_SEC: String(getCfg('behavior.mutationBudgetSec') ?? 480),
+          AIM_CARTE: getCfg('features.carteTests') === false ? '0' : '1',
+          AIM_EXAMEN: String(getCfg('behavior.examenBugs') ?? 12),
           AIM_RESERVES: getCfg('features.reserves') === false ? '0' : '1',
           AIM_MUTATION_MAX: String(getCfg('behavior.mutationMax') ?? 60),
           AIM_CONSIGNE: typeof evolvedInstruction === 'function' ? evolvedInstruction() : '',
@@ -1842,7 +1844,7 @@ async function handleRequest(req, res) {
     if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
     try {
       const { debut = null, fin = null, filet = {}, testsNonLances = [], constats = [] } = JSON.parse(fs.readFileSync(path.join(project.path, '.auto-improve', 'cure.json'), 'utf8'));
-      return sendJson(res, 200, { debut, fin, filet: { avant: filet.avant ?? null, apres: filet.apres ?? null, langages: filet.langages ?? [] }, testsNonLances, constats: constats.map((c) => ({ ...c, plusTard: c.etat === 'ouvert' && !c.essais && !cureTreats(c, appConfig.get('behavior.cureGraviteMin')) })) });
+      return sendJson(res, 200, { debut, fin, filet: { avant: filet.avant ?? null, apres: filet.apres ?? null, langages: filet.langages ?? [], couvertureAvant: filet.couvertureAvant ?? null, couvertureApres: filet.couvertureApres ?? null, zones: (filet.carte?.zones ?? []).filter((z) => z.essais || z.etat === 'impossible').map(({ file, fonctions = [], etat = null, note = '', avant = null, apres = null }) => ({ file, fonctions, etat, note, avant, apres })) }, testsNonLances, constats: constats.map((c) => ({ ...c, plusTard: c.etat === 'ouvert' && !c.essais && !cureTreats(c, appConfig.get('behavior.cureGraviteMin')) })) });
     } catch (err) {
       if (err?.code !== 'ENOENT') return sendJson(res, 500, { error: 'Bilan de la Cure illisible.' });
       return sendJson(res, 200, { debut: null, constats: [] });

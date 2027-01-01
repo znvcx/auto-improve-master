@@ -891,7 +891,9 @@ test('réglages de la Cure : valeurs par défaut, bornes et choix validés', () 
     assert.equal(clean['behavior.preuve'], 'souple');
     assert.equal(clean['behavior.engineConcurrency'], 2);
     assert.equal(clean['behavior.cureCorrections'], 12);
-    for (const key of ['features.cure', 'features.epreuve', 'features.tournoi', 'features.contagion', 'features.lecons', 'features.reposSousAgents', 'features.controleAvantPasse', 'features.consigneEvoluee', 'behavior.mutationBudgetSec', 'behavior.mutationMax', 'behavior.cureFilet', 'features.reserves', 'features.cureIssues', 'features.securiteDiscrete', 'behavior.cureGraviteMin']) {
+    assert.deepEqual([store.get('behavior.cureFilet'), store.get('features.carteTests'), store.get('behavior.examenBugs')], [6, true, 12]);
+    assert.equal(sanitizeStoredConfig({ 'behavior.cureFilet': 20 }).values['behavior.cureFilet'], 20);
+    for (const key of ['features.cure', 'features.epreuve', 'features.tournoi', 'features.contagion', 'features.lecons', 'features.reposSousAgents', 'features.controleAvantPasse', 'features.consigneEvoluee', 'behavior.mutationBudgetSec', 'behavior.mutationMax', 'behavior.cureFilet', 'features.carteTests', 'behavior.examenBugs', 'features.reserves', 'features.cureIssues', 'features.securiteDiscrete', 'behavior.cureGraviteMin']) {
       assert.ok(CONFIG_SCHEMA.some((f) => f.key === key && f.secret === false), key);
     }
   } finally {

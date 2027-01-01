@@ -268,7 +268,8 @@ function knownFindings() {
 }
 
 function buildPrompt(task, known = [], memory = '') {
-  const closed = task.issue || task.closed;
+  // Explorer une zone sans tests révèle de vrais bugs : contrairement aux autres tâches ciblées, celle-ci peut les consigner.
+  const closed = (task.issue || task.closed) && !task.zone;
   const wantsProof = PROOF !== 'off' && !task.noProof && task.scope !== 'report' && projectHasTests();
   const profile = loadProfile();
   const stack = (!CONFIG.stack || CONFIG.stack === 'à préciser') && profile ? profile.type : CONFIG.stack;
@@ -288,6 +289,7 @@ function buildPrompt(task, known = [], memory = '') {
   const scope =
     task.scope === 'report'
       ? `Ce sous-agent est un AUDIT : ne modifie aucun fichier du projet. Consigne uniquement tes constats dans ${PENDING_REL} (règle 10).`
+      : task.zone ? 'Ici, le travail attendu est d\'écrire des tests, pas de corriger le code.'
       : 'Corrige UN problème réel et vérifié (ou quelques corrections minuscules et liées), avec le minimum de changements. Avant de finir, cherche les autres endroits qui partagent ce que tu modifies (appelants, verrou, ordre, clé, commande documentée), suis le cas le plus défavorable (action simultanée, doublon, outil absent) et teste-le s\'il est touché.';
   const rule10 = closed
     ? "10. Ce mode corrige un problème déjà connu : n'écris aucun constat dans un fichier. Si tu ne peux pas le corriger en sûreté, explique pourquoi dans le résumé (règle 9)."
@@ -315,7 +317,7 @@ function buildPrompt(task, known = [], memory = '') {
 Sous-agent du jour : [${task.area}] ${task.title}
 ${task.focus}${precision ? `\nPrécision pour ce projet : ${precision}` : ''}
 
-L'axe indique où chercher, pas une obligation de trouver quelque chose. ${scope}${metaRule}${task.id === 'meta-auto-improve' || closed ? '' : '\nLe dossier scripts/auto-improve/ est l\'outil qui te lance, pas le projet : ne l\'audite pas et n\'y consigne aucun constat.'}
+${task.zone ? '' : 'L\'axe indique où chercher, pas une obligation de trouver quelque chose. '}${scope}${metaRule}${task.id === 'meta-auto-improve' || closed ? '' : '\nLe dossier scripts/auto-improve/ est l\'outil qui te lance, pas le projet : ne l\'audite pas et n\'y consigne aucun constat.'}
 
 Règles :
 1. Chaque constat doit être vérifié dans le code (fichier:ligne). N'invente rien, ne devine pas : si tu n'es pas sûr, ne modifie pas.
@@ -686,13 +688,14 @@ function killTree(child) {
 }
 
 // Lance une vérification sans entrée standard, avec une échéance absolue : au-delà, toute l'arborescence est arrêtée.
-function spawnCheck(cmd, cmdArgs, { shell = false, deadline, cwd = ROOT }) {
+function spawnCheck(cmd, cmdArgs, { shell = false, deadline, cwd = ROOT, env = null }) {
   return new Promise((resolve) => {
     stepCancellation.signal.throwIfAborted();
     const remaining = deadline - Date.now();
     if (remaining <= 0) return resolve({ status: 1, timedOut: true, stdout: '', stderr: '' });
     const child = spawn(cmd, cmdArgs, {
       cwd, shell, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
+      ...(env && { env: { ...process.env, ...env } }),
     });
     trackCancellableChild(child);
     const chunks = { stdout: [], stderr: [] };
@@ -1943,6 +1946,9 @@ const GUARD = ['off', 'cure', 'toujours'].find((m) => m === (process.env.AIM_GAR
 const TOKEN_CAP = Math.max(0, Number(process.env.AIM_TOKENS_MAX || CONFIG.maxTokensPerRun) || 0);
 const MUTATION_BUDGET_MS = (Number(process.env.AIM_MUTATION_SEC) || CONFIG.mutationSec || 480) * 1000;
 const MUTATION_MAX = Number(process.env.AIM_MUTATION_MAX) || CONFIG.mutationMax || 60;
+// Carte des zones sans tests, et nombre de bugs cachés qui notent le travail sur une zone.
+const MAP_ON = (process.env.AIM_CARTE ?? (CONFIG.carteTests === false ? '0' : '1')) !== '0';
+const EXAM_MAX = Math.max(3, Number(process.env.AIM_EXAMEN) || CONFIG.examen || 12);
 const BASELINE_FILE = path.join(DIR, 'base.json');
 const LESSONS_FILE = path.join(DIR, 'lecons.json');
 const CURE_FILE = path.join(DIR, 'cure.json');
@@ -2071,12 +2077,12 @@ const NO_HANG = ['--test-timeout=30000', '--test-force-exit'];
 const nodeTestProject = () => Number(process.versions.node.split('.')[0]) >= 22 && /^node --test\b/.test(targetedCommands(['x.test.mjs'])?.[0] ?? '');
 
 /** Lance ces tests dans `cwd` ; null si le projet n'a aucune commande de test. */
-async function runTests(files, { cwd = ROOT, timeoutMs = CHECK_TIMEOUT_MS, lang = null } = {}) {
+async function runTests(files, { cwd = ROOT, timeoutMs = CHECK_TIMEOUT_MS, lang = null, env = null } = {}) {
   const commands = targetedCommands(files, cwd) ?? (lang ? commandsFor(lang) : (CONFIG.checks ?? []).filter((c) => c.command).map((c) => c.command));
   if (!commands.length) return null;
   const deadline = Date.now() + timeoutMs;
   for (const command of commands) {
-    const r = await spawnCheck(command, [], { shell: true, deadline, cwd });
+    const r = await spawnCheck(command, [], { shell: true, deadline, cwd, env });
     stepCancellation.signal.throwIfAborted();
     if (r.status !== 0) return r;
   }
@@ -2407,7 +2413,7 @@ function netScore(trials) {
 }
 
 /** { essayes, attrapes, survivants } ; null quand le projet ne s'y prête pas (la raison est affichée). */
-async function measureNet({ only = null, extraFiles = [], max = MUTATION_MAX, budgetMs = MUTATION_BUDGET_MS } = {}) {
+async function measureNet({ only = null, extraFiles = [], max = MUTATION_MAX, budgetMs = MUTATION_BUDGET_MS, cover = false } = {}) {
   const files = trackedFiles();
   const tests = [...new Set([...files.filter((f) => isTest(f) && CODE_RE.test(f)), ...extraFiles])];
   const sources = files.filter((f) => isCode(f) && langOf(f) && !PROTECTED.some((re) => re.test(f)) && safeToBreak(f));
@@ -2428,9 +2434,10 @@ async function measureNet({ only = null, extraFiles = [], max = MUTATION_MAX, bu
   try {
     const dir = openCopy();
     const started = Date.now();
-    const base = await runTests([], { cwd: dir });
+    const { result: base, executed } = cover && MAP_ON ? await runCovered(dir) : { result: await runTests([], { cwd: dir }) };
     if (!base || base.status !== 0) return say('Mesure du filet impossible : les tests échouent dans une copie propre du projet.') ?? null;
     const suiteMs = Date.now() - started;
+    const couverture = executed ? coverageScore(executed, sources.filter(tested), dir) : null;
     // Les fichiers les plus retouchés d'abord : c'est là qu'une régression est la plus probable.
     const heat = new Map();
     for (const f of git('log', '-n', '200', '--name-only', '--format=').split('\n')) if (f) heat.set(f, (heat.get(f) ?? 0) + 1);
@@ -2489,7 +2496,7 @@ async function measureNet({ only = null, extraFiles = [], max = MUTATION_MAX, bu
     if (broken) throw broken.reason;
     const tried = trials.length;
     say(`Filet : ${tried - survivors.length} bug(s) attrapé(s) sur ${tried}.`);
-    return tried ? { essayes: tried, attrapes: tried - survivors.length, survivants: survivors, essais: trials } : null;
+    return tried ? { essayes: tried, attrapes: tried - survivors.length, survivants: survivors, essais: trials, couverture } : null;
   } catch (err) {
     if (stepCancellation.signal.aborted) throw err;
     return say(`Mesure du filet impossible : ${err.message}`) ?? null;
@@ -2590,9 +2597,9 @@ async function cureAudit(state) {
   for (const c of readJson(TRIAL_FILE)?.avant?.constats ?? []) add(c, oneOf(c.domaine, ['sécurité', 'bugs', 'performance', 'interface'], 'bugs'), 'épreuve');
   const idle = idleTests();
   if (idle.length) say(`[avertissement] ${idleText(idle)}`);
-  const net = await measureNet();
+  const net = await measureNet({ cover: true });
   const all = [...constats, ...fresh];
-  writeJson(CURE_FILE, { debut: new Date().toISOString(), head: git('rev-parse', 'HEAD').trim(), filet: { avant: net && netScore(net.essais), survivants: net?.essais.filter((m) => !m.attrape && !m.temoin) ?? [], essais: net?.essais ?? [] }, testsNonLances: idle, constats: all });
+  writeJson(CURE_FILE, { debut: new Date().toISOString(), head: git('rev-parse', 'HEAD').trim(), filet: { avant: net && netScore(net.essais), survivants: net?.essais.filter((m) => !m.attrape && !m.temoin) ?? [], essais: net?.essais ?? [], couvertureAvant: net?.couverture ?? null }, testsNonLances: idle, constats: all });
   syncCureIssues();
   if (motifs.length) state.motifsVus = [...(state.motifsVus ?? []), ...motifs.map((m) => m.id)].slice(-300);
   const open = all.filter((c) => c.etat === 'ouvert');
@@ -2659,6 +2666,264 @@ ${picked.map((m) => `- ${m.file}:${m.line} « ${m.text} » : remplacer « ${m.fr
   };
 }
 
+// ── Carte des zones sans filet : AIM exécute toute la suite, relève le code que rien ne fait tourner, et choisit lui-même où tester.
+// La liste des bugs n'est jamais montrée : un examen caché, tiré dans la zone, dit si les tests vérifient vraiment quelque chose.
+const ZONE_LINES = 120;
+const ZONE_TRIES = 2;
+const ZONE_SAFE = 0.8;
+const NAME_RE = /(?:\bfunction\b\*?\s*&?\s*|\bdef\s+|\bclass\s+)([\w$]+)|\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\b\s*)?(?:function\b|\(|[\w$]+\s*=>)|^\s*(?:(?:export|default|async|static|get|set|public|private|protected|internal|override|virtual)\s+)*(?:[\w<>[\],?]+\s+)?(?!(?:if|for|while|switch|catch|return|function|with|using|lock|foreach)\b)([\w$#]+)\s*\([^;]*\)\s*(?:\{|$)/;
+
+/** Lignes qui portent du code : ni vides, ni commentaires, ni simples fermetures. */
+const codeLines = (text) => text.split('\n').flatMap((l, i) => (!l.trim() || /^\s*(?:\/\/|\/\*|\*|#(?!\w+\()|import\b|using\s|use\s|[)\]};,]+\s*$)/.test(l) ? [] : [i + 1]));
+
+/** Nom de la fonction qui contient chaque ligne, au mieux : il guide l'IA, rien n'en dépend. */
+function ownersOf(text) {
+  let name = '';
+  return text.split('\n').map((l) => { const m = NAME_RE.exec(l); if (m) name = m[1] ?? m[2] ?? m[3]; return name; });
+}
+
+const toRanges = (lines) => lines.reduce((out, n) => { const last = out.at(-1); if (last && n - last[1] <= 3) last[1] = n; else out.push([n, n]); return out; }, []);
+const rangesText = (ranges) => ranges.map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(', ');
+const inRanges = (ranges, n) => ranges.some(([a, b]) => n >= a && n <= b);
+
+/** Node note lui-même ce qu'il exécute, processus fils compris. Un code transformé avant d'être lancé aurait d'autres positions. */
+const canCover = () => {
+  const pkg = readJson(path.join(ROOT, 'package.json'), {});
+  return commandsFor('js').length > 0 && !/\b(?:jest|vitest|tsx|ts-node|babel-node|esbuild)\b/.test(`${Object.values(pkg.scripts ?? {}).join(' ')} ${commandsFor('js').join(' ')}`);
+};
+
+/** Lignes exécutées par fichier, d'après les relevés de Node ; null sans relevé. */
+function readCoverage(reports, dir) {
+  const seen = new Map();
+  const root = fs.realpathSync.native(dir);
+  let count = 0;
+  for (const name of fs.existsSync(reports) ? fs.readdirSync(reports) : []) {
+    const data = readJson(path.join(reports, name));
+    for (const script of data?.result ?? []) {
+      if (!script.url?.startsWith('file:')) continue;
+      let file;
+      try { file = path.relative(root, fileURLToPath(script.url.split(/[?#]/)[0])).replaceAll('\\', '/'); } catch { continue; }
+      if (file.startsWith('..') || path.isAbsolute(file) || /(^|\/)node_modules\//.test(file) || isTest(file)) continue;
+      let text;
+      try { text = fs.readFileSync(path.join(dir, file), 'utf8'); } catch { continue; }
+      count += 1;
+      const run = new Uint8Array(text.length);
+      for (const fn of script.functions) for (const r of fn.ranges) run.fill(r.count > 0 ? 1 : 0, r.startOffset, r.endOffset);
+      const lines = seen.get(file) ?? seen.set(file, new Set()).get(file);
+      let at = 0;
+      text.split('\n').forEach((l, i) => { if (l.trim() && run[at + l.search(/\S/)]) lines.add(i + 1); at += l.length + 1; });
+    }
+  }
+  return count ? seen : null;
+}
+
+/** { lignes, executees } sur le code JavaScript mesurable. */
+function coverageScore(executed, sources, dir) {
+  const score = { lignes: 0, executees: 0 };
+  for (const f of sources.filter((x) => langOf(x) === 'js')) {
+    const ran = executed.get(f);
+    for (const n of codeLines(fs.readFileSync(path.join(dir, f), 'utf8'))) { score.lignes += 1; if (ran?.has(n)) score.executees += 1; }
+  }
+  return score.lignes ? score : null;
+}
+
+/** Lance toute la suite dans `dir` en relevant le code exécuté. */
+async function runCovered(dir) {
+  const reports = canCover() ? fs.mkdtempSync(path.join(os.tmpdir(), 'aim-releve-')) : null;
+  try {
+    const result = await runTests([], { cwd: dir, env: reports ? { NODE_V8_COVERAGE: reports } : null });
+    return { result, executed: reports && result?.status === 0 ? readCoverage(reports, dir) : null };
+  } finally {
+    if (reports) try { fs.rmSync(reports, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* dossier temporaire du système */ }
+  }
+}
+
+const netSources = () => trackedFiles().filter((f) => isCode(f) && langOf(f) && !PROTECTED.some((re) => re.test(f)) && safeToBreak(f) && netCovers(f));
+const sourcesPrint = (files) => {
+  const wanted = new Set(files);
+  return createHash('sha256').update(git('ls-files', '-s', '-z').split('\0').filter((l) => wanted.has(l.split('\t')[1])).join('\n')).digest('hex').slice(0, 16);
+};
+
+/** Bugs possibles dans une zone. Les lignes témoins de la note finale n'y servent jamais. */
+function zoneBugs(zone, text, filet) {
+  const blind = new Set((filet.essais ?? []).filter((m) => m.temoin && m.file === zone.file).map((m) => m.text));
+  return mutationsOf(zone.file, text).filter((m) => inRanges(zone.lignes, m.line) && !blind.has(m.text));
+}
+
+/** Découpe le projet en zones, de la plus exposée à la moins exposée. null si la suite ne passe pas dans une copie propre. */
+async function drawMap(filet) {
+  const sources = netSources();
+  if (!sources.length || !trackedFiles().some((f) => isTest(f) && CODE_RE.test(f))) return null;
+  const dir = openShop();
+  try {
+    say('Carte des tests : toute la suite est lancée une fois pour voir quel code elle fait tourner …');
+    const { result, executed } = await runCovered(dir);
+    if (!result || result.status !== 0) return say('Carte impossible : les tests échouent dans une copie propre du projet.') ?? null;
+    const heat = new Map();
+    for (const f of git('log', '-n', '200', '--name-only', '--format=').split('\n')) if (f) heat.set(f, (heat.get(f) ?? 0) + 1);
+    const zones = [];
+    for (const file of sources) {
+      const text = fs.readFileSync(path.join(dir, file), 'utf8');
+      const owners = ownersOf(text);
+      const known = executed && langOf(file) === 'js';
+      const ran = executed?.get(file);
+      const all = codeLines(text);
+      // Sans relevé (PHP, Python, C#…), tout est à vérifier : l'examen dira ce qui est déjà protégé.
+      const groups = known
+        ? [['jamais exécuté', all.filter((n) => !ran?.has(n)), 1], ['exécuté', all.filter((n) => ran?.has(n)), 0.2]]
+        : [['non relevé', all, 0.5]];
+      for (const [motif, lines, weight] of groups) {
+        for (let i = 0; i < lines.length; i += ZONE_LINES) {
+          const part = lines.slice(i, i + ZONE_LINES);
+          const zone = { file, lignes: toRanges(part), taille: part.length, motif };
+          if (zoneBugs(zone, text, filet).length < 3) continue;
+          const missed = (filet.survivants ?? []).filter((m) => m.file === file && inRanges(zone.lignes, m.line)).length;
+          zone.fonctions = [...new Set(part.map((n) => owners[n - 1]).filter(Boolean))].slice(0, 15);
+          zone.score = Math.round((part.length * weight + missed * 8) * (1 + Math.log2(1 + (heat.get(file) ?? 0)) / 2));
+          zones.push(zone);
+        }
+      }
+    }
+    zones.sort((a, b) => b.score - a.score);
+    const couverture = executed && coverageScore(executed, sources, dir);
+    if (couverture) say(`Carte des tests : ${couverture.lignes - couverture.executees} lignes sur ${couverture.lignes} ne sont exécutées par aucun test.`);
+    return { empreinte: sourcesPrint(sources), couverture, zones: zones.slice(0, 60).map((z, i) => ({ id: `z${i + 1}`, ...z, essais: 0 })) };
+  } catch (err) {
+    if (stepCancellation.signal.aborted) throw err;
+    return say(`Carte impossible : ${err.message}`) ?? null;
+  } finally {
+    try { closeShop(dir); } catch (err) { say(`[avertissement] Atelier non retiré : ${err.message}`); }
+  }
+}
+
+const bugKey = (m) => `${m.file}\0${m.index}\0${m.from}\0${m.to}`;
+
+/** Questions de l'examen : des lignes différentes d'abord, jamais celles d'un examen précédent tant qu'il en reste. */
+function drawExam(zone, filet) {
+  const text = fs.readFileSync(path.join(ROOT, zone.file), 'utf8');
+  const all = zoneBugs(zone, text, filet);
+  const fresh = all.filter((m) => !(zone.vus ?? []).includes(bugKey(m)));
+  const order = (m) => createHash('sha256').update(`${zone.id}${zone.essais}${bugKey(m)}`).digest('hex');
+  const ranks = new Map();
+  return (fresh.length >= 3 ? fresh : all).map((m) => ({ m, k: order(m) })).sort((a, b) => (a.k < b.k ? -1 : 1))
+    .map(({ m }) => { const rank = ranks.get(m.line) ?? 0; ranks.set(m.line, rank + 1); return { m, rank }; })
+    .sort((a, b) => a.rank - b.rank).slice(0, EXAM_MAX).map(({ m }) => m);
+}
+
+const zoneTitle = (z) => `Tester ${z.file}${z.fonctions?.length ? ` (${z.fonctions.slice(0, 3).join(', ')}${z.fonctions.length > 3 ? '…' : ''})` : ''}`;
+/** Change une zone dans cure.json, relu à chaque fois : une autre étape a pu l'écrire. */
+function saveZone(id, patch) {
+  const cure = loadCure();
+  const zone = cure.filet?.carte?.zones.find((z) => z.id === id);
+  if (zone) { Object.assign(zone, patch); writeJson(CURE_FILE, cure); }
+}
+
+/** Prochain travail sur les tests : la zone la plus exposée, sinon les bugs déjà connus qui passent encore. null : rien à faire. */
+async function pickNetTask(title = '') {
+  if (MAP_ON) {
+    let cure = loadCure();
+    const filet = cure.filet ?? {};
+    if (filet.carte?.empreinte !== sourcesPrint(netSources())) {
+      const carte = await drawMap(filet);
+      cure = loadCure();
+      // Une zone jugée impossible à tester le reste tant que son code ne change pas de forme.
+      for (const z of carte?.zones ?? []) {
+        const old = filet.carte?.zones.find((o) => o.etat === 'impossible' && o.file === z.file && String(o.fonctions) === String(z.fonctions));
+        if (old) Object.assign(z, { etat: 'impossible', note: old.note });
+      }
+      cure.filet = { ...cure.filet, carte, couvertureAvant: cure.filet?.couvertureAvant ?? carte?.couverture ?? null };
+      writeJson(CURE_FILE, cure);
+    }
+    const open = (z) => !z.etat && z.essais < ZONE_TRIES;
+    const zones = (cure.filet?.carte?.zones ?? []).filter((z) => open(z) || (title && zoneTitle(z) === title && z.etat !== 'protégée'))
+      .sort((a, b) => (zoneTitle(b) === title) - (zoneTitle(a) === title) || a.essais - b.essais || b.score - a.score);
+    const until = Date.now() + MUTATION_BUDGET_MS;
+    for (const zone of zones) {
+      const exam = drawExam(zone, cure.filet);
+      say(`Zone choisie : ${zone.file}, lignes ${rangesText(zone.lignes.slice(0, 8))}${zone.lignes.length > 8 ? '…' : ''}. Examen avant d'écrire les tests :`);
+      const before = await measureNet({ only: exam });
+      if (!before) break;
+      if (before.attrapes / before.essayes < ZONE_SAFE) return zoneTask(zone, exam, before);
+      say('Cette zone est déjà bien protégée : zone suivante.');
+      saveZone(zone.id, { etat: 'protégée', avant: { essayes: before.essayes, attrapes: before.attrapes } });
+      if (Date.now() > until) break;
+    }
+  }
+  let survivors = openSurvivors();
+  if (survivors.length && loadCure().filet?.carte?.zones.some((z) => z.essais)) {
+    // Les tests écrits zone par zone en attrapent sans doute déjà une partie.
+    const again = await measureNet({ only: survivors });
+    if (again) {
+      const caught = new Set(again.essais.filter((m) => m.attrape).map(bugKey));
+      const cure = loadCure();
+      cure.filet.survivants = cure.filet.survivants.filter((m) => !caught.has(bugKey(m)));
+      writeJson(CURE_FILE, cure);
+      survivors = openSurvivors();
+    }
+  }
+  return survivors.length ? netTask(survivors) : null;
+}
+
+const zoneReason = { 'jamais exécuté': 'aucun test n\'exécute ce code', exécuté: 'des tests font tourner ce code, mais des bugs y passent inaperçus', 'non relevé': 'des bugs glissés ici passent inaperçus' };
+
+const NET_DONE = '=== Résultat : rien à faire ===\nCure : plus aucune zone ni aucun bug injecté à couvrir, ou la mesure n\'est pas possible ici.';
+/** Le choix de la zone lance les tests du projet : il attend que les contrôles préalables soient passés. */
+const searchTask = (title = '') => ({
+  id: 'cure-filet', area: 'tests', title: 'Chercher le code que les tests ne protègent pas', scope: 'fix', noProof: true, closed: true, focus: '', pick: () => pickNetTask(title),
+});
+
+/** Écrire les tests d'une zone. L'IA sait où chercher, jamais quels bugs serviront à la noter. */
+function zoneTask(zone, exam, before) {
+  const caughtBefore = new Set(before.essais.filter((m) => m.attrape).map(bugKey));
+  let result = null;
+  let insisted = false;
+  let committed = false;
+  return {
+    id: 'cure-filet', area: 'tests', title: zoneTitle(zone), scope: 'fix', noProof: true, closed: true, zone: true,
+    focus: `AIM a lancé tous les tests du projet et choisi cette zone : ${zoneReason[zone.motif]}.
+Fichier : ${zone.file}
+Lignes : ${rangesText(zone.lignes)}${zone.fonctions?.length ? `\nFonctions : ${zone.fonctions.join(', ')}` : ''}
+
+1. Lis ce code et ceux qui l'appellent. Dresse pour toi la liste de ce qu'il promet : résultats, limites, valeurs absentes ou invalides, erreurs, ordre des actions, effets visibles.
+2. Écris des tests qui vérifient ces promesses une par une, des plus graves à perdre aux moins graves. Passe par les fonctions que le projet expose et vérifie des résultats précis, jamais le texte du code.
+3. Ce que le code attend autour de lui (page, réseau, horloge, fichiers, système) est remplacé par des doublures simples ; reprends celles des tests existants. Un test n'agit jamais pour de vrai sur l'ordinateur, le réseau ou des données réelles.
+
+Examen caché : après ton travail, AIM glissera des bugs dans cette zone, sans te dire lesquels, et comptera ceux que tes tests attrapent. Un test qui exécute le code sans vérifier son résultat n'en attrape aucun.
+Ne touche QUE des fichiers de test, avec l'outil déjà en place. Si un test révèle un vrai bug, n'écris pas un test qui l'approuve et ne corrige pas le code : consigne ce bug (règle 10), il deviendra une issue. Si cette zone ne peut pas être testée sans modifier le code, ne modifie rien et ajoute au résumé une ligne « Zone non testable : raison ».`,
+    async validate(files, { canRetry = false } = {}) {
+      const outside = files.filter((f) => !isTest(f));
+      if (outside.length) return { ok: false, reason: 'Le renfort du filet a modifié autre chose que des tests', output: outside.join(', ') };
+      const after = await measureNet({ only: exam, extraFiles: files });
+      if (!after) return { ok: false, reason: 'Renfort des tests invérifiable', output: 'L\'examen n\'a pas pu être passé : tes tests échouent sans doute dans une copie propre du projet.' };
+      const owners = ownersOf(fs.readFileSync(path.join(ROOT, zone.file), 'utf8'));
+      const weak = [...new Set(after.essais.filter((m) => !m.attrape).map((m) => owners[m.line - 1] || `vers la ligne ${m.line}`))].join(', ');
+      const gain = after.essais.filter((m) => m.attrape && !caughtBefore.has(bugKey(m))).length;
+      const score = `${after.attrapes} bug(s) caché(s) attrapé(s) sur ${after.essayes}, contre ${before.attrapes} sur ${before.essayes} avant`;
+      const hint = `${score}.\nDes bugs passent encore dans : ${weak}. Vérifie plus précisément les résultats de ces fonctions, avec d'autres entrées et aux limites.`;
+      if (!gain) return { ok: false, reason: 'Les nouveaux tests n\'attrapent aucun bug de plus à l\'examen caché', output: hint };
+      // Une seule relance : des tests utiles ne sont pas perdus pour une note moyenne.
+      if (after.attrapes / after.essayes < 0.5 && canRetry && !insisted) {
+        insisted = true;
+        return { ok: false, reason: 'Examen caché insuffisant', output: `${hint}\nGarde les tests déjà écrits et complète-les.` };
+      }
+      result = { essayes: after.essayes, attrapes: after.attrapes };
+      return { ok: true, note: `Examen caché : ${score}.` };
+    },
+    committed() { committed = true; },
+    tried() {
+      const reason = !committed && readSummary().match(/^\W*Zone non testable\s*:\s*(\S.*)$/im)?.[1];
+      const done = committed && result;
+      saveZone(zone.id, {
+        essais: zone.essais + 1, avant: zone.avant ?? { essayes: before.essayes, attrapes: before.attrapes },
+        vus: [...(zone.vus ?? []), ...exam.map(bugKey)],
+        ...(done && { apres: result }),
+        ...(done && result.attrapes / result.essayes >= ZONE_SAFE && { etat: 'protégée' }),
+        ...(reason && { etat: 'impossible', note: clip(reason, 300) }),
+      });
+    },
+  };
+}
+
 /** Problème secondaire laissé par une correction acceptée : il devient un défaut à traiter. Une réserve n'en appelle pas d'autre. */
 function addReserve(id, text) {
   if (!id) return;
@@ -2703,7 +2968,7 @@ async function cureReport() {
   const trials = cure.filet?.essais ?? [];
   const blind = trials.filter((m) => m.temoin);
   const sample = blind.length ? blind : trials;
-  const after = await measureNet(sample.length ? { only: sample } : {});
+  const after = await measureNet({ ...(sample.length && { only: sample }), cover: true });
   if (sample.length && !after && !sample.some((m) => netCovers(m.file))) cure.filet.avant = null;
   if (sample.length && after) {
     // Ceux qui n'ont pas pu être rejoués (code disparu, temps écoulé) sortent aussi de la mesure « avant ».
@@ -2725,7 +2990,14 @@ async function cureReport() {
   // Le travail fait sur les bugs montrés, à part : il ne dit rien des bugs inconnus, mais sans lui le renfort semble n'avoir servi à rien.
   const shown = blind.length ? trials.filter((m) => !m.temoin) : [];
   const shownLeft = (cure.filet?.survivants ?? []).length;
-  const shownLine = shown.length ? `- Bugs montrés à l'IA pour écrire les tests : ${shown.filter((m) => m.attrape).length} sur ${shown.length} attrapés avant, ${Math.max(0, shown.length - shownLeft)} après` : '';
+  const shownLine = shown.length && shown.length - shownLeft > shown.filter((m) => m.attrape).length ? `- Bugs montrés à l'IA pour écrire les tests : ${shown.filter((m) => m.attrape).length} sur ${shown.length} attrapés avant, ${Math.max(0, shown.length - shownLeft)} après` : '';
+  const part = (n) => `${Math.round((100 * n.executees) / n.lignes)} %`;
+  const ran = after?.couverture ?? null;
+  const ranBefore = cure.filet?.couvertureAvant ?? null;
+  const ranLine = ran ? `- Code JavaScript exécuté par les tests : ${ranBefore ? `${part(ranBefore)} avant, ` : ''}${part(ran)} après (${ran.lignes - ran.executees} lignes sur ${ran.lignes} sans aucun test)` : '';
+  const zones = cure.filet?.carte?.zones ?? [];
+  const worked = zones.filter((z) => z.apres);
+  const blocked = zones.filter((z) => z.etat === 'impossible');
   const idle = idleTests();
   const trial = readJson(TRIAL_FILE);
   const trialLine = trial?.avant && trial?.apres ? `- Épreuve du réel : ${trial.avant.constats.length} problème(s) avant, ${trial.apres.constats.length} après ; page la plus lente ${trial.avant.plusLente} ms avant, ${trial.apres.plusLente} ms après` : '';
@@ -2735,6 +3007,7 @@ async function cureReport() {
     `- Restent à traiter : ${left.length}`,
     later.length ? `- Mineurs, gardés pour plus tard : ${later.length}` : '',
     `- Bugs injectés attrapés par les tests : ${measured ? `${pct(cure.filet?.avant)} avant, ${pct(note)} après (${scope})` : 'non mesuré'}`,
+    ranLine,
     shownLine,
     note?.parLangage ? `- Par langage : ${Object.entries(note.parLangage).map(([name, n]) => { const old = cure.filet?.avant?.parLangage?.[name]; return `${name} ${old ? `${pct(old)} avant, ` : ''}${pct(n)} après (${n.essayes} bug(s))`; }).join(' ; ')}` : '',
     idle.length ? `- ${idleText(idle)}` : '',
@@ -2742,10 +3015,12 @@ async function cureReport() {
     ...(fixed.length ? ['## Corrigés', ...fixed.map((c) => `- [${c.gravite}] ${c.titre} (${c.commit}${c.preuve === 'prouvee' ? ', prouvé' : ''})`), ''] : []),
     ...(left.length ? ['## À traiter', ...left.map(leftLine), ''] : []),
     ...(later.length ? ['## Mineurs, pour plus tard', ...later.map(leftLine), ''] : []),
+    ...(worked.length ? ['## Zones testées', ...worked.map((z) => `- ${z.file}${z.fonctions?.length ? ` (${z.fonctions.slice(0, 5).join(', ')})` : ''} : ${z.avant.attrapes} bug(s) caché(s) attrapé(s) sur ${z.avant.essayes} avant, ${z.apres.attrapes} sur ${z.apres.essayes} après`), ''] : []),
+    ...(blocked.length ? ['## Zones impossibles à tester sans changer le code', ...blocked.map((z) => `- ${z.file} : ${z.note}`), ''] : []),
   ].filter((l, i, all) => l !== '' || all[i - 1] !== '');
   cure.fin = new Date().toISOString();
   cure.testsNonLances = idle;
-  cure.filet = { ...cure.filet, apres: note, langages: langs };
+  cure.filet = { ...cure.filet, apres: note, langages: langs, couvertureApres: ran };
   writeJson(CURE_FILE, cure);
   fs.writeFileSync(path.join(DIR, 'cure-bilan.md'), `${lines.join('\n')}\n`);
   say(`\n${lines.join('\n')}`);
@@ -2969,16 +3244,15 @@ async function main() {
     const survivors = loadCure().filet?.survivants ?? [];
     if (id !== 'filet' && !finding) throw new Error(`Le défaut ${id} n'existe plus dans la dernière Cure : ce correctif ne peut plus être retenté.`);
     if (finding && ['corrigé', 'écarté'].includes(finding.etat)) return say(`=== Résultat : rien à faire ===\nCe défaut est déjà ${finding.etat}.`);
-    if (id === 'filet' && !survivors.length) return say('=== Résultat : rien à faire ===\nPlus aucun bug injecté à couvrir.');
-    task = finding ? findingTask(finding) : netTask(survivors);
+    if (id === 'filet' && !survivors.length && !MAP_ON) return say('=== Résultat : rien à faire ===\nPlus aucun bug injecté à couvrir.');
+    task = finding ? findingTask(finding) : searchTask(patch.title);
   } else if (target || cure === 'suivant') {
     const finding = target ?? nextFinding();
     if (!finding) return say('=== Résultat : rien à faire ===\nCure : plus aucun constat ouvert.');
     task = findingTask(finding);
   } else if (cure === 'filet') {
-    const survivors = openSurvivors();
-    if (!survivors.length) return say('=== Résultat : rien à faire ===\nCure : plus aucun bug injecté à couvrir, ou la mesure n\'est pas possible ici.');
-    task = netTask(survivors);
+    if (!MAP_ON && !openSurvivors().length) return say(NET_DONE);
+    task = searchTask();
   } else {
     if (forced) {
       index = TASKS.findIndex((t) => t.id === forced);
@@ -3088,6 +3362,25 @@ async function main() {
     if (stepCancellation.signal.aborted) return say('=== Résultat : étape passée ===');
     throw err;
   }
+  if (task.pick || (MAP_ON && !issueMode && task.area === 'tests' && !task.closed && task.scope !== 'report')) {
+    try {
+      if (task.pick) {
+        task = await task.pick();
+        if (!task) {
+          fs.rmSync(LOCK_FILE, { force: true });
+          return say(NET_DONE);
+        }
+      } else {
+        // Une passe ordinaire profite de la même carte : elle ne choisit plus sa fonction au hasard.
+        const zones = (await drawMap({}))?.zones.filter((z) => z.motif !== 'exécuté').slice(0, 5) ?? [];
+        if (zones.length) task = { ...task, focus: `${task.focus}\n\nAIM a lancé les tests du projet. Zones les plus exposées, à préférer, la première d'abord :\n${zones.map((z) => `- ${z.file}, lignes ${rangesText(z.lignes.slice(0, 8))}${z.fonctions.length ? ` (${z.fonctions.slice(0, 6).join(', ')})` : ''} : ${zoneReason[z.motif]}`).join('\n')}` };
+      }
+    } catch (err) {
+      fs.rmSync(LOCK_FILE, { force: true });
+      if (stepCancellation.signal.aborted) return say('=== Résultat : étape passée ===');
+      throw err;
+    }
+  }
   if (announceLate) announce();
 
   let startHead = git('rev-parse', 'HEAD').trim();
@@ -3118,7 +3411,7 @@ Traite uniquement l’issue #${task.issue} dans cette étape. L’orchestrateur 
 Si une décision humaine est indispensable, écris « QUESTION: » suivi de la question dans le fichier de résumé prévu à la règle 9 et arrête-toi.
 
 ` : '';
-    const prompt = direct + buildPrompt(task, issueMode || task.closed ? [] : knownFindings(), memory) + (previous ? retryContext(previous) : '');
+    const prompt = direct + buildPrompt(task, issueMode || (task.closed && !task.zone) ? [] : knownFindings(), memory) + (previous ? retryContext(previous) : '');
     const gitBefore = gitSnapshot();
     const code = await runClaude(prompt, logPath, { appendLog: !isFirstAttempt });
     const trapped = restoreGit(gitBefore);
@@ -3278,7 +3571,7 @@ ${failOutput}`);
           } else {
             // Le résumé est lu avant la relecture, qui ne doit pas pouvoir l'influencer.
             const summary = readSummary();
-            const checked = task.validate ? await task.validate(files) : { ok: true };
+            const checked = task.validate ? await task.validate(files, { canRetry }) : { ok: true };
             if (!checked.ok) return refuse(checked.reason, checked.output);
             proof = null;
             if (PROOF !== 'off' && !task.noProof && /^\W*(fix|security|hotfix)\b/i.test(summary) && files.some(isCode) && projectHasTests()) {
@@ -3553,7 +3846,7 @@ ${failOutput}`);
   }
   if (!DELIVERY) for (const [f, text] of unstable) addPending(`${UNSTABLE_TITLE}${f}`, `Ce test a échoué avec toute la suite, puis réussi sans que rien ait changé. Il fait perdre des essais aux corrections suivantes.\n\n\`\`\`\n${text}\n\`\`\``);
   try {
-    const numbers = task.closed && !unstable.size && !netReserve ? null : publishFindings(task);
+    const numbers = task.closed && !task.zone && !unstable.size && !netReserve ? null : publishFindings(task);
     // Ce correctif, retenté plus tard, fermera l'issue.
     const number = lostTitle && numbers?.get(titleKey(lostTitle));
     const metaFile = createdPatchIds.length ? path.join(PATCH_DIR, `${createdPatchIds.at(-1)}.json`) : null;

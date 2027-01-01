@@ -107,7 +107,7 @@ if (prompt.includes('passe inaperçue')) {
   assert.ok(filet.survivants.length && filet.survivants.every((m) => montres.has(m.line) && !temoins.has(m.line)));
   assert.deepEqual(filet.avant, { essayes: 9, attrapes: 0, aveugle: true });
 
-  const renfort = s.run(['--cure', 'filet']);
+  const renfort = s.run(['--cure', 'filet'], { AIM_CARTE: '0' });
   assert.equal(renfort.status, 0, renfort.out);
   const consigne = s.prompts().find((p) => p.includes('passe inaperçue'));
   for (const line of temoins) assert.ok(!consigne.includes(`src/calcul.mjs:${line} `), `ligne ${line} montrée`);

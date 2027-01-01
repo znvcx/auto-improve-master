@@ -80,7 +80,7 @@ test('tests renforcés : ce qui résiste passe après, puis n’est plus demand�
   const bugs = LIGNES.split('\n').flatMap((text, i) => [' > ', ' && '].map((from) => ({ file: 'src/calcul.mjs', index: `${FIXED}${LIGNES}`.indexOf(text) + text.indexOf(from), from, to: from === ' > ' ? ' >= ' : ' || ', line: i + 5, text })));
   const surplus = { ...bugs[0], index: FIXED.indexOf(' > '), line: 2, text: 'if (n > max) return max;' };
   s.write('.auto-improve/cure.json', JSON.stringify({ filet: { survivants: [...bugs, surplus] }, constats: [] }));
-  const step = () => s.run(['--cure', 'filet'], { AIM_MAX_RETRIES: '0' });
+  const step = () => s.run(['--cure', 'filet'], { AIM_MAX_RETRIES: '0', AIM_CARTE: '0' });
   step();
   assert.deepEqual(s.data('cure.json').filet.survivants.map((m) => m.tentatives ?? 0), [...bugs.map(() => 1), 0]);
   step();
