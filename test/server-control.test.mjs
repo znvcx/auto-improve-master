@@ -148,3 +148,38 @@ test('shutdownServer attend la sauvegarde asynchrone et arrête le battement SSE
   assert.equal(clearedCount, 1);
   assert.deepEqual(events, ['persistRun:done', 'allowSleep']);
 });
+
+test('stopActiveChild exécute taskkill en parallèle via runAsync sous Windows', async () => {
+  const calls = [];
+  const sigkills = [];
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const children = [
+    { pid: 101, kill: (sig) => sigkills.push([101, sig]) },
+    { pid: 202, kill: (sig) => sigkills.push([202, sig]) },
+    { pid: 303, kill: (sig) => sigkills.push([303, sig]) },
+  ];
+
+  await stopActiveChild(null, null, {
+    platform: 'win32',
+    activeChildren: children,
+    runSync: () => { throw new Error('runSync ne doit pas être appelé quand runAsync est fourni'); },
+    runAsync: async (cmd, args) => {
+      calls.push([cmd, args]);
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight -= 1;
+      return { status: args[1] === '202' ? 1 : 0 };
+    },
+  });
+
+  assert.equal(calls.length, 3);
+  assert.equal(maxConcurrent, 3);
+  assert.deepEqual(calls, [
+    ['taskkill', ['/pid', '101', '/t', '/f']],
+    ['taskkill', ['/pid', '202', '/t', '/f']],
+    ['taskkill', ['/pid', '303', '/t', '/f']],
+  ]);
+  assert.deepEqual(sigkills, [[202, 'SIGKILL']]);
+});

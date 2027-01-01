@@ -9,7 +9,7 @@ import { checkDeployment, deployGithubWorkflow, deployYnh } from './lib/deploy.m
 import { getAgyUsage, getAvailableModels } from './lib/agy-usage.mjs';
 import { getClaudeUsage } from './lib/claude-usage.mjs';
 import { getCodexUsage } from './lib/codex.mjs';
-import { mapLimit, runAsync, runSync, spawnStreaming } from './lib/exec.mjs';
+import { mapLimit, runAsync, spawnStreaming } from './lib/exec.mjs';
 import { ensureWorkBranch, validateCommitMessage, workBranch } from './lib/git.mjs';
 import { mergePr, runPrAudit } from './lib/github.mjs';
 import { runPrFix } from './lib/pr-fix.mjs';
@@ -494,11 +494,13 @@ function appendLog(stepId, chunk) {
   broadcast('log', { stepId, text });
 }
 
-function killChildProcess(child) {
+async function killChildProcess(child) {
   if (!child || !child.pid) return;
   if (process.platform === 'win32') {
-    const killed = runSync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
-    if (killed.status !== 0) child.kill('SIGKILL');
+    const killed = await runAsync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
+    if (killed.status !== 0) {
+      try { child.kill('SIGKILL'); } catch { /* déjà terminé */ }
+    }
   } else {
     try {
       if (prProcessGroups.has(child)) process.kill(-child.pid, 'SIGKILL');
@@ -2003,7 +2005,7 @@ async function handleRequest(req, res) {
       activeChildren: state.activeChildren.values(),
       activeStep: state.queue[state.activeStepIndex],
       activeSteps: runningStepsForCleanup(),
-      runSync,
+      runAsync,
       removeRunLock,
     });
   }
@@ -2148,7 +2150,7 @@ async function handleRequest(req, res) {
     }
     if (!step.skipRequested) {
       step.skipRequested = true;
-      if (step.kind === 'prs') killChildProcess(child);
+      if (step.kind === 'prs') await killChildProcess(child);
       else child.send('passer-etape', (error) => {
         if (error && step.status === 'running') {
           step.skipRequested = false;
@@ -2169,8 +2171,8 @@ async function handleRequest(req, res) {
       for (const step of activeSteps) {
         if (step.status === 'running') step.forceStopped = true;
       }
-      const children = new Set([...state.activeChildren.values(), ...(state.activeChild ? [state.activeChild] : [])]);
-      for (const child of children) killChildProcess(child);
+      const children = [...new Set([...state.activeChildren.values(), ...(state.activeChild ? [state.activeChild] : [])])];
+      await Promise.allSettled(children.map((child) => killChildProcess(child)));
       for (const activeStep of activeSteps) {
         if (activeStep?.projectPath && activeStep.kind !== 'prs' && activeStep.kind !== 'deploy') {
           await removeRunLock(activeStep.projectPath).catch((err) => {
