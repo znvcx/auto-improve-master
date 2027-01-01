@@ -481,3 +481,110 @@ test('evolution.js : cliquer sur un point ancien du graphique charge sa page et 
   assert.doesNotMatch(timelineEl.innerHTML, /data-evo-recent/);
   assert.doesNotMatch(recentEl.innerHTML, /data-evo-recent/);
 });
+
+test('evolution.js : cliquer sur la passe nº 1 fait défiler la liste sans faire défiler la modale', async () => {
+  const jsonlEntries = [];
+  for (let i = 1; i <= 220; i++) {
+    jsonlEntries.push({
+      id: `task-${i}`,
+      date: `2026-12-${String(Math.floor((i - 1) / 10) + 1).padStart(2, '0')}T${String(i % 24).padStart(2, '0')}:00:00.000Z`,
+      outcome: 'commit',
+      detail: `${String(i).padStart(7, '0')} feat: pass #${i}`,
+      tokens: 100,
+    });
+  }
+
+  const makeEl = (extra = {}) => {
+    const listeners = {};
+    return {
+      innerHTML: '',
+      textContent: '',
+      value: '',
+      dataset: {},
+      attributes: {},
+      showModal() {},
+      close() {},
+      setAttribute(k, v) { this.attributes[k] = v; },
+      addEventListener(type, fn) { (listeners[type] ??= []).push(fn); },
+      dispatch(type, event) { for (const fn of listeners[type] || []) fn(event); },
+      querySelectorAll() { return []; },
+      querySelector() { return null; },
+      ...extra,
+    };
+  };
+
+  let modalBodyScrolled = false;
+  const recentEl = makeEl();
+  const timelineEl = makeEl({
+    scrollTop: 0,
+    scrollTo({ top }) { this.scrollTop = top; },
+    getBoundingClientRect() { return { top: 400, bottom: 720 }; },
+  });
+  const titleEl = makeEl();
+  const evoBody = makeEl({
+    querySelector(sel) {
+      if (sel === '.evo-recent-bar') return recentEl;
+      if (sel === '.evo-timeline') return timelineEl;
+      if (sel === '.evo-log-head .evo-section-title') return titleEl;
+      const rowMatch = /^\[data-evo-row="(\d+)"\]$/.exec(sel);
+      if (rowMatch && (timelineEl.innerHTML || evoBody.innerHTML).includes(`data-evo-row="${rowMatch[1]}"`)) {
+        return {
+          getBoundingClientRect() { return { top: 1200, bottom: 1260 }; },
+          scrollIntoView() { modalBodyScrolled = true; },
+        };
+      }
+      return null;
+    },
+  });
+  const evoModal = makeEl();
+  const evoTitle = makeEl();
+  const evoSubtitle = makeEl();
+
+  const context = {
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    window: {},
+    esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+    fmtTokens: (n) => String(n),
+    document: {
+      getElementById(id) {
+        if (id === 'evolution-modal') return evoModal;
+        if (id === 'evolution-modal-title') return evoTitle;
+        if (id === 'evolution-modal-subtitle') return evoSubtitle;
+        if (id === 'evolution-modal-body') return evoBody;
+        return null;
+      },
+    },
+    async fetch(url) {
+      const u = new URL(url, 'http://localhost');
+      const limit = Number(u.searchParams.get('limit') || '100');
+      const offset = Number(u.searchParams.get('offset') || '0');
+      const filter = u.searchParams.get('filter') || 'all';
+      const q = u.searchParams.get('q') || '';
+      const timelineOnly = u.searchParams.get('timelineOnly') === '1';
+      const rawAroundPass = u.searchParams.get('aroundPass');
+      const aroundPass = rawAroundPass ? Number(rawAroundPass) : null;
+      const payload = {
+        project: { id: 'p1', name: 'Test', color: '#000' },
+        ...buildProjectEvolution({}, { jsonlEntries, limit, offset, filter, q, timelineOnly, aroundPass }),
+      };
+      return { ok: true, async json() { return payload; } };
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(new URL('../public/evolution.js', import.meta.url), 'utf8'), context);
+
+  await context.openEvolution('p1');
+  evoBody.dispatch('click', {
+    target: {
+      closest(sel) {
+        return sel === '[data-evo-pass]' ? { dataset: { evoPass: '1' } } : null;
+      },
+    },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(modalBodyScrolled, false);
+  assert.equal(timelineEl.scrollTop, 540);
+});

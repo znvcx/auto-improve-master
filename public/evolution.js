@@ -331,19 +331,41 @@ async function fetchEvolutionPage({ append = false, aroundPass = null } = {}) {
   }
 }
 
+function scrollEvolutionRow(row) {
+  if (!row) return;
+  const listEl = evoBody?.querySelector('.evo-timeline');
+  if (listEl && typeof listEl.scrollTo === 'function'
+    && typeof listEl.getBoundingClientRect === 'function'
+    && typeof row.getBoundingClientRect === 'function') {
+    const listRect = listEl.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const currentTop = listEl.scrollTop || 0;
+    if (rowRect.top < listRect.top) {
+      listEl.scrollTo({ top: Math.max(0, currentTop + (rowRect.top - listRect.top)), behavior: 'smooth' });
+    } else if (rowRect.bottom > listRect.bottom) {
+      listEl.scrollTo({ top: Math.max(0, currentTop + (rowRect.bottom - listRect.bottom)), behavior: 'smooth' });
+    }
+    return;
+  }
+  // Repli si l'environnement de test ne simule pas getBoundingClientRect/scrollTo.
+  if (typeof row.scrollIntoView === 'function') {
+    row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+}
+
 async function selectEvolutionPass(passNumber) {
   if (!Number.isFinite(passNumber)) return;
   evoSelectedPass = passNumber;
   renderEvolutionModal();
   const existingRow = evoBody?.querySelector(`[data-evo-row="${evoSelectedPass}"]`);
   if (existingRow) {
-    existingRow.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    scrollEvolutionRow(existingRow);
     return;
   }
   await fetchEvolutionPage({ append: false, aroundPass: evoSelectedPass });
   if (!evoBody || evoSelectedPass !== passNumber) return;
   const loadedRow = evoBody.querySelector(`[data-evo-row="${evoSelectedPass}"]`);
-  if (loadedRow) loadedRow.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (loadedRow) scrollEvolutionRow(loadedRow);
 }
 
 async function openEvolution(projectId) {
