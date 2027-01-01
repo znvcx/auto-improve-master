@@ -85,6 +85,12 @@ const STRICT_REVIEW = process.env.AIM_STRICT_REVIEW === '1' || CONFIG.strictRevi
 const CURE_ISSUES = (process.env.AIM_CURE_ISSUES ?? (CONFIG.cureIssues === false ? '0' : '1')) !== '0';
 const DISCREET_SECURITY = (process.env.AIM_SECURITE_DISCRETE ?? (CONFIG.securiteDiscrete === false ? '0' : '1')) !== '0';
 const RESERVES = process.env.AIM_RESERVES !== undefined ? process.env.AIM_RESERVES !== '0' : CONFIG.reserves !== false;
+// Un test qui échoue puis réussit sans que rien ait changé n'accuse pas la correction.
+const UNSTABLE_TESTS = (process.env.AIM_TESTS_INSTABLES ?? (CONFIG.testsInstables === false ? '0' : '1')) !== '0';
+// Secondes de tests après lesquelles la relecture commence sans attendre leur fin (0 : toujours après).
+const REVIEW_DURING_TESTS_MS = Math.max(0, Number(process.env.AIM_RELECTURE_PENDANT_TESTS ?? CONFIG.relecturePendantTests ?? 20) || 0) * 1000;
+// Premier refus du relecteur reçu au dernier essai : l'auteur peut encore y répondre une fois.
+const ANSWER_REVIEW = (process.env.AIM_ESSAI_APRES_RELECTURE ?? (CONFIG.essaiApresRelecture === false ? '0' : '1')) !== '0';
 const DIRECT_ISSUE_PROMPT = process.env.AIM_DIRECT_ISSUE_PROMPT || '';
 const stepCancellation = new AbortController();
 let stepCanBeCancelled = true;
@@ -763,6 +769,50 @@ async function runCheck(check, files) {
   return withTimeout(await spawnCheck(check.command, [], { shell: true, deadline }));
 }
 
+/** Fichiers de test cités comme fautifs par la sortie d'une suite (Node, Vitest, Jest, pytest). */
+function failingTests(output) {
+  const found = [...output.matchAll(/^(?:test at (.+?):\d+:\d+|\s*(?:FAIL|FAILED)\s+(\S+?\.(?:[cm]?[jt]sx?|py))(?=[\s:>]|$))/gm)]
+    .map((m) => path.relative(ROOT, path.resolve(ROOT, m[1] ?? m[2])).replaceAll('\\', '/'));
+  return [...new Set(found)].filter((f) => isTest(f) && fs.existsSync(path.join(ROOT, f)));
+}
+
+// Tests instables rencontrés pendant la passe : fichier → extrait de l'échec. Chacun reçoit son issue.
+const unstable = new Map();
+
+/**
+ * Une vérification vient d'échouer : est-ce la correction, ou un test instable ? Les tests fautifs sont relancés seuls
+ * (quelques secondes). S'ils réussissent, la vérification entière est refaite et c'est elle qui décide.
+ * Un test écrit ou modifié par l'auteur n'est jamais excusé : il revient vers lui avec l'explication.
+ */
+async function recheck(check, r, files) {
+  const output = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  if (!UNSTABLE_TESTS || r.timedOut || !check.command) return r;
+  const tests = failingTests(output);
+  if (!tests.length || !targetedCommands(tests)) return r;
+  say(`Échec de ${tests.join(', ')} : nouvel essai de ${tests.length > 1 ? 'ces tests seuls' : 'ce test seul'} …`);
+  if ((await runTests(tests, { timeoutMs: OWN_TESTS_TIMEOUT_MS }))?.status !== 0) return r;
+  const own = tests.filter((f) => files.includes(f));
+  if (own.length) return { ...r, stderr: `${r.stderr ?? ''}\n\n${own.join(', ')} réussit lancé seul, mais échoue avec toute la suite : ce test est instable (délai trop court, fichier partagé, nettoyage trop rapide). Rends-le fiable sans allonger les délais au hasard.\n` };
+  say('Ils réussissent seuls : la vérification est refaite en entier pour trancher.');
+  const again = await runCheck(check, files);
+  if (again.status !== 0) return again;
+  incidents.add('test-instable');
+  for (const f of tests) unstable.set(f, clip(output.slice(Math.max(0, output.indexOf('failing tests:'))), 1500));
+  say(`Test instable, sans rapport avec la correction : ${tests.join(', ')}.`);
+  return again;
+}
+
+/** Lance les vérifications dans l'ordre et s'arrête à la première en échec ; null si toutes réussissent. */
+async function runChecks(checks, files) {
+  for (const check of checks) {
+    say(`Vérification : ${check.label} …`);
+    const r = await recheck(check, await runCheck(check, files), files);
+    stepCancellation.signal.throwIfAborted();
+    if (r.status !== 0) return { label: check.label, output: `${r.stdout ?? ''}${r.stderr ?? ''}`, timedOut: Boolean(r.timedOut) };
+  }
+  return null;
+}
+
 function changedFiles() {
   const tokens = git('status', '--porcelain', '-z', '--untracked-files=all').split('\0').filter(Boolean);
   const files = [];
@@ -859,14 +909,17 @@ ${patch.diff.slice(0, 14000)}${TEST_FIRST}`;
 }
 
 // Contre-expertise : un autre modèle relit le diff, en lecture seule, avant le commit.
-async function reviewDiff(task, logPath, previous = null, proof = null, lastTry = false) {
+/** `testsRunning` : promesse des vérifications en cours, quand la relecture n'attend pas leur fin. */
+async function reviewDiff(task, logPath, previous = null, proof = null, lastTry = false, testsRunning = null) {
   const before = workingDiff();
   // Le diff entier est à sa disposition : dans la consigne s'il y tient, sinon dans un fichier (agy reçoit tout en argument).
   const diffLimit = REVIEWER === 'agy' ? 20_000 : 200_000;
   const diffFile = path.join(DIR, 'relecture.diff');
   if (before.length > diffLimit) fs.writeFileSync(diffFile, before);
   const author = { provider: PROVIDER, model: MODEL };
-  const checksDone = CONFIG.checks?.length
+  const checksDone = testsRunning
+    ? ` Les vérifications automatiques du projet (${CONFIG.checks.map((c) => c.label).join(', ')}) tournent en ce moment et leur résultat est traité à part : ne t'en occupe pas.`
+    : CONFIG.checks?.length
     ? ` Les vérifications automatiques du projet (${CONFIG.checks.map((c) => c.label).join(', ')}) ont DÉJÀ réussi hors bac à sable.`
     : '';
   // agy sans interface refuse toute commande et s'arrête alors sans réponse : pas de verdict.
@@ -906,7 +959,9 @@ ${before.slice(0, diffLimit)}${before.length > diffLimit ? '\n[suite du diff : l
       answer = '';
       say(`\nContre-expertise par ${PROVIDER_NAMES[PROVIDER]} (${MODEL})${attempt > 1 ? ', nouvel essai' : ''} …`);
       const code = await runClaude(prompt, logPath, { readOnly: true, onText: (t) => { answer += t; } });
-      if (workingDiff() !== before) return { ok: false, reason: 'Le relecteur a modifié des fichiers', output: answer };
+      // Des tests encore en cours peuvent créer des fichiers : on compare une fois qu'ils ont fini.
+      if (testsRunning) await testsRunning;
+      if (workingDiff() !== before) return { ok: false, reason: 'Le relecteur a modifié des fichiers', output: answer, touched: true };
       if (code !== 0 && lastQuota) {
         quotaHit = { provider: PROVIDER, message: lastQuota };
         return { ok: false, quota: true, reason: 'Quota du relecteur épuisé', output: answer };
@@ -1075,7 +1130,7 @@ function publishFindings(task) {
   say(`Constats à publier en issues GitHub : ${blocks.length}.`);
   const failed = [];
   for (const b of blocks) {
-    const security = task.area === 'sécurité' || SECURITY_RE.test(`${b.title}\n${b.body}`);
+    const security = task.sensitive || task.area === 'sécurité' || SECURITY_RE.test(`${b.title}\n${b.body}`);
     const done = createIssue({ title: b.title, body: b.body, origin: `tâche ${task.id}`, security });
     if (done.error !== undefined) failed.push(b);
     else if (done.number) numbers.set(titleKey(b.title), done.number);
@@ -1962,11 +2017,13 @@ async function proveFix(files) {
   const tests = files.filter((f) => isTest(f) && CODE_RE.test(f) && fs.existsSync(path.join(ROOT, f)));
   if (!tests.length) return { status: 'absente', tests };
   say(`Preuve : ${tests.join(', ')} sans la correction …`);
-  const before = await withOldSources(files, () => runTests(tests));
+  // Quelques tests seuls ne durent pas aussi longtemps que toute la suite : un test bloqué est coupé plus tôt.
+  const limit = { timeoutMs: targetedCommands(tests) ? OWN_TESTS_TIMEOUT_MS : CHECK_TIMEOUT_MS };
+  const before = await withOldSources(files, () => runTests(tests, limit));
   if (!before || before.timedOut) return { status: 'indeterminee', tests };
   if (before.status === 0) return { status: 'inutile', tests };
   // Le même lancement, avec la correction : s'il échoue aussi, l'échec précédent ne prouvait rien.
-  const after = await runTests(tests);
+  const after = await runTests(tests, limit);
   return { status: after?.status === 0 ? 'prouvee' : 'indeterminee', tests };
 }
 
@@ -2969,7 +3026,8 @@ async function main() {
   let guardKnown = null;
   let reserveLeft = '';
 
-  const attempt = async (previous, canRetry, isFirstAttempt = false) => {
+  // `canAnswer` : un refus du relecteur peut encore être corrigé, même si c'était le dernier essai prévu.
+  const attempt = async (previous, canRetry, isFirstAttempt = false, canAnswer = canRetry) => {
     finalReviewVerdict = null;
     fs.rmSync(SUMMARY_FILE, { force: true });
     const direct = issueMode && DIRECT_ISSUE_PROMPT
@@ -3002,16 +3060,17 @@ Si une décision humaine est indispensable, écris « QUESTION: » suivi de la q
     say('');
     // Garde le travail refusé. Si une nouvelle tentative est permise, conserve les fichiers en place (réparation rapide)
     // sauf si des fichiers protégés ont été touchés ou si la réparation sur place est désactivée.
-    const refuse = (reason, output = '', { forceRollback = false } = {}) => {
+    const refuse = (reason, output = '', { forceRollback = false, byReview = false } = {}) => {
+      const again = canRetry || (byReview && canAnswer);
       detail = `${reason} : retour arrière.`;
       const id = savePatch(task, detail, output);
       if (id) createdPatchIds.push(id);
       learn(task, reason, output);
       const lesson = lessonFrom(task, reason, output);
       if (lesson) newLessons.push(lesson);
-      const keepInPlace = Boolean(canRetry && id && !forceRollback && KEEP_WORKTREE_ON_RETRY);
+      const keepInPlace = Boolean(again && id && !forceRollback && KEEP_WORKTREE_ON_RETRY);
       if (!keepInPlace) rollback(startHead);
-      return canRetry && id ? { ...loadPatch(id), inPlace: keepInPlace } : undefined;
+      return again && id ? { ...loadPatch(id), inPlace: keepInPlace, byReview } : undefined;
     };
 
     if (trapped.length) {
@@ -3073,32 +3132,23 @@ Si une décision humaine est indispensable, écris « QUESTION: » suivi de la q
           ].filter(Boolean).join(' et ');
           return refuse(`Changement trop gros (${lines} lignes, ${files.length} fichiers)`, `Limites : ${limitsDesc}. Réduis le changement à l'essentiel.`);
         } else {
-          let failed = null;
-          let failOutput = '';
-          let timedOut = false;
-          for (const check of activeChecks()) {
-            say(`Vérification : ${check.label} …`);
-            const r = await runCheck(check, files);
-            stepCancellation.signal.throwIfAborted();
-            if (r.status !== 0) {
-              failed = check.label;
-              failOutput = `${r.stdout ?? ''}${r.stderr ?? ''}`;
-              timedOut = Boolean(r.timedOut);
-              break;
-            }
-          }
-          if (failed) {
+          const guarded = (GUARD === 'toujours' || (GUARD === 'cure' && task.finding)) && !task.noProof && files.some(isCode) && projectHasTests();
+          // Tests longs et relecture avancent ensemble. Pas quand le gardien ou une tâche échange les fichiers pendant ce temps.
+          const together = Boolean(REVIEWER && REVIEW_DURING_TESTS_MS && !guarded && !task.validate);
+          const quick = activeChecks().filter((c) => !together || !c.command);
+          const long = activeChecks().filter((c) => !quick.includes(c));
+          const failure = (f, review = '') => {
+            const { label: failed, output: failOutput, timedOut } = f;
             fs.appendFileSync(logPath, `
 
 --- ${failed} ${timedOut ? 'bloquée (délai dépassé)' : 'en échec'} : retour arrière.
 ${failOutput}`);
             if (timedOut) {
               // Ses propres tests se bloquent-ils aussi, lancés seuls ? L'auteur peut alors les réparer.
-              const own = files.filter((f) => isTest(f) && CODE_RE.test(f) && fs.existsSync(path.join(ROOT, f)));
-              if (own.length && targetedCommands(own) && (await runTests(own, { timeoutMs: OWN_TESTS_TIMEOUT_MS }))?.timedOut) {
+              if (f.ownStuck) {
+                const own = f.ownStuck;
                 return refuse('Tests qui ne se terminent pas', `${own.join(', ')} : lancés seuls, ces tests ne finissent pas. Un serveur, une minuterie ou un processus reste sans doute ouvert. Ferme tout à la fin de chaque test, ou teste la fonction directement.`);
               }
-              stepCancellation.signal.throwIfAborted();
               // Sinon, une vérification bloquée ne dit rien du correctif : on le garde, sans seconde tentative.
               const reason = `${failed} : délai dépassé`;
               detail = `${reason} : retour arrière.`;
@@ -3107,7 +3157,22 @@ ${failOutput}`);
               rollback(startHead);
               return undefined;
             }
+            // Les deux motifs partent ensemble : l'auteur les corrige en un seul essai.
+            if (review) return refuse(`${failed} en échec, et changement refusé par la contre-expertise`, `${failOutput.slice(-1900)}\n\nRelecture :\n${review}`, { byReview: true });
             return refuse(`${failed} en échec`, failOutput);
+          };
+          const check = async (list) => {
+            const f = await runChecks(list, files);
+            if (f?.timedOut) {
+              const own = files.filter((x) => isTest(x) && CODE_RE.test(x) && fs.existsSync(path.join(ROOT, x)));
+              if (own.length && targetedCommands(own) && (await runTests(own, { timeoutMs: OWN_TESTS_TIMEOUT_MS }))?.timedOut) f.ownStuck = own;
+              stepCancellation.signal.throwIfAborted();
+            }
+            return f;
+          };
+          const early = await check(quick);
+          if (early) {
+            return failure(early);
           } else {
             // Le résumé est lu avant la relecture, qui ne doit pas pouvoir l'influencer.
             const summary = readSummary();
@@ -3126,7 +3191,7 @@ ${failOutput}`);
               }
             }
             let guardNote = '';
-            if ((GUARD === 'toujours' || (GUARD === 'cure' && task.finding)) && !task.noProof && files.some(isCode) && projectHasTests()) {
+            if (guarded) {
               // Sans relecteur, personne d'autre ne verrait un écart introduit par la réparation : il cherche à chaque fois.
               const guard = guardKnown && REVIEWER
                 ? (guardKnown.length ? await guardBehavior(task, files, logPath, guardKnown) : { status: 'stable', found: [] })
@@ -3156,7 +3221,32 @@ ${failOutput}`);
                 guardNote = [guardNote, `Comportement modifié, vérifié par le gardien : ${list}`].filter(Boolean).join('\n');
               } else if (!minor.length) say(`Gardien : ${{ stable: 'aucun autre comportement modifié.', impossible: 'vérification impossible sur ce projet.', indetermine: 'pas de réponse exploitable.' }[guard.status]}`);
             }
-            const review = REVIEWER ? await reviewDiff(task, logPath, previous, proof, !canRetry) : { ok: true };
+            const relire = (running = null) => reviewDiff(task, logPath, previous, proof, !canAnswer, running);
+            let late = null;
+            let review;
+            if (long.length) {
+              let ended = false;
+              let crash = null;
+              const running = check(long).catch((err) => { crash = err; return null; }).finally(() => { ended = true; });
+              let timer;
+              late = await Promise.race([running, new Promise((resolve) => { timer = setTimeout(resolve, REVIEW_DURING_TESTS_MS, null); })]);
+              clearTimeout(timer);
+              if (!ended) {
+                const content = () => files.map((f) => { try { return fs.readFileSync(path.join(ROOT, f), 'base64'); } catch { return ''; } }).join('\n');
+                const written = content();
+                // Même si la relecture tombe en panne, les tests ne doivent pas continuer derrière elle.
+                try { review = await relire(running); } finally { late = await running; }
+                // Les tests ont laissé des fichiers, sans toucher au travail relu : la relecture est refaite avec eux, comme d'habitude.
+                if (review.touched && !crash && !late && content() === written) review = null;
+              }
+              if (crash) throw crash;
+              stepCancellation.signal.throwIfAborted();
+              if (late && !review?.quota) {
+                const said = review && !review.ok && review.diff ? review.output.slice(Math.max(0, review.output.search(/VERDICT\s*:\s*REJET(?![\s\S]*VERDICT\s*:)/i))).slice(0, 1500) : '';
+                return failure(late, said);
+              }
+            }
+            review ??= REVIEWER ? await relire() : { ok: true };
             stepCancellation.signal.throwIfAborted();
             finalReviewVerdict = review.verdict ?? null;
             if (review.quota) {
@@ -3165,7 +3255,7 @@ ${failOutput}`);
               rollback(startHead);
             } else if (!review.ok) {
               // Seul un vrai rejet est renvoyé à l'auteur ; une relecture sans verdict ne l'est pas.
-              const next = refuse(review.reason, review.output, { forceRollback: !review.diff });
+              const next = refuse(review.reason, review.output, { forceRollback: !review.diff, byReview: Boolean(review.diff) });
               if (review.diff) return next;
             } else {
             const lines0 = summary.split('\n');
@@ -3237,18 +3327,19 @@ ${failOutput}`);
     stepCancellation.signal.throwIfAborted();
     if (!stopped && !quotaHit) {
       let currentPatch = patch ?? autoPatch;
-      for (let retryIdx = 0; retryIdx <= MAX_RETRIES; retryIdx++) {
+      // Les essais pris par des tests en échec ne privent pas l'auteur de répondre à son premier refus de relecture.
+      let answered = !ANSWER_REVIEW || MAX_RETRIES === 0;
+      for (let retryIdx = 0; ; retryIdx++) {
         const canRetry = retryIdx < MAX_RETRIES;
-        rejected = await attempt(currentPatch, canRetry, retryIdx === 0);
+        rejected = await attempt(currentPatch, canRetry, retryIdx === 0, canRetry || (retryIdx === MAX_RETRIES && !answered));
+        if (rejected?.byReview) answered = true;
         if (!rejected || quotaHit || outcome === 'commit' || outcome === 'livré') break;
         if (tokensSpent()) {
-          if (canRetry) {
-            incidents.add('plafond-tokens');
-            say(`Plafond de tokens atteint (${freshTokens.toLocaleString('fr-FR')} hors cache) : pas de nouvelle tentative.`);
-          }
+          incidents.add('plafond-tokens');
+          say(`Plafond de tokens atteint (${freshTokens.toLocaleString('fr-FR')} hors cache) : pas de nouvelle tentative.`);
           break;
         }
-        say(`Nouvelle tentative${rejected.inPlace ? ' (réparation rapide sur place)' : ''} (${retryIdx + 1}/${MAX_RETRIES}) …`);
+        say(`Nouvelle tentative${rejected.inPlace ? ' (réparation rapide sur place)' : ''} (${canRetry ? `${retryIdx + 1}/${MAX_RETRIES}` : 'en réponse à la relecture'}) …`);
         currentPatch = rejected;
       }
       if (outcome !== 'commit') rollback(startHead);
@@ -3295,9 +3386,11 @@ ${failOutput}`);
     lostTitle = clip(subject.replace(/^[^:]*:\s*/, ''), 140);
     addPending(lostTitle, `${readSummary().split('\n').slice(1).join('\n').trim()}\n\nUne correction a été écrite, mais refusée : ${detail} Elle est gardée dans « Correctifs refusés ».`);
   }
-  if (ownFinding && reserveLeft) addPending(`Suite de « ${clip(task.title, 110)} »`, reserveLeft);
+  // Le titre dit le problème restant ; d'où il vient est dans le texte.
+  if (ownFinding && reserveLeft) addPending(reserveLeft.split(/(?<=[.!?])\s/)[0], `${reserveLeft}\n\nRelevé par le relecteur pendant : ${task.title}`);
+  if (!DELIVERY) for (const [f, text] of unstable) addPending(`Test instable : ${f}`, `Ce test a échoué avec toute la suite, puis réussi sans que rien ait changé. Il fait perdre des essais aux corrections suivantes.\n\n\`\`\`\n${text}\n\`\`\``);
   try {
-    const numbers = task.closed ? null : publishFindings(task);
+    const numbers = task.closed && !unstable.size ? null : publishFindings(task);
     // Ce correctif, retenté plus tard, fermera l'issue.
     const number = lostTitle && numbers?.get(titleKey(lostTitle));
     const metaFile = createdPatchIds.length ? path.join(PATCH_DIR, `${createdPatchIds.at(-1)}.json`) : null;

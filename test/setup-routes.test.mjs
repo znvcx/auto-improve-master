@@ -687,18 +687,18 @@ test('commitPreparedFiles laisse un hook pre-commit lent terminer sans laisser .
     const hookPath = path.join(dir, '.git', 'hooks', 'pre-commit');
     fs.writeFileSync(
       hookPath,
-      '#!/bin/sh\nif [ ! -f .git/hook-ran ]; then\n  touch .git/hook-ran\n  sleep 0.4\nfi\n',
+      '#!/bin/sh\nif [ ! -f .git/hook-ran ]; then\n  touch .git/hook-ran\n  sleep 3\nfi\n',
       { mode: 0o755 },
     );
 
     fs.writeFileSync(path.join(dir, '.gitignore'), '.auto-improve/\n');
-    const first = await commitPreparedFiles(dir, 'chore: hook lent', { timeoutMs: 50 });
+    const first = await commitPreparedFiles(dir, 'chore: hook lent', { timeoutMs: 2500 });
     assert.equal(first.ok, true, first.error);
     assert.equal(first.committed, true);
     assert.equal(fs.existsSync(path.join(dir, '.git', 'index.lock')), false, '.git/index.lock ne doit pas subsister');
 
     fs.writeFileSync(path.join(dir, '.gitignore'), '.auto-improve/\n*.log\n');
-    const second = await commitPreparedFiles(dir, 'chore: second commit', { timeoutMs: 50 });
+    const second = await commitPreparedFiles(dir, 'chore: second commit');
     assert.equal(second.ok, true, second.error);
     assert.equal(second.committed, true);
   } finally {

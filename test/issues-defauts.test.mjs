@@ -89,8 +89,8 @@ test('passe normale : la remarque du relecteur devient une issue', (t) => {
   const s = project(t, `if (prompt.startsWith('Tu relis')) say('VERDICT: RESERVE\\nPROBLÈME : un plafond négatif reste accepté.'); else { ${FIX} }`);
   const r = s.go(['--review', 'claude']);
   assert.equal(r.status, 0, r.out);
-  assert.deepEqual(s.issues().map((i) => i.title), ['Suite de « Essai »']);
-  assert.match(s.issues()[0].body, /plafond négatif/);
+  assert.deepEqual(s.issues().map((i) => i.title), ['un plafond négatif reste accepté.']);
+  assert.match(s.issues()[0].body, /plafond négatif[\s\S]*pendant : Essai/);
 });
 
 test('GitHub en panne : la Cure continue, et les défauts sont publiés à l’étape suivante', (t) => {
