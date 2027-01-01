@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { inferYunohostSuggestions, testSshConnection, writeEnvValues } from '../lib/setup.mjs';
 import { handleSetupRoute } from '../lib/setup-routes.mjs';
 import { prepareProjectFiles, upsertProjectEntry } from '../lib/onboard.mjs';
@@ -455,4 +457,139 @@ test('l’assistant de configuration envoie le jeton d’administration saisi da
   await post('/api/setup/env', {});
   assert.deepEqual(calls, [['/api/setup/env', 'jeton']]);
   assert.match(read('setup.js'), /\/api\/setup\/browse\?\$\{q\}`, \{ headers: adminTokenHeader\(\) \}/);
+});
+
+test('upsertProjectEntry et spreadProjectColorsFile sérialisent les écritures concurrentes inter-processus', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-concurrent-'));
+  const sigDir = path.join(dir, 'sig');
+  fs.mkdirSync(sigDir);
+  try {
+    const projectsFile = path.join(dir, 'projects.json');
+    upsertProjectEntry(projectsFile, { id: 'p0', path: path.join(dir, 'p0'), name: 'P0', color: '#38bdf8' });
+    const onboardUrl = pathToFileURL(path.join(import.meta.dirname, '..', 'lib', 'onboard.mjs')).href;
+    const goFile = path.join(sigDir, 'go');
+
+    const runWorker = (idx, body) => new Promise((resolve, reject) => {
+      const readyFile = path.join(sigDir, `ready-${idx}`);
+      const script = [
+        `import fs from 'node:fs';`,
+        `import { upsertProjectEntry, spreadProjectColorsFile } from ${JSON.stringify(onboardUrl)};`,
+        `const wait = new Int32Array(new SharedArrayBuffer(4));`,
+        `fs.writeFileSync(${JSON.stringify(readyFile)}, '1');`,
+        `while (!fs.existsSync(${JSON.stringify(goFile)})) Atomics.wait(wait, 0, 0, 2);`,
+        body,
+      ].join('\n');
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      let stderr = '';
+      child.stderr.on('data', (chunk) => { stderr += chunk; });
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, stderr }));
+    });
+
+    const workers = [];
+    for (let i = 1; i <= 5; i += 1) {
+      const projPath = path.join(dir, `p${i}`);
+      workers.push(runWorker(
+        i,
+        `upsertProjectEntry(${JSON.stringify(projectsFile)}, { id: 'p${i}', path: ${JSON.stringify(projPath)}, name: 'P${i}' }, { autoColor: true });`,
+      ));
+    }
+    workers.push(runWorker(6, `spreadProjectColorsFile(${JSON.stringify(projectsFile)});`));
+
+    // Attend que tous les processus soient prêts puis les libère simultanément.
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const readyCount = fs.readdirSync(sigDir).filter((f) => f.startsWith('ready-')).length;
+      if (readyCount === 6) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    fs.writeFileSync(goFile, '1');
+
+    const results = await Promise.all(workers);
+    for (const r of results) {
+      assert.equal(r.code, 0, `Un processus a échoué : ${r.stderr}`);
+    }
+
+    const list = JSON.parse(fs.readFileSync(projectsFile, 'utf8'));
+    const ids = list.map((p) => p.id).sort();
+    assert.deepEqual(ids, ['p0', 'p1', 'p2', 'p3', 'p4', 'p5']);
+    const leftover = fs.readdirSync(dir).filter((f) => f !== 'projects.json' && f !== 'sig');
+    assert.deepEqual(leftover, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('upsertProjectEntry attend la libération d’un verrou ancien sans écraser un rééquilibrage en cours', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-stale-lock-'));
+  try {
+    const projectsFile = path.join(dir, 'projects.json');
+    upsertProjectEntry(projectsFile, { id: 'p0', path: path.join(dir, 'p0'), name: 'P0', color: '#38bdf8' });
+    const onboardUrl = pathToFileURL(path.join(import.meta.dirname, '..', 'lib', 'onboard.mjs')).href;
+    const pausedFile = path.join(dir, 'paused');
+    const resumeFile = path.join(dir, 'resume');
+    const addedFile = path.join(dir, 'added');
+
+    const spawnScript = (script) => new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      let stderr = '';
+      child.stderr.on('data', (chunk) => { stderr += chunk; });
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, stderr }));
+    });
+
+    const rebalancePromise = spawnScript([
+      `import fs from 'node:fs';`,
+      `const origReadFileSync = fs.readFileSync;`,
+      `fs.readFileSync = function patchedRead(target, ...rest) {`,
+      `  const res = origReadFileSync.call(this, target, ...rest);`,
+      `  if (target === ${JSON.stringify(projectsFile)}) {`,
+      `    fs.writeFileSync(${JSON.stringify(pausedFile)}, '1');`,
+      `    const wait = new Int32Array(new SharedArrayBuffer(4));`,
+      `    while (!fs.existsSync(${JSON.stringify(resumeFile)})) Atomics.wait(wait, 0, 0, 10);`,
+      `  }`,
+      `  return res;`,
+      `};`,
+      `const { spreadProjectColorsFile } = await import(${JSON.stringify(onboardUrl)});`,
+      `spreadProjectColorsFile(${JSON.stringify(projectsFile)});`,
+    ].join('\n'));
+
+    const deadline = Date.now() + 5000;
+    while (!fs.existsSync(pausedFile)) {
+      if (Date.now() > deadline) throw new Error('Le rééquilibrage ne s’est pas mis en pause.');
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    // Antidate le verrou de 60 s pour simuler une suspension prolongée du détenteur.
+    const lockFile = `${projectsFile}.lock`;
+    const past = new Date(Date.now() - 60_000);
+    fs.utimesSync(lockFile, past, past);
+
+    const addPromise = spawnScript([
+      `import fs from 'node:fs';`,
+      `import { upsertProjectEntry } from ${JSON.stringify(onboardUrl)};`,
+      `upsertProjectEntry(${JSON.stringify(projectsFile)}, { id: 'p1', path: ${JSON.stringify(path.join(dir, 'p1'))}, name: 'P1' }, { autoColor: true });`,
+      `fs.writeFileSync(${JSON.stringify(addedFile)}, '1');`,
+    ].join('\n'));
+
+    // L'ajout doit rester bloqué tant que le verrou est détenu.
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(fs.existsSync(addedFile), false, 'L’ajout ne doit pas contourner un verrou encore détenu');
+
+    fs.writeFileSync(resumeFile, '1');
+    const [rebalanceRes, addRes] = await Promise.all([rebalancePromise, addPromise]);
+    assert.equal(rebalanceRes.code, 0, `Rééquilibrage en échec : ${rebalanceRes.stderr}`);
+    assert.equal(addRes.code, 0, `Ajout en échec : ${addRes.stderr}`);
+
+    const list = JSON.parse(fs.readFileSync(projectsFile, 'utf8'));
+    assert.deepEqual(list.map((p) => p.id).sort(), ['p0', 'p1']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
