@@ -216,7 +216,7 @@ test('essaim : le correctif refusé dans un atelier est conservé dans le projet
   const s = repo(t, "fs.writeFileSync('src/calcul.mjs', 'export const casse = ;\\n'); resume('fix(calcul): essai');");
   s.write('.auto-improve/cure.json', JSON.stringify({ debut: 'x', constats: [constat('c1')] }));
   const r = s.run(['--agents', '1', '--provider', 'claude'], { AIM_MAX_RETRIES: '0' }, ESSAIM);
-  assert.match(r.out, /0 correction\(s\) intégrée\(s\) sur 1/, r.out);
+  assert.match(r.out, /0 correction\(s\) intégrée\(s\) sur 1\. En échec : « Défaut c1 » \(.+\)\./, r.out);
   const id = r.out.match(/patches\/([\w-]+)\.patch/)[1];
   assert.match(s.read(`.auto-improve/patches/${id}.patch`), /export const casse/);
   assert.equal(s.data(`patches/${id}.json`).taskId, 'cure-c1');

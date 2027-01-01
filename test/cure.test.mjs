@@ -311,6 +311,10 @@ test('relecture : une réserve garde la correction et devient un défaut à trai
   assert.match(s.git('log', '-1', '--format=%B'), /Réserve du relecteur : Un plafond négatif/);
   assert.match(s.prompts().at(-1), /C'est le dernier essai/);
 
+  const mixed = run('audit', { AVIS: 'VERDICT: RESERVE\nLe plafond est bien appliqué (src/calcul.mjs:1).\n\nPROBLÈME : un plafond négatif reste accepté (src/calcul.mjs:2).' });
+  assert.equal(mixed.constats[1].probleme, 'un plafond négatif reste accepté (src/calcul.mjs:2).', 'ce qui marche n’est pas un défaut');
+  assert.equal(mixed.constats[1].fichier, 'src/calcul.mjs:2');
+
   assert.equal(run('réserve').constats.length, 1, 'pas de réserve en chaîne');
   const refus = run('audit', { AVIS: 'VERDICT: REJET\nLe plafond perd des données.' });
   assert.equal(refus.constats[0].etat, 'ouvert', 'un rejet reste un rejet');

@@ -147,6 +147,7 @@ async function main() {
   if (others.length) console.log(`Essaim de ${others.length} agent(s) : ${others.map((j) => j.c.titre).join(' ; ')}.`);
 
   const shops = [];
+  const shared = [];
   try {
     for (const job of jobs) {
       // Le premier atelier vérifie que les tests passent hors du dossier du projet ; les autres sont identiques.
@@ -166,10 +167,22 @@ async function main() {
     const active = jobs.filter((j) => j.dir);
     // Le plafond de tokens restant est partagé entre les agents.
     const share = Math.floor((Number(process.env.AIM_TOKENS_MAX) || 0) / Math.max(1, active.length));
+    const ledger = path.join(root, '.auto-improve', `tokens-${process.pid}`);
+    const ledgerFile = (i) => path.join(ledger, `agent-${i + 1}.json`);
+    if (share) {
+      fs.mkdirSync(ledger, { recursive: true });
+      shared.push(ledger);
+      active.forEach((_, i) => fs.writeFileSync(ledgerFile(i), '{"frais":0,"fini":false}'));
+    }
+    // Un agent terminé libère ce qu'il n'a pas dépensé.
+    const release = (i) => {
+      if (!share) return;
+      try { fs.writeFileSync(ledgerFile(i), JSON.stringify({ ...JSON.parse(fs.readFileSync(ledgerFile(i), 'utf8')), fini: true })); } catch { /* sa part reste comptée en entier */ }
+    };
     await Promise.all(active.map((job, i) => run(job.dir, ['--cible', '.auto-improve/cible.json', ...engineArgs(job.p)], {
       tag: job.tournoi ? job.p : `agent ${i + 1}`,
-      env: { AIM_BRANCH: 'HEAD', AIM_BASELINE: '0', AIM_LIVRAISON: job.out, AIM_TOKENS_MAX: share ? String(share) : '', AIM_DIRECT_ISSUE_PROMPT: '' },
-    })));
+      env: { AIM_BRANCH: 'HEAD', AIM_BASELINE: '0', AIM_LIVRAISON: job.out, AIM_TOKENS_MAX: share ? String(share) : '', AIM_TOKENS_COMMUN: share ? ledgerFile(i) : '', AIM_DIRECT_ISSUE_PROMPT: '' },
+    }).then(() => release(i))));
     // Travail interrompu (quota, étape passée) : gardé lui aussi, avant que les ateliers soient effacés.
     for (const job of active) {
       try { keepRefused(job.dir, root, 'sauvegardes'); } catch (err) { console.log(`[avertissement] Travail interrompu non conservé : ${err.message}`); }
@@ -205,24 +218,27 @@ async function main() {
     const order = [...(champion ? [champion] : []), ...delivered.filter((d) => !d.job.tournoi), ...losers];
 
     const outcomes = [];
+    const missed = [];
     for (const d of order) {
       const lost = losers.includes(d);
       const r = await run(root, ['--integrer', d.job.out, ...(lost ? ['--perdant'] : [])], { tag: 'intégration' });
       const outcome = r.text.match(/^=== Résultat : (.+) ===\s*$/m)?.[1] ?? 'échec';
       outcomes.push(outcome);
+      const reason = r.text.match(/^Erreur : (.+)$/m)?.[1] ?? r.text.match(/^=== Résultat : .+ ===\s*\n(.+)$/m)?.[1] ?? 'Intégration impossible.';
+      if (!lost && outcome === 'échec') missed.push(`« ${d.job.c.titre} » (${reason.replace(/ : retour arrière\.$|\.$/, '')})`);
       if (lost || outcome === 'commit' || d.result.entry.outcome !== 'livré') continue;
       try {
-        const reason = r.text.match(/^Erreur : (.+)$/m)?.[1] ?? r.text.match(/^=== Résultat : .+ ===\s*\n(.+)$/m)?.[1] ?? 'Intégration impossible.';
         const id = keepDelivered(d.job.out, root, { constat: d.job.c, provider: d.job.p, model: d.job.p === provider ? option('model') ?? null : null, reason });
         console.log(`Correction non intégrée, conservée : .auto-improve/patches/${id}.patch`);
       } catch (err) { console.log(`[avertissement] Correction non conservée : ${err.message}`); }
     }
     const count = (o) => outcomes.filter((x) => x === o).length;
-    const detail = `${count('commit')} correction(s) intégrée(s) sur ${new Set(active.map((j) => j.c.id)).size}${count('conflit') ? `, ${count('conflit')} en conflit (à refaire)` : ''}${count('rien à faire') ? `, ${count('rien à faire')} défaut(s) écarté(s)` : ''}.`;
+    const detail = `${count('commit')} correction(s) intégrée(s) sur ${new Set(active.map((j) => j.c.id)).size}${count('conflit') ? `, ${count('conflit')} en conflit (à refaire)` : ''}${count('rien à faire') ? `, ${count('rien à faire')} défaut(s) écarté(s)` : ''}.${missed.length ? ` En échec : ${missed.join(' ; ')}.` : ''}`;
     if (count('commit')) return finish('commit', detail);
     if (count('quota épuisé')) return finish('quota épuisé', detail);
     return finish(count('rien à faire') || count('conflit') ? 'rien à faire' : 'échec', detail);
   } finally {
+    for (const dir of shared) fs.rmSync(dir, { recursive: true, force: true });
     for (const dir of shops) await run(root, ['--atelier', dir], { quiet: true });
   }
 }

@@ -99,6 +99,24 @@ test('gardien : un très long test ne cache pas l’écart à l’auteur', (t) =
   assert.equal(s.read('.auto-improve/gardien-1.txt'), long[0].test);
 });
 
+test('plafond de tokens : un agent ne dépasse sa part que si un autre a fini sans tout dépenser', (t) => {
+  const spend = "console.log(JSON.stringify({ type: 'result', modelUsage: { sonnet: { inputTokens: 700, outputTokens: 100, cacheReadInputTokens: 9000 } } }));";
+  const run = (fini) => {
+    const s = repo(t, `if (prompt.includes('tentative précédente')) { ${save('src/calcul.mjs', FIXED)} } else { ${save('src/calcul.mjs', 'export const casse = ;')} }
+${save('test/calcul.test.mjs', GOOD_TEST)} resume(${FIX}); ${spend}`);
+    s.write('.auto-improve/parts/agent-1.json', '{"frais":0,"fini":false}');
+    s.write('.auto-improve/parts/agent-2.json', JSON.stringify({ frais: 100, fini }));
+    return { s, r: s.run([], { AIM_TOKENS_MAX: '500', AIM_TOKENS_COMMUN: path.join(s.dir, '.auto-improve', 'parts', 'agent-1.json') }) };
+  };
+  const free = run(true);
+  assert.match(free.r.out, /Résultat : commit/);
+  assert.equal(free.s.data('parts/agent-1.json').frais, 1600);
+  const busy = run(false);
+  assert.match(busy.r.out, /Plafond de tokens atteint/);
+  assert.deepEqual(busy.s.data('state.json').history.at(-1).incidents, ['plafond-tokens']);
+  assert.equal(busy.s.data('state.json').history.at(-1).frais, 800);
+});
+
 test('gardien muet : la passe continue, et l’historique garde l’ennui, le moteur et la durée', (t) => {
   const s = repo(t, `if (prompt.includes('GARDIEN DES COMPORTEMENTS')) say('Je ne sais pas.');
 else { ${save('src/calcul.mjs', FIXED)} ${save('test/calcul.test.mjs', GOOD_TEST)} resume(${FIX}); }`);

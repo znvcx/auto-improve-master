@@ -47,6 +47,13 @@ test('bilan : une cause réglée disparaît des répétitions, puis revient si e
   assert.equal(causesToExplain(back).length, 1, 'le diagnostic d’avant la correction ne vaut plus');
 });
 
+test('bilan : les tokens hors cache l’emportent, et un historique ancien est dit approximatif', () => {
+  const only = (...entries) => buildBilan([{ id: 'a', name: 'A', entries }], { now: NOW }).total;
+  const fresh = pass('x', 'commit', 1, { tokens: 1000, frais: 50 });
+  assert.deepEqual([only(fresh).jetons, only(fresh).approximatif], [50, false]);
+  assert.deepEqual([only(fresh, refus(1)).jetons, only(fresh, refus(1)).approximatif], [150, true]);
+});
+
 test('bilan : une note des tests calculée sur trop peu de bugs est signalée', () => {
   const cure = (essayes) => ({ fin: at(1), constats: [{ etat: 'corrigé' }, { etat: 'ouvert' }], filet: { avant: null, apres: { essayes, attrapes: 1 } } });
   const { cures } = buildBilan([{ id: 'a', name: 'A', cure: cure(5) }, { id: 'b', name: 'B', cure: cure(30) }], { now: NOW });

@@ -61,7 +61,8 @@
       <p>${c.corriges} défaut${s(c.corriges)} corrigé${s(c.corriges)}, ${c.restants} à traiter.${c.avant?.essayes && c.apres?.essayes ? ` Bugs injectés attrapés par les tests : ${pct(c.avant.attrapes, c.avant.essayes)} avant, ${pct(c.apres.attrapes, c.apres.essayes)} après.` : ''}</p>
       ${c.fragile ? `<p class="muted">Note peu fiable : ${c.apres.essayes} bug${s(c.apres.essayes)} essayé${s(c.apres.essayes)} seulement.</p>` : ''}
     </article>`).join('');
-    body.innerHTML = `<p class="cure-lead"><b>${t.commits} passe${s(t.commits)} réussie${s(t.commits)} sur ${t.passes}</b>, ${t.echecs} échec${s(t.echecs)}, ${t.rien} sans rien à faire. ${pct(t.jetonsPerdus, t.jetons)} des tokens ont servi à des passes perdues.</p>
+    body.innerHTML = `<p class="cure-lead"><b>${t.commits} passe${s(t.commits)} réussie${s(t.commits)} sur ${t.passes}</b>, ${t.echecs} échec${s(t.echecs)}, ${t.rien} sans rien à faire. ${t.approximatif ? 'Environ ' : ''}${pct(t.jetonsPerdus, t.jetons)} des tokens ont servi à des passes perdues.</p>
+      ${t.approximatif ? '<p class="muted">Estimation : les passes anciennes comptent les tokens différemment selon le moteur.</p>' : ''}
       ${error ? `<p class="flag-bad" role="alert">${esc(error)}</p>` : ''}
       <h3>Échecs qui reviennent (${active.length})</h3>${explain}
       ${active.length ? active.map(causeCard).join('') : '<p class="muted">Aucune cause ne se répète.</p>'}

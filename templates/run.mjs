@@ -329,7 +329,22 @@ function emitUsage(entries) {
     const cached = e.cacheReadTokens || 0;
     return n + (total >= cached + (e.inputTokens || 0) + (e.outputTokens || 0) ? total - cached : total);
   }, 0);
+  if (TOKENS_SHARED) try { writeJson(TOKENS_SHARED, { frais: freshTokens, fini: false }); } catch { /* le partage est un confort : sa panne ne coûte rien */ }
   process.stdout.write(`\n__AIM_USAGE__ ${JSON.stringify({ entries })}\n`);
+}
+
+/** Plafond atteint ? Un agent qui a fini sous sa part laisse le reste aux autres agents de la vague. */
+function tokensSpent() {
+  if (!TOKEN_CAP || freshTokens < TOKEN_CAP) return false;
+  if (!TOKENS_SHARED) return true;
+  const dir = path.dirname(TOKENS_SHARED);
+  const names = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')) : [];
+  const others = names.filter((f) => f !== path.basename(TOKENS_SHARED)).reduce((n, f) => {
+    const other = readJson(path.join(dir, f), {});
+    const used = Number(other?.frais) || 0;
+    return n + (other?.fini ? used : Math.max(used, TOKEN_CAP));
+  }, 0);
+  return freshTokens >= TOKEN_CAP * names.length - others;
 }
 
 function extractUsageEntries(evt) {
@@ -868,7 +883,7 @@ async function reviewDiff(task, logPath, previous = null, proof = null, lastTry 
     : "Sois pragmatique et rapide : n'émets « VERDICT: REJET » QUE pour un bug avéré, une régression certaine, une faille de sécurité concrète ou une perte de données introduits par ce diff. N'émets JAMAIS de rejet pour : couverture de tests jugée partielle, cas supplémentaires dans d'autres modules, style, nommage, micro-optimisation, cas préexistant hors des lignes modifiées, situation rare qui demande plusieurs circonstances improbables à la fois (sauf perte de données, faille ou risque pour le matériel : signale-la dans l'explication et accepte), ou erreur liée au bac à sable en lecture seule.";
   const reserves = RESERVES && !task.sensitive;
   const reserveNote = reserves
-    ? `\nTroisième réponse possible, « VERDICT: RESERVE » : l'objectif est atteint et il reste un problème réel mais secondaire (rare, gênant sans gravité). Le changement est accepté et ce problème sera traité à part : décris-le en une à trois phrases, avec fichier:ligne. Jamais de réserve pour une perte de données, une faille, un risque matériel, un plantage ou une régression en usage courant : c'est un rejet.${lastTry ? '\nC\'est le dernier essai : un rejet jette tout ce travail et laisse le défaut d\'origine en place. Si le changement corrige ce défaut et que ce qui reste est moins grave que lui, réponds « VERDICT: RESERVE ».' : ''}`
+    ? `\nTroisième réponse possible, « VERDICT: RESERVE » : l'objectif est atteint et il reste un problème réel mais secondaire (rare, gênant sans gravité). Le changement est accepté et ce problème sera traité à part : écris alors une ligne « PROBLÈME : » suivie de ce seul problème, en une à trois phrases, avec fichier:ligne, sans y mêler ce qui fonctionne. Jamais de réserve pour une perte de données, une faille, un risque matériel, un plantage ou une régression en usage courant : c'est un rejet.${lastTry ? '\nC\'est le dernier essai : un rejet jette tout ce travail et laisse le défaut d\'origine en place. Si le changement corrige ce défaut et que ce qui reste est moins grave que lui, réponds « VERDICT: RESERVE ».' : ''}`
     : '';
   const prompt = `Tu relis un changement proposé par un autre modèle sur ${CONFIG.name}, avant son commit. Ne modifie aucun fichier.${noShell}${tools}
 Objectif annoncé : ${task.title}${details ? `\nContexte et consignes de la tâche :\n${details}` : ''}${retryNote}
@@ -896,7 +911,9 @@ ${before.slice(0, diffLimit)}${before.length > diffLimit ? '\n[suite du diff : l
       const verdict = [...answer.matchAll(/^\W*VERDICT\s*:\s*(OK|REJET|R[EÉ]SERVE)/gim)].at(-1)?.[1]?.toUpperCase().replace('É', 'E');
       if (code === 0 && verdict === 'OK') return { ok: true, verdict: 'acceptée' };
       if (code === 0 && verdict === 'RESERVE') {
-        const text = answer.split(/^\W*VERDICT\s*:\s*R[EÉ]SERVE/gim).at(-1).replace(/^\W+/, '').trim();
+        const after = answer.split(/^\W*VERDICT\s*:\s*R[EÉ]SERVE/gim).at(-1);
+        // Seul le problème devient un défaut à traiter : le reste de la réponse raconte souvent ce qui marche.
+        const text = (after.match(/^\W*PROBL[EÈ]ME\s*:([\s\S]+)/im)?.[1] ?? after).replace(/^\W+/, '').trim();
         // Une réserve muette ou interdite ici ne vaut ni accord ni refus : la relecture est refaite.
         if (reserves && text) return { ok: true, verdict: 'acceptée', reserve: clip(text, 900), warning: `Réserve du relecteur : ${clip(text, 500)}` };
       }
@@ -1706,6 +1723,8 @@ const REST = switchOn('AIM_REPOS', CONFIG.repos);
 const EXTRA_RULE = (process.env.AIM_CONSIGNE ?? '').trim().slice(0, 2000);
 // Dossier où déposer le travail au lieu de le commiter : une passe d'essaim travaille dans un atelier, l'intégration vient après.
 const DELIVERY = process.env.AIM_LIVRAISON || '';
+// Consommation de cet agent, lisible par les autres agents de la même vague.
+const TOKENS_SHARED = process.env.AIM_TOKENS_COMMUN || '';
 // Gemini enfermé dans le bac à sable du système (voir agyIsolation).
 const ISOLATION = (process.env.AIM_ISOLATION ?? (CONFIG.isolation === false ? '0' : '1')) !== '0';
 // Gardien des comportements : off, cure (corrections d'une Cure) ou toujours.
@@ -2806,7 +2825,7 @@ async function main() {
     if (phase) {
       const done = cure === 'audit' ? await cureAudit(state) : await cureReport();
       if (quotaHit) process.stdout.write(`\n__AIM_QUOTA__ ${JSON.stringify(quotaHit)}\n`);
-      recordEntry(state, { id: task.id, date: new Date().toISOString(), outcome: done.outcome, detail: done.detail, tokens: tokensUsed, interrupted: false, dureeMs: Math.round(process.uptime() * 1000), ...(quotaHit ? { quota: true } : {}) });
+      recordEntry(state, { id: task.id, date: new Date().toISOString(), outcome: done.outcome, detail: done.detail, tokens: tokensUsed, frais: freshTokens, interrupted: false, dureeMs: Math.round(process.uptime() * 1000), ...(quotaHit ? { quota: true } : {}) });
       saveState(state);
       fs.rmSync(LOCK_FILE, { force: true });
       say(`\n=== Résultat : ${done.outcome} ===\n${done.detail}`);
@@ -3107,7 +3126,7 @@ ${failOutput}`);
         const canRetry = retryIdx < MAX_RETRIES;
         rejected = await attempt(currentPatch, canRetry, retryIdx === 0);
         if (!rejected || quotaHit || outcome === 'commit' || outcome === 'livré') break;
-        if (TOKEN_CAP && freshTokens >= TOKEN_CAP) {
+        if (tokensSpent()) {
           if (canRetry) {
             incidents.add('plafond-tokens');
             say(`Plafond de tokens atteint (${freshTokens.toLocaleString('fr-FR')} hors cache) : pas de nouvelle tentative.`);
@@ -3194,7 +3213,7 @@ ${failOutput}`);
   // Le pipeline raconte le résultat sur l'issue (sauf quota : la tâche sera refaite).
   if (pipelineMeta && !stopped && !quotaHit) postComment(task.issue, resultComment(outcome, detail));
   const entry = {
-    id: task.id, date: new Date().toISOString(), outcome, detail, tokens: tokensUsed, interrupted,
+    id: task.id, date: new Date().toISOString(), outcome, detail, tokens: tokensUsed, frais: freshTokens, interrupted,
     moteur: `${PROVIDER}:${MODEL}`, ...(REVIEWER ? { relecteur: `${REVIEWER}:${REVIEW_MODEL}` } : {}), dureeMs: Math.round(process.uptime() * 1000),
     ...(incidents.size ? { incidents: [...incidents] } : {}),
     ...(quotaHit ? { quota: true } : {}),
