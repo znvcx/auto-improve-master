@@ -766,7 +766,10 @@ async function runCheck(check, files) {
     }
     return { status: 0 };
   }
-  return withTimeout(await spawnCheck(check.command, [], { shell: true, deadline }));
+  const started = Date.now();
+  const r = await spawnCheck(check.command, [], { shell: true, deadline });
+  if (r.status === 0) checkTimes.set(check.label, Date.now() - started);
+  return withTimeout(r);
 }
 
 /** Fichiers de test cités comme fautifs par la sortie d'une suite (Node, Vitest, Jest, pytest). */
@@ -855,7 +858,7 @@ function writeWorkingDiff(file) {
 }
 
 // Met le travail refusé de côté avant le retour arrière, pour le relire ou le retenter.
-function savePatch(task, reason, output = '') {
+function savePatch(task, reason, output = '', refusals = []) {
   try {
     const diff = workingDiff();
     if (!diff.trim()) return false;
@@ -865,6 +868,7 @@ function savePatch(task, reason, output = '') {
     const meta = {
       id, taskId: task.id, issue: task.issue ?? null, title: task.title, date: new Date().toISOString(),
       reason, output: output.slice(-4000), provider: PROVIDER, model: MODEL,
+      ...(refusals.length ? { refus: refusals.slice(-6) } : {}),
     };
     fs.writeFileSync(path.join(PATCH_DIR, `${id}.json`), `${JSON.stringify(meta, null, 2)}\n`);
     const old = fs.readdirSync(PATCH_DIR).filter((f) => f.endsWith('.json')).sort().slice(0, -MAX_PATCHES);
@@ -894,17 +898,42 @@ function removePatch(id) {
 
 const TEST_FIRST = '\n\nSi le refus décrit un scénario, transforme-le d\'abord en test qui échoue, puis corrige.';
 
+/** Le verdict seul, sans le récit ni les commandes qui le précèdent ; vide s'il n'y en a pas. */
+function verdictText(output, max = 2400) {
+  const at = [...String(output ?? '').matchAll(/^\W*VERDICT\s*:/gim)].at(-1)?.index;
+  return at === undefined ? '' : clip(String(output).slice(at), max);
+}
+
+/** Tous les refus du relecteur sur ce travail, du plus ancien au plus récent (un ancien correctif n'a gardé que le dernier). */
+const refusalsOf = (patch) => patch?.refus ?? [verdictText(patch?.output)].filter(Boolean);
+
+/** Refus plus anciens que le dernier motif : sans ce rappel, un point déjà relevé se perd et coûte un essai de plus. */
+function olderRefusals(patch) {
+  const older = refusalsOf(patch).filter((r) => !String(patch.output ?? '').includes(r.slice(0, 200)));
+  return older.length ? `\nRefus plus anciens du relecteur sur ce même travail (chacun doit être corrigé et le rester) :\n${older.map((r) => `- ${clip(r.replace(/^\W*VERDICT\s*:\s*\w+\W*/i, ''), 900)}`).join('\n')}\n` : '';
+}
+
+/** Remet un correctif refusé dans les fichiers : l'auteur repart de tout son travail, pas d'un extrait du diff. */
+function applyPatch(patch) {
+  const file = path.join(PATCH_DIR, `${patch.id}.patch`);
+  const applied = spawnSync('git', ['apply', '--3way', '--index', '--whitespace=nowarn', file], { cwd: ROOT, encoding: 'utf8', windowsHide: true });
+  // Le dépôt est propre à ce moment : un correctif qui ne s'applique plus ne laisse aucune trace.
+  if (applied.status !== 0) git('reset', '--hard', '-q', 'HEAD');
+  else git('reset', '-q');
+  return applied.status === 0;
+}
+
 // Ajoute à la consigne ce qui a fait échouer la tentative précédente (tailles bornées : agy passe tout en argument).
 function retryContext(patch) {
   if (patch.inPlace) {
     return `\n\nRÉPARATION RAPIDE SUR PLACE : tes modifications précédentes sont DÉJÀ présentes dans les fichiers du dépôt. Ne recommence PAS tout depuis zéro !
 La tentative précédente a été refusée : ${patch.reason}
-${patch.output ? `Sortie de la vérification ou de la relecture (fin) :\n${patch.output.slice(-3500)}\n` : ''}Corrige uniquement la cause précise de ce refus directement dans les fichiers déjà modifiés, mets à jour ${path.relative(ROOT, SUMMARY_FILE).replaceAll('\\', '/')}, puis termine sans élargir le périmètre.
+${patch.output ? `Sortie de la vérification ou de la relecture (fin) :\n${patch.output.slice(-4000)}\n` : ''}${olderRefusals(patch)}Corrige uniquement ${refusalsOf(patch).length ? 'les causes précises de ces refus' : 'la cause précise de ce refus'} directement dans les fichiers déjà modifiés, mets à jour ${path.relative(ROOT, SUMMARY_FILE).replaceAll('\\', '/')}, puis termine sans élargir le périmètre.
 Diff actuellement appliqué dans le dépôt (pour repère immédiat) :
 ${patch.diff.slice(0, 14000)}${TEST_FIRST}`;
   }
   return `\n\nUne tentative précédente a été refusée : ${patch.reason}
-${patch.output ? `Sortie de la vérification ou de la relecture (fin) :\n${patch.output.slice(-3000)}\n` : ''}Diff refusé (il n'est PAS appliqué ; reprends ce qui est juste et corrige la cause du refus) :
+${patch.output ? `Sortie de la vérification ou de la relecture (fin) :\n${patch.output.slice(-4000)}\n` : ''}${olderRefusals(patch)}Diff refusé (il n'est PAS appliqué ; reprends ce qui est juste et corrige la cause du refus) :
 ${patch.diff.slice(0, 14000)}${TEST_FIRST}`;
 }
 
@@ -933,7 +962,7 @@ async function reviewDiff(task, logPath, previous = null, proof = null, lastTry 
       : '';
   const details = clip(task.focus, 3500);
   const retryNote = previous?.reason
-    ? `\nCeci est une NOUVELLE TENTATIVE après un refus précédent : ${previous.reason}${previous.output ? `\nMotif du refus précédent :\n${clip(previous.output, 1200)}` : ''}\nVérifie d'abord si le problème signalé est corrigé. S'il est résolu et qu'aucun bug grave ou faille de sécurité n'a été introduit, réponds « VERDICT: OK » sans ajouter de nouvelles exigences. Un autre problème ne justifie un rejet que si une personne le rencontrerait en usage courant, ou s'il perd des données ou ouvre une faille. Sinon, accepte et signale-le dans l'explication.`
+    ? `\nCeci est une NOUVELLE TENTATIVE après un refus précédent : ${previous.reason}${previous.output ? `\nMotif du refus précédent :\n${verdictText(previous.output) || previous.output.slice(-1200)}` : ''}${olderRefusals(previous)}\nVérifie d'abord si chaque problème signalé est corrigé. S'ils sont résolus et qu'aucun bug grave ou faille de sécurité n'a été introduit, réponds « VERDICT: OK » sans ajouter de nouvelles exigences. Un autre problème ne justifie un rejet que si une personne le rencontrerait en usage courant, ou s'il perd des données ou ouvre une faille. Sinon, accepte et signale-le dans l'explication.`
     : '';
   const policy = STRICT_REVIEW
     ? "Refuse seulement pour un problème réel et vérifié introduit par le diff : bug, régression, faille de sécurité, perte de données, ou changement contraire à l'objectif. Ne refuse pas pour du style, des espaces, un cas préexistant hors périmètre (sauf si l'objectif demande de le corriger), ni une hypothèse purement théorique sans impact concret."
@@ -945,9 +974,10 @@ async function reviewDiff(task, logPath, previous = null, proof = null, lastTry 
   const prompt = `Tu relis un changement proposé par un autre modèle sur ${CONFIG.name}, avant son commit. Ne modifie aucun fichier.${noShell}${tools}
 Objectif annoncé : ${task.title}${details ? `\nContexte et consignes de la tâche :\n${details}` : ''}${retryNote}
 ${policy}${reserveNote}
-Ta RÉPONSE FINALE (ton dernier message) commence par une ligne exactement « VERDICT: OK »${reserves ? ', « VERDICT: RESERVE »' : ''} ou « VERDICT: REJET », puis au plus cinq lignes d'explication. N'écris aucun autre message de verdict avant elle.
+Ta RÉPONSE FINALE (ton dernier message) commence par une ligne exactement « VERDICT: OK »${reserves ? ', « VERDICT: RESERVE »' : ''} ou « VERDICT: REJET », puis au plus cinq lignes d'explication (par problème, en cas de rejet). N'écris aucun autre message de verdict avant elle.
 Cherche d'abord à casser ce changement : prends le scénario le plus dangereux qu'il touche et suis-le dans le code. Cite-le avec fichier:ligne, même si tu acceptes.
-En cas de rejet, donne le scénario précis (entrée ou suite d'actions, résultat obtenu, résultat attendu) pour que l'auteur puisse en faire un test, puis une correction concrète et minimale du seul problème vérifié.${proof ? `\nPreuve par le test : ${PROOF_TEXT[proof.status]}.` : ''}
+Avant de rejeter, parcours tout le diff et cite en une seule fois TOUS les problèmes qui justifient un rejet, numérotés, quatre au plus : un problème gardé pour la relecture suivante coûte un essai entier. Une correction que tu proposes ne doit pas créer elle-même un nouveau problème.
+En cas de rejet, donne pour chacun le scénario précis (entrée ou suite d'actions, résultat obtenu, résultat attendu) pour que l'auteur puisse en faire un test, puis une correction concrète et minimale des seuls problèmes vérifiés.${proof ? `\nPreuve par le test : ${PROOF_TEXT[proof.status]}.` : ''}
 
 ${before.slice(0, diffLimit)}${before.length > diffLimit ? '\n[suite du diff : lis le fichier .auto-improve/relecture.diff en entier avant de conclure]' : ''}`;
   PROVIDER = REVIEWER;
@@ -1075,6 +1105,16 @@ function openIssueSession() {
   return issueSession;
 }
 
+/** Chemins de cet ordinateur (dossier du projet, dossier personnel) : ils n'ont rien à faire dans une issue. */
+function hidePaths(text) {
+  let out = text;
+  for (const [dir, short] of [[ROOT, '.'], [os.homedir(), '~']]) {
+    const re = dir.split(/[\\/]+/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\\\/]+');
+    out = out.replace(new RegExp(`${re}(?![\\w-])`, 'gi'), short);
+  }
+  return out;
+}
+
 /** Crée l'issue, ou retrouve celle qui porte déjà ce titre (ouverte seulement si `openOnly`). Rend { number, known }, ou { error }. */
 function createIssue({ title, body, origin, security = false, openOnly = false }) {
   const session = openIssueSession();
@@ -1094,7 +1134,7 @@ function createIssue({ title, body, origin, security = false, openOnly = false }
     return { number: twin.number ?? null, known: true };
   }
   // Un « @nom » cité dans du code ne doit notifier personne.
-  const quiet = (text) => text.replace(/@(?=[\w-])/g, '@\u200b');
+  const quiet = (text) => hidePaths(text).replace(/@(?=[\w-])/g, '@\u200b');
   fs.writeFileSync(ISSUE_BODY_FILE, `${quiet(shownBody)}\n\n---\nConsigné automatiquement par scripts/auto-improve/run.mjs (${origin}).\n`);
   const r = gh(['issue', 'create', '--title', quiet(shownTitle), '--body-file', ISSUE_BODY_FILE, '--label', Object.keys(ISSUE_LABELS).join(',')]);
   fs.rmSync(ISSUE_BODY_FILE, { force: true });
@@ -1115,6 +1155,8 @@ function privateIssue(title) {
   return ref ? readJson(PRIVATE_FILE, {})?.[ref] ?? null : null;
 }
 
+const UNSTABLE_TITLE = 'Test instable : ';
+
 /** Ajoute un défaut à la liste des constats à publier en issues. */
 function addPending(title, body) {
   const before = fs.existsSync(PENDING_FILE) ? fs.readFileSync(PENDING_FILE, 'utf8').trimEnd() : '';
@@ -1130,7 +1172,8 @@ function publishFindings(task) {
   say(`Constats à publier en issues GitHub : ${blocks.length}.`);
   const failed = [];
   for (const b of blocks) {
-    const security = task.sensitive || task.area === 'sécurité' || SECURITY_RE.test(`${b.title}\n${b.body}`);
+    // Un test instable n'est pas une faille, même rencontré en corrigeant une faille.
+    const security = !b.title.startsWith(UNSTABLE_TITLE) && (task.sensitive || task.area === 'sécurité' || SECURITY_RE.test(`${b.title}\n${b.body}`));
     const done = createIssue({ title: b.title, body: b.body, origin: `tâche ${task.id}`, security });
     if (done.error !== undefined) failed.push(b);
     else if (done.number) numbers.set(titleKey(b.title), done.number);
@@ -1913,8 +1956,12 @@ const projectHasTests = () => (hasTestsMemo ??= trackedFiles().some((f) => isTes
 // ── Base saine : les vérifications doivent réussir AVANT la passe, sinon l'IA serait accusée d'une panne déjà là.
 const checksKey = () => createHash('sha256').update(JSON.stringify(CONFIG.checks ?? [])).digest('hex').slice(0, 12);
 
+// Durée de chaque vérification réussie pendant cette passe : ce que dure la suite quand tout va bien.
+const checkTimes = new Map();
+const suiteTime = () => [...checkTimes.values()].reduce((n, ms) => n + ms, 0) || Number(readJson(BASELINE_FILE)?.duree) || 0;
+
 function markBaseline(ok, tries = 0) {
-  writeJson(BASELINE_FILE, { head: git('rev-parse', 'HEAD').trim(), key: checksKey(), ok, essais: tries });
+  writeJson(BASELINE_FILE, { head: git('rev-parse', 'HEAD').trim(), key: checksKey(), ok, essais: tries, duree: suiteTime() });
 }
 
 async function checkBaseline() {
@@ -3060,10 +3107,10 @@ Si une décision humaine est indispensable, écris « QUESTION: » suivi de la q
     say('');
     // Garde le travail refusé. Si une nouvelle tentative est permise, conserve les fichiers en place (réparation rapide)
     // sauf si des fichiers protégés ont été touchés ou si la réparation sur place est désactivée.
-    const refuse = (reason, output = '', { forceRollback = false, byReview = false } = {}) => {
+    const refuse = (reason, output = '', { forceRollback = false, byReview = false, said = '' } = {}) => {
       const again = canRetry || (byReview && canAnswer);
       detail = `${reason} : retour arrière.`;
-      const id = savePatch(task, detail, output);
+      const id = savePatch(task, detail, output, [...refusalsOf(previous), said].filter(Boolean));
       if (id) createdPatchIds.push(id);
       learn(task, reason, output);
       const lesson = lessonFrom(task, reason, output);
@@ -3137,6 +3184,11 @@ Si une décision humaine est indispensable, écris « QUESTION: » suivi de la q
           const together = Boolean(REVIEWER && REVIEW_DURING_TESTS_MS && !guarded && !task.validate);
           const quick = activeChecks().filter((c) => !together || !c.command);
           const long = activeChecks().filter((c) => !quick.includes(c));
+          const stuckTests = (own, review = '') => refuse(
+            `Tests qui ne se terminent pas${review ? ', et changement refusé par la contre-expertise' : ''}`,
+            `${own.join(', ')} : lancés seuls, ces tests ne finissent pas. Un serveur, une minuterie ou un processus reste sans doute ouvert, ou une attente n'aboutit jamais. Ferme tout à la fin de chaque test, ou teste la fonction directement.${review ? `\n\nRelecture :\n${review}` : ''}`,
+            { byReview: Boolean(review), said: review },
+          );
           const failure = (f, review = '') => {
             const { label: failed, output: failOutput, timedOut } = f;
             fs.appendFileSync(logPath, `
@@ -3145,31 +3197,38 @@ Si une décision humaine est indispensable, écris « QUESTION: » suivi de la q
 ${failOutput}`);
             if (timedOut) {
               // Ses propres tests se bloquent-ils aussi, lancés seuls ? L'auteur peut alors les réparer.
-              if (f.ownStuck) {
-                const own = f.ownStuck;
-                return refuse('Tests qui ne se terminent pas', `${own.join(', ')} : lancés seuls, ces tests ne finissent pas. Un serveur, une minuterie ou un processus reste sans doute ouvert. Ferme tout à la fin de chaque test, ou teste la fonction directement.`);
-              }
+              if (f.ownStuck) return stuckTests(f.ownStuck, review);
               // Sinon, une vérification bloquée ne dit rien du correctif : on le garde, sans seconde tentative.
               const reason = `${failed} : délai dépassé`;
               detail = `${reason} : retour arrière.`;
-              const id = savePatch(task, detail, failOutput);
+              const id = savePatch(task, detail, failOutput, [...refusalsOf(previous), review].filter(Boolean));
               if (id) createdPatchIds.push(id);
               rollback(startHead);
               return undefined;
             }
             // Les deux motifs partent ensemble : l'auteur les corrige en un seul essai.
-            if (review) return refuse(`${failed} en échec, et changement refusé par la contre-expertise`, `${failOutput.slice(-1900)}\n\nRelecture :\n${review}`, { byReview: true });
+            if (review) return refuse(`${failed} en échec, et changement refusé par la contre-expertise`, `${failOutput.slice(-1500)}\n\nRelecture :\n${review}`, { byReview: true, said: review });
             return refuse(`${failed} en échec`, failOutput);
           };
+          const own = files.filter((x) => isTest(x) && CODE_RE.test(x) && fs.existsSync(path.join(ROOT, x)));
           const check = async (list) => {
             const f = await runChecks(list, files);
             if (f?.timedOut) {
-              const own = files.filter((x) => isTest(x) && CODE_RE.test(x) && fs.existsSync(path.join(ROOT, x)));
               if (own.length && targetedCommands(own) && (await runTests(own, { timeoutMs: OWN_TESTS_TIMEOUT_MS }))?.timedOut) f.ownStuck = own;
               stepCancellation.signal.throwIfAborted();
             }
             return f;
           };
+          // Un test écrit par l'auteur qui ne finit jamais bloquerait toute la suite jusqu'au délai : il est essayé seul avant.
+          // Seul, il ne dure pas deux fois plus longtemps que la suite entière.
+          const ownNeverEnds = async () => {
+            if (!own.length || !suiteTime() || !targetedCommands(own)) return false;
+            say(`Essai des tests modifiés seuls : ${own.join(', ')} …`);
+            const alone = await runTests(own, { timeoutMs: Math.min(CHECK_TIMEOUT_MS, Math.max(OWN_TESTS_TIMEOUT_MS, 2 * suiteTime())) });
+            stepCancellation.signal.throwIfAborted();
+            return Boolean(alone?.timedOut);
+          };
+          if (quick.some((c) => c.command) && await ownNeverEnds()) return stuckTests(own);
           const early = await check(quick);
           if (early) {
             return failure(early);
@@ -3221,6 +3280,7 @@ ${failOutput}`);
                 guardNote = [guardNote, `Comportement modifié, vérifié par le gardien : ${list}`].filter(Boolean).join('\n');
               } else if (!minor.length) say(`Gardien : ${{ stable: 'aucun autre comportement modifié.', impossible: 'vérification impossible sur ce projet.', indetermine: 'pas de réponse exploitable.' }[guard.status]}`);
             }
+            if (long.length && proof?.status !== 'prouvee' && await ownNeverEnds()) return stuckTests(own);
             const relire = (running = null) => reviewDiff(task, logPath, previous, proof, !canAnswer, running);
             let late = null;
             let review;
@@ -3242,7 +3302,7 @@ ${failOutput}`);
               if (crash) throw crash;
               stepCancellation.signal.throwIfAborted();
               if (late && !review?.quota) {
-                const said = review && !review.ok && review.diff ? review.output.slice(Math.max(0, review.output.search(/VERDICT\s*:\s*REJET(?![\s\S]*VERDICT\s*:)/i))).slice(0, 1500) : '';
+                const said = review && !review.ok && review.diff ? verdictText(review.output) : '';
                 return failure(late, said);
               }
             }
@@ -3255,7 +3315,8 @@ ${failOutput}`);
               rollback(startHead);
             } else if (!review.ok) {
               // Seul un vrai rejet est renvoyé à l'auteur ; une relecture sans verdict ne l'est pas.
-              const next = refuse(review.reason, review.output, { forceRollback: !review.diff, byReview: Boolean(review.diff) });
+              const said = review.diff ? verdictText(review.output) : '';
+              const next = refuse(review.reason, said || review.output, { forceRollback: !review.diff, byReview: Boolean(review.diff), said });
               if (review.diff) return next;
             } else {
             const lines0 = summary.split('\n');
@@ -3327,6 +3388,10 @@ ${failOutput}`);
     stepCancellation.signal.throwIfAborted();
     if (!stopped && !quotaHit) {
       let currentPatch = patch ?? autoPatch;
+      if (currentPatch && KEEP_WORKTREE_ON_RETRY && applyPatch(currentPatch)) {
+        say('Le correctif refusé est remis en place : la passe repart de lui.');
+        currentPatch = { ...currentPatch, inPlace: true };
+      }
       // Les essais pris par des tests en échec ne privent pas l'auteur de répondre à son premier refus de relecture.
       let answered = !ANSWER_REVIEW || MAX_RETRIES === 0;
       for (let retryIdx = 0; ; retryIdx++) {
@@ -3388,7 +3453,7 @@ ${failOutput}`);
   }
   // Le titre dit le problème restant ; d'où il vient est dans le texte.
   if (ownFinding && reserveLeft) addPending(reserveLeft.split(/(?<=[.!?])\s/)[0], `${reserveLeft}\n\nRelevé par le relecteur pendant : ${task.title}`);
-  if (!DELIVERY) for (const [f, text] of unstable) addPending(`Test instable : ${f}`, `Ce test a échoué avec toute la suite, puis réussi sans que rien ait changé. Il fait perdre des essais aux corrections suivantes.\n\n\`\`\`\n${text}\n\`\`\``);
+  if (!DELIVERY) for (const [f, text] of unstable) addPending(`${UNSTABLE_TITLE}${f}`, `Ce test a échoué avec toute la suite, puis réussi sans que rien ait changé. Il fait perdre des essais aux corrections suivantes.\n\n\`\`\`\n${text}\n\`\`\``);
   try {
     const numbers = task.closed && !unstable.size ? null : publishFindings(task);
     // Ce correctif, retenté plus tard, fermera l'issue.
