@@ -44,6 +44,14 @@ test('test instable : la correction est commitée au premier essai et le test re
   assert.deepEqual(s.data('state.json').history.at(-1).incidents, ['test-instable']);
 });
 
+test('anciens compteurs : les passes de Cure sortent de l’entretien sans changer le total', (t) => {
+  const s = project(t, FIX);
+  s.write('.auto-improve/state.json', JSON.stringify({ next: 0, history: ['a', 'cure-audit', 'cure-c1'].map((id) => ({ id, date: '2026-12-01T10:00:00.000Z', outcome: 'commit' })), stats: { totalPasses: 3, commits: 3, catalogPasses: 3, issuePasses: 0 } }));
+  s.go();
+  const { totalPasses, catalogPasses, curePasses } = s.data('state.json').stats;
+  assert.deepEqual([totalPasses, catalogPasses, curePasses], [4, 2, 2]);
+});
+
 test('vrai échec ailleurs dans la suite : toujours refusé', (t) => {
   const s = project(t, `${FIX}${save('.auto-improve/pannes', '99')}`);
   const r = s.go([], { AIM_MAX_RETRIES: '0' });

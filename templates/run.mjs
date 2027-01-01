@@ -227,6 +227,7 @@ function recordPassStat(stats, entry) {
   }
   stats.totalPasses = (Number(stats.totalPasses) || 0) + 1;
   if (String(entry.id || '').startsWith('issue-')) stats.issuePasses = (Number(stats.issuePasses) || 0) + 1;
+  else if (String(entry.id || '').startsWith('cure-')) stats.curePasses = (Number(stats.curePasses) || 0) + 1;
   else stats.catalogPasses = (Number(stats.catalogPasses) || 0) + 1;
   const out = String(entry.outcome || '').trim().toLowerCase();
   if (out === 'commit' || out === 'déployé') stats.commits = (Number(stats.commits) || 0) + 1;
@@ -2752,9 +2753,14 @@ function recordEntry(state, entry) {
   if (!state.stats || typeof state.stats !== 'object' || !Number.isFinite(Number(state.stats.totalPasses))) {
     state.stats = {
       totalPasses: 0, commits: 0, noChange: 0, failed: 0, interrupted: 0, quotaHits: 0, tokens: 0,
-      catalogPasses: 0, issuePasses: 0, firstPassAt: null, lastPassAt: null,
+      catalogPasses: 0, issuePasses: 0, curePasses: 0, firstPassAt: null, lastPassAt: null,
     };
     for (const h of state.history || []) recordPassStat(state.stats, h);
+  } else if (state.stats.curePasses === undefined) {
+    // Anciens compteurs : les passes de Cure étaient rangées avec l'entretien. Le total ne change pas.
+    const cures = (state.history || []).filter((h) => String(h.id).startsWith('cure-') && !h.quota && !h.waiting && !h.interrupted).length;
+    state.stats.curePasses = Math.min(Number(state.stats.catalogPasses) || 0, cures);
+    state.stats.catalogPasses = (Number(state.stats.catalogPasses) || 0) - state.stats.curePasses;
   }
   recordPassStat(state.stats, entry);
   // Conserve l'historique intégral des passes au-delà de la fenêtre de 300 entrées de state.json.

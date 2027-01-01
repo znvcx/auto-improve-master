@@ -1049,9 +1049,17 @@ function fmtShortDate(iso) {
   return d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+/** D'où vient le total : entretien, Cure et issues (seulement ce qui existe). */
+function passKinds(stats) {
+  return [[stats.catalogPasses, 'entretien'], [stats.curePasses, 'Cure'], [stats.issuePasses, 'issues']]
+    .filter(([n]) => n > 0).map(([n, label]) => `${n} ${label}`).join(' · ');
+}
+
 function buildPassStatsTooltip(stats) {
   if (!stats) return '';
   const parts = [`${stats.totalPasses} ${passesBadgeLabel(stats.totalPasses)}`];
+  const kinds = passKinds(stats);
+  if (kinds) parts.push(`: ${kinds}`);
   const breakdown = [];
   if (stats.commits) breakdown.push(`${stats.commits} commit${stats.commits > 1 ? 's' : ''}`);
   if (stats.successRate !== null) breakdown.push(`${stats.successRate} % réussite`);
@@ -1076,7 +1084,7 @@ function renderPassStatsPanel(stats) {
   const lastDate = fmtShortDate(stats.lastPassAt);
   const firstDate = fmtShortDate(stats.firstPassAt);
   const kpis = [
-    { label: 'Total', value: String(total), sub: `${stats.catalogPasses || 0} cat. · ${stats.issuePasses || 0} iss.` },
+    { label: 'Total', value: String(total), sub: passKinds(stats) },
     { label: 'Réussite', value: stats.successRate !== null ? `${stats.successRate} %` : '—', sub: `${stats.commits || 0} commit${stats.commits > 1 ? 's' : ''}` },
     { label: `Récents (${recentLabel})`, value: String(stats.recentPasses || 0), sub: `${stats.recentCommits || 0} commit${stats.recentCommits > 1 ? 's' : ''}` },
     { label: 'Échecs / Sans ch.', value: `${stats.failed || 0} / ${stats.noChange || 0}`, sub: `${stats.interrupted || 0} coup. · ${stats.quotaHits || 0} quota` },

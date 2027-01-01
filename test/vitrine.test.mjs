@@ -90,6 +90,17 @@ test('coulisses : les chiffres d’AIM, ou rien', () => {
   assert.equal(fillWork('{passes} passages.', { passes: 0, commits: 0 }), '');
 });
 
+test('coulisses : les passes de Cure comptent dans les chiffres de la page', (t) => {
+  const s = setup(t);
+  fs.mkdirSync(path.join(s.base, '.auto-improve'), { recursive: true });
+  const history = ['secu', 'cure-audit', 'cure-c1', 'issue-2'].map((id) => ({ id, date: '2026-12-01T10:00:00.000Z', outcome: 'commit' }));
+  const config = normalizeVitrine({ items: [item({ projectId: 'p' })] });
+  for (const state of [{ history }, { history, stats: { totalPasses: 4, commits: 4, catalogPasses: 1, curePasses: 2, issuePasses: 1 } }]) {
+    fs.writeFileSync(path.join(s.base, '.auto-improve', 'state.json'), JSON.stringify(state));
+    assert.deepEqual(workStats(config, [{ id: 'p', path: s.base }]), { app: { passes: 4, commits: 4 } });
+  }
+});
+
 test('coulisses : lues dans l’état du projet, échappées, additionnées sur l’accueil', (t) => {
   const s = setup(t);
   const dir = path.join(s.base, 'projet');

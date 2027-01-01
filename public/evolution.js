@@ -9,7 +9,7 @@ const evoBody = document.getElementById('evolution-modal-body');
 let evoData = null;
 let evoProjectId = null;
 let evoMode = 'commits'; // 'commits' | 'both'
-let evoFilter = 'all'; // 'all' | 'commit' | 'catalog' | 'issue' | 'failed'
+let evoFilter = 'all'; // 'all' | 'commit' | 'catalog' | 'cure' | 'issue' | 'failed'
 let evoSearch = '';
 let evoSelectedPass = null;
 let evoLoadingMore = false;
@@ -264,7 +264,8 @@ function renderEvolutionModal() {
           <div class="seg" role="group" aria-label="Filtrer les passes">
             <button type="button" data-evo-filter="all" aria-pressed="${evoFilter === 'all'}">Toutes</button>
             <button type="button" data-evo-filter="commit" aria-pressed="${evoFilter === 'commit'}">Améliorations</button>
-            <button type="button" data-evo-filter="catalog" aria-pressed="${evoFilter === 'catalog'}">Catalogue</button>
+            <button type="button" data-evo-filter="catalog" aria-pressed="${evoFilter === 'catalog'}">Entretien</button>
+            <button type="button" data-evo-filter="cure" aria-pressed="${evoFilter === 'cure'}">Cure</button>
             <button type="button" data-evo-filter="issue" aria-pressed="${evoFilter === 'issue'}">Issues</button>
             <button type="button" data-evo-filter="failed" aria-pressed="${evoFilter === 'failed'}">Échecs</button>
           </div>

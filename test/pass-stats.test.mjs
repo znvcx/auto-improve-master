@@ -98,6 +98,27 @@ test('pass-stats : incrémentation unitaire idempotente et valeurs vides', () =>
   assert.equal(stats.tokens, 500);
 });
 
+test('pass-stats : les passes de Cure sont dans le total et comptées à part, même avec d’anciens compteurs', () => {
+  const history = [
+    { id: 'secu', date: '2026-12-01T10:00:00.000Z', outcome: 'commit' },
+    { id: 'issue-1', date: '2026-12-02T10:00:00.000Z', outcome: 'commit' },
+    { id: 'cure-audit', date: '2026-12-03T10:00:00.000Z', outcome: 'constats' },
+    { id: 'cure-c1', date: '2026-12-04T10:00:00.000Z', outcome: 'commit', detail: 'abc1234 fix: perte' },
+    { id: 'cure-c2', date: '2026-12-05T10:00:00.000Z', outcome: 'échec', interrupted: true },
+  ];
+  const kinds = (s) => [s.totalPasses, s.catalogPasses, s.curePasses, s.issuePasses];
+  assert.deepEqual(kinds(buildPassStatsFromHistory(history)), [4, 1, 2, 1]);
+  // Avant : les deux passes de Cure étaient rangées avec l'entretien.
+  const old = { stats: { totalPasses: 4, catalogPasses: 3, issuePasses: 1 }, history };
+  assert.deepEqual(kinds(computePassStatsSummary(old)), [4, 1, 2, 1]);
+  const current = { stats: { totalPasses: 40, catalogPasses: 20, curePasses: 15, issuePasses: 5 }, history };
+  assert.deepEqual(kinds(computePassStatsSummary(current)), [40, 20, 15, 5]);
+
+  const page = buildProjectEvolution({ history }, { limit: 10, filter: 'cure' });
+  assert.deepEqual(page.timeline.map((i) => [i.title, i.area]), [['Cure : défaut c1', 'cure'], ['Cure : audit du projet', 'cure']]);
+  assert.equal(buildProjectEvolution({ history }, { limit: 10, filter: 'catalog' }).pagination.total, 1);
+});
+
 test('pass-stats : parsePassDetail, parsePassHistoryJsonl et mergePassHistory', () => {
   assert.deepEqual(
     parsePassDetail('2ae7f80 fix(server): rejeter les corps JSON non objet'),
