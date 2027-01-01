@@ -458,4 +458,22 @@ test('evolution.js : cliquer sur un point ancien du graphique charge sa page et 
   assert.match(timelineEl.innerHTML, /class="evo-row is-selected" data-evo-row="1"/);
   assert.equal(scrolledToPass, 1);
   assert.doesNotMatch(timelineEl.innerHTML, /data-evo-more/);
+  assert.match(timelineEl.innerHTML, /data-evo-recent/);
+
+  // Clic sur « Revenir aux passes récentes » pour retrouver le haut de l'historique
+  evoBody.dispatch('click', {
+    target: {
+      closest(sel) {
+        return sel === '[data-evo-recent]' ? {} : null;
+      },
+    },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(fetchCalls.length, 3);
+  assert.match(fetchCalls[2], /offset=0/);
+  assert.doesNotMatch(fetchCalls[2], /aroundPass=/);
+  assert.match(timelineEl.innerHTML, /data-evo-row="220"/);
+  assert.match(timelineEl.innerHTML, /data-evo-more/);
+  assert.doesNotMatch(timelineEl.innerHTML, /data-evo-recent/);
 });

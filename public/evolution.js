@@ -166,11 +166,15 @@ function evoAreasBar(areas) {
 const EVO_PAGE = 100;
 
 function evoRows(items, totalCount, startOffset = 0) {
-  if (!items.length) return '<li class="empty">Aucune passe ne correspond au filtre.</li>';
+  const offset = Math.max(0, Number(startOffset) || 0);
+  const recentBtn = offset > 0
+    ? `<li><button type="button" class="btn btn-sm" data-evo-recent${evoLoadingMore ? ' disabled' : ''}>${evoLoadingMore ? 'Chargement…' : `Revenir aux passes récentes (${offset})`}</button></li>`
+    : '';
+  if (!items.length) return `${recentBtn}<li class="empty">Aucune passe ne correspond au filtre.</li>`;
   const total = Number.isFinite(totalCount) ? totalCount : items.length;
-  const shownEnd = Math.max(0, Number(startOffset) || 0) + items.length;
+  const shownEnd = offset + items.length;
   const left = Math.max(0, total - shownEnd);
-  return items.map((item) => {
+  return recentBtn + items.map((item) => {
     const meta = evoStatusMeta(item.status);
     const isSel = evoSelectedPass === item.passNumber;
     return `<li class="evo-row${isSel ? ' is-selected' : ''}" data-evo-row="${item.passNumber}">
@@ -382,6 +386,13 @@ if (evoBody) {
     }
     if (e.target.closest('[data-evo-more]')) {
       fetchEvolutionPage({ append: true });
+      return;
+    }
+    if (e.target.closest('[data-evo-recent]')) {
+      fetchEvolutionPage({ append: false }).then(() => {
+        const listEl = evoBody.querySelector('.evo-timeline');
+        if (listEl) listEl.scrollTop = 0;
+      });
       return;
     }
     const filterBtn = e.target.closest('[data-evo-filter]');
