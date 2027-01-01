@@ -67,6 +67,31 @@ test('carte : des tests qui exécutent le code sans rien vérifier sont refusés
   assert.match(step(s).out, /rien à faire/, 'une zone qui résiste deux fois laisse la place');
 });
 
+test('carte : un test instable n’annule ni la carte ni l’examen, et ne compte pas comme un bug attrapé', (t) => {
+  const s = project(t, `${save('test/prix.test.mjs', SERIOUS)}resume('test(prix): remise');`);
+  // Échoue quand il tourne avec toute la suite dans une copie, et réussit relancé seul. Il cite prix.mjs : l'examen le lance aussi.
+  s.write('test/instable.test.mjs', `// prix.mjs
+import test from 'node:test';
+import fs from 'node:fs';
+test('fragile', () => {
+  if (fs.existsSync('.auto-improve/moteur.cjs')) return;
+  const seul = fs.existsSync('deja-vu');
+  if (seul) { fs.rmSync('deja-vu'); return; }
+  fs.writeFileSync('deja-vu', '');
+  throw new Error('machine chargée');
+});
+`);
+  s.git('add', '-A');
+  s.git('commit', '-q', '-m', 'instable');
+  const r = step(s);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /Test instable : test\/instable\.test\.mjs échoue avec toute la suite et réussit seul\. La mesure continue/);
+  const zone = s.data('cure.json').filet.carte.zones.find((z) => z.file === 'src/prix.mjs');
+  assert.equal(zone.avant.attrapes, 0, 'son échec ne fait pas croire qu’un bug est vu');
+  assert.equal(zone.etat, 'protégée');
+  assert.match(step(s, { AIM_TESTS_INSTABLES: '0' }).out, /rien à faire/);
+});
+
 test('carte : une zone impossible à tester est notée au bilan et n’est plus demandée', (t) => {
   const s = project(t, "resume('chore: rien\\nZone non testable : le module parle au matériel dès son chargement.');");
   step(s);

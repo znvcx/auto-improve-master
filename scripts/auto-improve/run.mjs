@@ -2446,7 +2446,7 @@ async function measureNet({ only = null, extraFiles = [], max = MUTATION_MAX, bu
   try {
     const dir = openCopy();
     const started = Date.now();
-    const { result: base, executed } = cover && MAP_ON ? await runCovered(dir) : { result: await runTests([], { cwd: dir }) };
+    const { result: base, executed } = cover && MAP_ON ? await runCovered(dir) : { result: await runSteady([], { cwd: dir }) };
     if (!base || base.status !== 0) return say('Mesure du filet impossible : les tests échouent dans une copie propre du projet.') ?? null;
     const suiteMs = Date.now() - started;
     const couverture = executed ? coverageScore(executed, sources.filter(tested), dir) : null;
@@ -2492,7 +2492,9 @@ async function measureNet({ only = null, extraFiles = [], max = MUTATION_MAX, bu
       m.to = wanted.to;
       fs.writeFileSync(full, source.slice(0, m.index) + m.to + source.slice(m.index + m.from.length));
       try {
-        const r = await runTests(near(m.file), { cwd: copy, timeoutMs: Math.max(15_000, suiteMs * 3), lang: langOf(m.file) });
+        const options = { cwd: copy, timeoutMs: Math.max(15_000, suiteMs * 3), lang: langOf(m.file) };
+        // L'échec d'un test déjà instable sans le bug ne prouve pas que le bug est vu.
+        const r = base.instables ? await runSteady(near(m.file), options, base.instables) : await runTests(near(m.file), options);
         // Un bug refusé par le compilateur n'apprend rien sur les tests.
         if (r?.status !== 0 && /\berror CS\d{4}\b/.test(`${r?.stdout ?? ''}${r?.stderr ?? ''}`)) continue;
         trials.push({ ...wanted, attrape: r?.status !== 0 });
@@ -2740,10 +2742,32 @@ function coverageScore(executed, sources, dir) {
 }
 
 /** Lance toute la suite dans `dir` en relevant le code exécuté. */
+/**
+ * Comme `runTests`, mais un test instable n'annule pas la mesure : les fichiers fautifs sont relancés seuls, deux fois au plus.
+ * `suspects` : les seuls fichiers à excuser ainsi, quand un vrai bug vient d'être glissé dans le code.
+ */
+async function runSteady(files, options, suspects = null) {
+  const r = await runTests(files, options);
+  if (!UNSTABLE_TESTS || !r || r.status === 0 || r.timedOut) return r;
+  const output = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  const failed = failingTests(output);
+  if (!failed.length || !targetedCommands(failed, options.cwd) || (suspects && !failed.every((f) => suspects.includes(f)))) return r;
+  for (let i = 0; i < 2; i++) {
+    const alone = await runTests(failed, { ...options, timeoutMs: OWN_TESTS_TIMEOUT_MS });
+    if (alone?.status !== 0) continue;
+    if (!suspects) {
+      for (const f of failed) unstable.set(f, clip(output.slice(Math.max(0, output.indexOf('failing tests:'))), 1500));
+      say(`Test instable : ${failed.join(', ')} échoue avec toute la suite et réussit seul. La mesure continue.`);
+    }
+    return { ...r, status: 0, instables: failed };
+  }
+  return r;
+}
+
 async function runCovered(dir) {
   const reports = canCover() ? fs.mkdtempSync(path.join(os.tmpdir(), 'aim-releve-')) : null;
   try {
-    const result = await runTests([], { cwd: dir, env: reports ? { NODE_V8_COVERAGE: reports } : null });
+    const result = await runSteady([], { cwd: dir, env: reports ? { NODE_V8_COVERAGE: reports } : null });
     return { result, executed: reports && result?.status === 0 ? readCoverage(reports, dir) : null };
   } finally {
     if (reports) try { fs.rmSync(reports, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* dossier temporaire du système */ }
