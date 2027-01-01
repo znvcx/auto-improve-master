@@ -11,7 +11,7 @@ import { ensureMainBranch, getGitStatus, getHeadSha } from '../lib/git.mjs';
 import { githubRepoUrl, parseGithubStatusResults } from '../lib/github.mjs';
 import { getRun, listRuns, recoverRuns, saveRun, truncateLog } from '../lib/history.mjs';
 import { validateRequestSecurity } from '../lib/http-security.mjs';
-import { getProjectStatus, loadProjects, removeRunLock, taskYield } from '../lib/projects.mjs';
+import { getProjectStatus, invalidateProjectStatusCache, loadProjects, removeRunLock, taskYield } from '../lib/projects.mjs';
 import { expiringQuotas, nextExpiring, stoppedByQuota, suggestSwitch } from '../lib/pilot.mjs';
 import { buildQueue, parseStepOutcome, redoStep, switchEngine } from '../lib/queue.mjs';
 import { cancelPcShutdown, schedulePcShutdown } from '../lib/shutdown.mjs';
@@ -820,6 +820,94 @@ test('getProjectStatus ne conserve pas retrying/tried obsolètes dans le cache G
     const second = await getProjectStatus(project, {}, { cacheTtlMs: 60000 });
     assert.equal(second.openIssues[0].retrying, undefined);
     assert.equal(second.openIssues[0].tried?.outcome, 'commit');
+  } finally {
+    fakeExec.mock.restore();
+    syncBuiltinESMExports();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('getProjectStatus déduplique les lectures concurrentes dans cachedStatus', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-project-dedup-'));
+  const git = (args) => execFileSync('git', args, { cwd: tmpDir, stdio: 'ignore' });
+  const exec = childProcess.execFile;
+  let ghCalls = 0;
+  let releaseGh;
+  const ghGate = new Promise((resolve) => { releaseGh = resolve; });
+  const fakeExec = t.mock.method(childProcess, 'execFile', (cmd, args, options, cb) => {
+    if (cmd !== 'gh') return exec(cmd, args, options, cb);
+    ghCalls += 1;
+    const out = args[0] === 'issue'
+      ? JSON.stringify([{ number: 11, title: 'Concurrent', labels: [{ name: 'source:auto-improve' }], url: 'https://example.test/11' }])
+      : '[]';
+    ghGate.then(() => cb(null, out, ''));
+  });
+  syncBuiltinESMExports();
+  try {
+    git(['init', '-b', 'main']);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), 'hello\n', 'utf8');
+    git(['add', 'README.md']);
+    git(['commit', '-m', 'init']);
+    fs.mkdirSync(path.join(tmpDir, 'scripts', 'auto-improve'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'scripts', 'auto-improve', 'run.mjs'), '', 'utf8');
+    fs.mkdirSync(path.join(tmpDir, '.auto-improve'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, '.auto-improve', 'state.json'), JSON.stringify({ next: 0, history: [] }), 'utf8');
+
+    const project = { id: 'dedup-test', name: 'Dedup', path: tmpDir };
+    const p1 = getProjectStatus(project, {}, { cacheTtlMs: 60000 });
+    while (ghCalls < 2) await new Promise((r) => setTimeout(r, 5));
+    const p2 = getProjectStatus(project, {}, { cacheTtlMs: 60000 });
+    await new Promise((r) => setTimeout(r, 20));
+    releaseGh();
+    const [first, second] = await Promise.all([p1, p2]);
+
+    assert.equal(ghCalls, 2);
+    assert.equal(first.openIssues[0].number, 11);
+    assert.equal(second.openIssues[0].number, 11);
+  } finally {
+    releaseGh();
+    fakeExec.mock.restore();
+    syncBuiltinESMExports();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('getProjectStatus isole deploymentCache par projet dans un même dossier et invalide par chemin', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-deploy-same-path-'));
+  const git = (args) => execFileSync('git', args, { cwd: tmpDir, stdio: 'ignore' });
+  const exec = childProcess.execFile;
+  const fakeExec = t.mock.method(childProcess, 'execFile', (cmd, args, options, cb) => {
+    if (cmd !== 'gh') return exec(cmd, args, options, cb);
+    cb(null, '[]', '');
+  });
+  syncBuiltinESMExports();
+  try {
+    git(['init', '-b', 'main']);
+    git(['config', 'user.email', 'test@example.com']);
+    git(['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), 'hello\n', 'utf8');
+    git(['add', 'README.md']);
+    git(['commit', '-m', 'init']);
+    fs.mkdirSync(path.join(tmpDir, 'scripts', 'auto-improve'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'scripts', 'auto-improve', 'run.mjs'), '', 'utf8');
+    fs.mkdirSync(path.join(tmpDir, '.auto-improve'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, '.auto-improve', 'state.json'), JSON.stringify({ next: 0, history: [] }), 'utf8');
+
+    const projA = { id: 'proj-a', name: 'A', path: tmpDir, deployType: 'github-workflow', workflow: 'ci.yml' };
+    const projB = { id: 'proj-b', name: 'B', path: tmpDir, deployType: 'github-workflow', workflow: 'release.yml' };
+    const [statusA, statusB] = await Promise.all([
+      getProjectStatus(projA, {}, { cacheTtlMs: 60000 }),
+      getProjectStatus(projB, {}, { cacheTtlMs: 60000 }),
+    ]);
+
+    assert.equal(statusA.deployment?.workflow, 'ci.yml');
+    assert.equal(statusB.deployment?.workflow, 'release.yml');
+
+    invalidateProjectStatusCache(tmpDir);
+    const afterInvalidate = await getProjectStatus({ ...projA, workflow: 'hotfix.yml' }, {}, { cacheTtlMs: 60000 });
+    assert.equal(afterInvalidate.deployment?.workflow, 'hotfix.yml');
   } finally {
     fakeExec.mock.restore();
     syncBuiltinESMExports();
