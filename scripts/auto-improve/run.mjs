@@ -900,6 +900,8 @@ function removePatch(id) {
   fs.rmSync(path.join(PATCH_DIR, `${id}.patch`), { force: true });
 }
 
+const MINOR = 'Remarque mineure du relecteur, à corriger en même temps :';
+const refusedBy = (review) => Boolean(review) && !review.startsWith(MINOR);
 const TEST_FIRST = '\n\nSi le refus décrit un scénario, transforme-le d\'abord en test qui échoue, puis corrige.';
 
 /** Le verdict seul, sans le récit ni les commandes qui le précèdent ; vide s'il n'y en a pas. */
@@ -3206,9 +3208,9 @@ Si une décision humaine est indispensable, écris « QUESTION: » suivi de la q
           const quick = activeChecks().filter((c) => !together || !c.command);
           const long = activeChecks().filter((c) => !quick.includes(c));
           const stuckTests = async (own, review = '') => refuse(
-            `Tests qui ne se terminent pas${review ? ', et changement refusé par la contre-expertise' : ''}`,
+            `Tests qui ne se terminent pas${refusedBy(review) ? ', et changement refusé par la contre-expertise' : ''}`,
             `${await nameStuck(own)}${own.join(', ')} : lancés seuls, ces tests ne finissent pas. Un serveur, une minuterie ou un processus reste sans doute ouvert, ou une attente n'aboutit jamais. Ferme tout à la fin de chaque test, ou teste la fonction directement.${review ? `\n\nRelecture :\n${review}` : ''}`,
-            { byReview: Boolean(review), said: review },
+            { byReview: refusedBy(review), said: review },
           );
           // Le test fautif est nommé : l'auteur n'a pas à le chercher parmi les autres.
           const nameStuck = async (own) => {
@@ -3237,7 +3239,7 @@ ${failOutput}`);
               return undefined;
             }
             // Les deux motifs partent ensemble : l'auteur les corrige en un seul essai.
-            if (review) return refuse(`${failed} en échec, et changement refusé par la contre-expertise`, `${failOutput.slice(-1500)}\n\nRelecture :\n${review}`, { byReview: true, said: review });
+            if (review) return refuse(`${failed} en échec${refusedBy(review) ? ', et changement refusé par la contre-expertise' : ''}`, `${failOutput.slice(-1500)}\n\nRelecture :\n${review}`, { byReview: refusedBy(review), said: review });
             return refuse(`${failed} en échec`, failOutput);
           };
           const own = files.filter((x) => isTest(x) && CODE_RE.test(x) && fs.existsSync(path.join(ROOT, x)));
@@ -3332,7 +3334,8 @@ ${failOutput}`);
               if (crash) throw crash;
               stepCancellation.signal.throwIfAborted();
               if (late && !review?.quota) {
-                const said = review && !review.ok && review.diff ? verdictText(review.output) : '';
+                // Une remarque mineure part aussi : l'auteur reprend son travail de toute façon, et elle se perdrait.
+                const said = review?.reserve ? `${MINOR} ${review.reserve}` : review && !review.ok && review.diff ? verdictText(review.output) : '';
                 return failure(late, said);
               }
             }

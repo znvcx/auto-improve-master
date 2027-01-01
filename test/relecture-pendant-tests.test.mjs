@@ -50,6 +50,18 @@ else { if (prompt.includes('tentative précédente')) fs.writeFileSync('.auto-im
   assert.match(reviews(s)[0], /tournent en ce moment/);
 });
 
+test('tests en échec et remarque mineure du relecteur : elle arrive aussi à l’auteur, puis au relecteur', (t) => {
+  const s = project(t, `if (prompt.startsWith('Tu relis')) say(fs.existsSync('.auto-improve/repris') ? 'VERDICT: OK' : 'VERDICT: RESERVE\\nPROBLÈME : le plafond nul est mal affiché.');
+else { if (prompt.includes('tentative précédente')) fs.writeFileSync('.auto-improve/repris', ''); ${FIX} }`, SLOW);
+  slow(s, "if (!fs.existsSync('.auto-improve/repris')) { console.log('PANNE-TEST'); process.exitCode = 1; }");
+  const r = s.go(['--review', 'claude'], { AIM_RELECTURE_PENDANT_TESTS: '0.2', AIM_MAX_RETRIES: '1', AIM_PREUVE: 'off' });
+  assert.match(r.out, /=== Résultat : commit ===/, r.out);
+  const again = s.prompts().filter((p) => !p.startsWith('Tu relis')).at(-1);
+  assert.match(again, /PANNE-TEST[\s\S]*Remarque mineure[\s\S]*plafond nul est mal affiché/);
+  assert.doesNotMatch(again, /refusé par la contre-expertise/);
+  assert.match(reviews(s)[1], /plafond nul est mal affiché/);
+});
+
 test('tests rapides, ou réglage à 0 : la relecture vient après, et pas du tout si les tests échouent', (t) => {
   for (const delay of ['60', '0']) {
     const s = project(t, `if (prompt.startsWith('Tu relis')) { ${REVIEW} say('VERDICT: OK'); } else { ${FIX} }`, SLOW);
