@@ -896,6 +896,7 @@ body.hide-failure-analysis .failure-analysis-badge { display: none; }
 .step:not(.is-selected) .step-summary-row.is-achieved { display: none; }
 body.hide-step-summary .step-summary,
 body.hide-step-summary .log-summary { display: none; }
+body.hide-step-quota-usage .step-quota-usage { display: none; }
 .step.is-selected, .step.is-selected:hover { background: var(--accent-soft); }
 .step-end { display: flex; align-items: center; gap: .5rem; font-size: .8rem; font-weight: 600; color: var(--muted); }
 .step-end .ok { color: var(--ok); }

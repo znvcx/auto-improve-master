@@ -1947,6 +1947,37 @@ function isGroupedByProject(steps) {
   return steps.length > 1 && starts === new Set(steps.map((s) => s.projectId)).size && steps.length > starts;
 }
 
+function fmtTokens(n) {
+  const v = Number(n) || 0;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+  return String(v);
+}
+
+const STEP_PROVIDER_LABELS = { claude: 'Claude', codex: 'ChatGPT', agy: 'Gemini (AGY)' };
+
+function stepUsageText(step) {
+  if (!step) return '';
+  const parts = [];
+  const totalTokens = Object.values(step.tokenUsage || {}).reduce((n, u) => n + (Number(u?.totalTokens) || 0), 0);
+  if (totalTokens > 0) parts.push(`${fmtTokens(totalTokens)} tokens`);
+  const q = step.quotaUsage;
+  if (q && typeof q === 'object') {
+    if (typeof q.fiveHourPercent === 'number') parts.push(`5h : +${q.fiveHourPercent} %`);
+    if (typeof q.sevenDayPercent === 'number') parts.push(`Hebdo : +${q.sevenDayPercent} %`);
+    if (q.review && typeof q.review === 'object') {
+      const rp = [];
+      if (typeof q.review.fiveHourPercent === 'number') rp.push(`5h : +${q.review.fiveHourPercent} %`);
+      if (typeof q.review.sevenDayPercent === 'number') rp.push(`Hebdo : +${q.review.sevenDayPercent} %`);
+      if (rp.length > 0) {
+        const label = STEP_PROVIDER_LABELS[q.review.provider] || q.review.provider || 'Relecture';
+        parts.push(`${label} (${rp.join(' · ')})`);
+      }
+    }
+  }
+  return parts.join(' · ');
+}
+
 function renderSteps() {
   logZone.hidden = queue.length === 0;
   stepsList.classList.toggle('is-history', queue.length === 0);
@@ -1984,11 +2015,13 @@ function renderSteps() {
         : '';
       const issueLink = renderStepIssue(step);
       const summary = stepSummaryOf(step, logsByStep[step.id] || '');
+      const usageText = step.status === 'pending' ? '' : stepUsageText(step);
       const detail = step.status === 'pending' ? '' : [step.detail || (step.status === 'running' ? 'Exécution…' : ''), step.model, step.reviewModel && `${globalThis.__reviewModelLabel || 'Modèle de contre-expertise'} · ${step.reviewModel}`].filter(Boolean).join(' · ');
       // Une étape à venir n'a rien à raconter ; le détail complet s'ouvre avec son journal.
       const summaryHtml = summary.achieved === 'pending' ? '' : `<div class="step-summary">
           ${summary.objective === step.label ? '' : `<div class="step-summary-row"><span class="step-summary-k">Objectif</span><span class="step-summary-v">${esc(summary.objective)}</span></div>`}
           <div class="step-summary-row is-achieved"><span class="step-summary-k">Atteint</span><span class="achieved-badge is-${esc(summary.achieved)}">${esc(summary.achievedLabel)}</span></div>
+          ${usageText ? `<div class="step-summary-row step-quota-usage"><span class="step-summary-k">Conso</span><span class="step-summary-v">${esc(usageText)}</span></div>` : ''}
           ${summary.reason ? `<div class="step-summary-row is-reason"><span class="step-summary-k">Raison</span><span class="step-summary-v">${esc(summary.reason)}</span></div>` : ''}
           ${step.failureAnalysis ? `<div class="step-summary-row failure-analysis-badge"><span class="step-summary-k">Cause</span><span class="achieved-badge ${step.failureAnalysis.classification === 'structural' ? 'is-structural' : (step.failureAnalysis.classification === 'normal' ? 'is-normal' : 'is-none')}">${step.failureAnalysis.classification === 'structural' ? 'Structurel' : (step.failureAnalysis.classification === 'normal' ? 'Normal' : 'Indispo')}</span></div>` : ''}
         </div>`;
@@ -2201,6 +2234,7 @@ function formatLogHtml(rawText, viewKey = '', fullText = rawText) {
   const step = viewKey && viewKey !== '__all__' ? queue.find((s) => s.id === viewKey) : null;
   if (step) {
     const s = stepSummaryOf(step, fullText);
+    const usageText = stepUsageText(step);
     const toneClass = s.achieved === 'no'
       ? 'log-banner-err'
       : (s.achieved === 'yes' ? 'log-banner-ok' : 'log-banner-info');
@@ -2208,6 +2242,7 @@ function formatLogHtml(rawText, viewKey = '', fullText = rawText) {
       `<div class="log-banner log-summary ${toneClass}">`
       + `<div class="log-summary-row"><strong>Objectif initial :</strong> ${esc(s.objective)}</div>`
       + `<div class="log-summary-row"><strong>Objectif atteint ?</strong> <span class="achieved-badge is-${esc(s.achieved)}">${esc(s.achievedLabel)}</span></div>`
+      + (usageText ? `<div class="log-summary-row step-quota-usage"><strong>Consommation :</strong> ${esc(usageText)}</div>` : '')
       + (s.reason ? `<div class="log-summary-row"><strong>Raison :</strong> ${esc(s.reason)}</div>` : '')
       + `</div>`
       + renderFailureAnalysis(step),
@@ -2402,13 +2437,6 @@ function refreshEngineUsages(engines, force = false) {
   if (active.has('claude')) refreshClaudeUsage(force);
   if (active.has('agy')) refreshAgyUsage(force);
   if (active.has('codex')) refreshCodexUsage(force);
-}
-
-function fmtTokens(n) {
-  const v = Number(n) || 0;
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
-  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
-  return String(v);
 }
 
 function tokenSummary(usageMap) {

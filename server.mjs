@@ -53,7 +53,7 @@ import { cancelPcShutdown, schedulePcShutdown } from './lib/shutdown.mjs';
 import { addSubagent, deleteSubagent, generateSubagentWithAI, invokeReadOnlyAI, moveSubagent, updateSubagent } from './lib/subagents.mjs';
 import { addMotif, MOTIF_MARKER, parseMotifLine } from './lib/contagion.mjs';
 import { trialConfig } from './lib/epreuve.mjs';
-import { mergeTokenUsage, parseUsageMarkerLine, USAGE_MARKER } from './lib/token-usage.mjs';
+import { computeStepQuotaUsage, formatStepUsageLine, mergeTokenUsage, parseUsageMarkerLine, USAGE_MARKER } from './lib/token-usage.mjs';
 import { checkReadable, parseUntil, UntilRun } from './lib/until.mjs';
 import { applyToolUpdate, checkToolUpdate } from './lib/updater.mjs';
 import { handleVitrineRoute } from './lib/vitrine-routes.mjs';
@@ -81,9 +81,11 @@ const CONSIGNE_FILE = path.join(HERE, '.auto-improve', 'consigne.json');
 const VITRINE_DATA_DIR = path.join(HERE, '.auto-improve', 'vitrine');
 // Les tests écrivent ailleurs : l'historique est limité, ils en chasseraient les vrais cycles.
 const RUNS_DIR = process.env.AIM_RUNS_DIR ? path.resolve(process.env.AIM_RUNS_DIR) : path.join(HERE, '.runs');
-const PILOT_FILE = path.join(HERE, '.auto-improve', 'pilot.json');
-const APP_CONFIG_FILE = path.join(HERE, '.auto-improve', 'app-config.json');
-const APP_CONFIG_HISTORY_FILE = path.join(HERE, '.auto-improve', 'app-config-history.json');
+const PILOT_FILE = process.env.AIM_PILOT_FILE ? path.resolve(process.env.AIM_PILOT_FILE) : path.join(HERE, '.auto-improve', 'pilot.json');
+const APP_CONFIG_FILE = process.env.AIM_APP_CONFIG_FILE ? path.resolve(process.env.AIM_APP_CONFIG_FILE) : path.join(HERE, '.auto-improve', 'app-config.json');
+const APP_CONFIG_HISTORY_FILE = process.env.AIM_APP_CONFIG_HISTORY_FILE
+  ? path.resolve(process.env.AIM_APP_CONFIG_HISTORY_FILE)
+  : path.join(HERE, '.auto-improve', 'app-config-history.json');
 const MODEL_CATALOG_CACHE_FILE = path.join(HERE, '.auto-improve', 'model-catalog-cache.json');
 const MODEL_CARDS_CACHE_FILE = path.join(HERE, '.auto-improve', 'model-cards-cache.json');
 const appConfig = createAppConfigStore({
@@ -178,6 +180,7 @@ let pilotTimer = null;
 let sseHeartbeatTimer = null;
 let shuttingDown = false;
 const SERVER_BOOT_ID = randomUUID();
+const activeQuotaMeasurements = new Map();
 
 function schedulePilotTimer() {
   if (pilotTimer) clearInterval(pilotTimer);
@@ -256,9 +259,23 @@ function beginRun() {
   saveTimer = setInterval(saveIfChanged, saveIntervalMs());
 }
 
+const USAGE_FETCHERS = { claude: getClaudeUsage, agy: getAgyUsage, codex: getCodexUsage };
+
 async function allUsages(force = false) {
   const [claude, agy, codex] = await Promise.all([getClaudeUsage({ force }), getAgyUsage({ force }), getCodexUsage({ force })]);
   return { claude, agy, codex };
+}
+
+async function fetchQuotaUsages(providers, { force = true } = {}) {
+  const entries = await Promise.all(
+    providers.map(async (p) => {
+      const fn = USAGE_FETCHERS[p];
+      if (!fn) return [p, null];
+      const res = await fn({ force }).catch(() => null);
+      return [p, res];
+    }),
+  );
+  return Object.fromEntries(entries);
 }
 
 function setOffer(offer) {
@@ -632,18 +649,51 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     if (child?.pid) step.runnerStarted = true;
     setActiveChild(child, step.id);
   };
-  let issueLookup;
-  const resolveStepIssueUrl = () => {
-    if (!step.issueNumber || step.issueUrl || issueLookup) return;
-    issueLookup = fetchIssueUrl(project.path, step.issueNumber).then((url) => {
-      if (!url) return;
-      step.issueUrl = url;
-      broadcast('step_issue', { stepId: step.id, issueNumber: step.issueNumber, issueUrl: url });
-      persistRun();
-    });
+  const trackQuotaUsage = typeof allUsages === 'function' && !step.sansIA && !step.dryRun && Boolean(step.provider) && getCfg('features.showStepQuotaUsage') !== false;
+  const trackedQuotaProviders = trackQuotaUsage
+    ? [step.provider, ...(step.review && step.review !== step.provider ? [step.review] : [])]
+    : [];
+  const overlappedQuotaProviders = new Set();
+  const quotaMeasurement = { overlapped: overlappedQuotaProviders };
+  for (const p of trackedQuotaProviders) {
+    let active = activeQuotaMeasurements.get(p);
+    if (!active) {
+      active = new Set();
+      activeQuotaMeasurements.set(p, active);
+    }
+    if (active.size > 0) {
+      overlappedQuotaProviders.add(p);
+      for (const other of active) other.overlapped.add(p);
+    }
+    active.add(quotaMeasurement);
+  }
+  const releaseQuotaMeasurement = () => {
+    for (const p of trackedQuotaProviders) {
+      const active = activeQuotaMeasurements.get(p);
+      if (active) {
+        active.delete(quotaMeasurement);
+        if (active.size === 0) activeQuotaMeasurements.delete(p);
+      }
+    }
   };
-
   try {
+    // Lecture fraîche des seuls moteurs mesurés pour ne pas imputer une consommation antérieure.
+    const beforeUsages = trackQuotaUsage ? await fetchQuotaUsages(trackedQuotaProviders, { force: true }) : null;
+    if (state.stopRequested) {
+      markStepCancelled(step);
+      return;
+    }
+    let issueLookup;
+    const resolveStepIssueUrl = () => {
+      if (!step.issueNumber || step.issueUrl || issueLookup) return;
+      issueLookup = fetchIssueUrl(project.path, step.issueNumber).then((url) => {
+        if (!url) return;
+        step.issueUrl = url;
+        broadcast('step_issue', { stepId: step.id, issueNumber: step.issueNumber, issueUrl: url });
+        persistRun();
+      });
+    };
+
     if (step.kind === 'prs') {
       const onPrChild = (child) => {
         if (child) prProcessGroups.add(child);
@@ -846,8 +896,25 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     if (typeof invalidateProjectStatusCache === 'function') invalidateProjectStatusCache(project.path);
     const idx = state.queue.indexOf(step);
     const stepLogText = state.logsByStep[step.id] || '';
-    if (run) run.afterStep(step, await allUsages(true), stepLogText);
+    const afterUsages = run
+      ? await allUsages(true).catch(() => null)
+      : (trackQuotaUsage ? await fetchQuotaUsages(trackedQuotaProviders, { force: true }) : null);
+    if (run) run.afterStep(step, afterUsages || {}, stepLogText);
     else await pilotRedo(step, idx).catch((err) => console.error('Pilote :', err));
+    if (trackQuotaUsage && beforeUsages && afterUsages) {
+      const quotaUsage = computeStepQuotaUsage(beforeUsages, afterUsages, {
+        provider: step.provider,
+        model: step.model,
+        review: step.review,
+        reviewModel: step.reviewModel,
+        omitProviders: overlappedQuotaProviders,
+      });
+      if (quotaUsage) step.quotaUsage = quotaUsage;
+    }
+    if (trackQuotaUsage) {
+      const usageLine = formatStepUsageLine(step.tokenUsage, step.quotaUsage);
+      if (usageLine) appendLog(step.id, `Consommation : ${usageLine}\n`);
+    }
     if (typeof shouldAnalyzeFailure === 'function' && shouldAnalyzeFailure(step) && getCfg('features.failureAnalysis') !== false) {
       const configuredProvider = String(getCfg('behavior.failureAnalysisProvider') || '').trim();
       const configuredModel = String(getCfg('behavior.failureAnalysisModel') || '').trim();
@@ -875,6 +942,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     }
     emitStepEnd(step);
   } finally {
+    releaseQuotaMeasurement();
     state.activeChildren.delete(step.id);
   }
 }

@@ -218,6 +218,9 @@
     if (typeof values['features.showStepSummary'] === 'boolean') {
       document.body.classList.toggle('hide-step-summary', !values['features.showStepSummary']);
     }
+    if (typeof values['features.showStepQuotaUsage'] === 'boolean') {
+      document.body.classList.toggle('hide-step-quota-usage', !values['features.showStepQuotaUsage']);
+    }
     if (typeof values['features.failureAnalysis'] === 'boolean') {
       document.body.classList.toggle('hide-failure-analysis', !values['features.failureAnalysis']);
     }
