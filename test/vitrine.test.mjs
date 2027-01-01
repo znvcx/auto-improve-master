@@ -393,3 +393,48 @@ test('GET /api/vitrine/pending/app-m.webp sert la capture bureau d’un projet a
   assert.equal(res.status, 200);
   assert.equal(await res.text(), 'bureau-app-m');
 });
+
+test('l’aperçu en attente distingue la capture bureau de app-m et la capture mobile de app', async (t) => {
+  const s = setup(t, { items: [item({ id: 'app' }), item({ id: 'app-m' })] });
+  savePending(s.pendingDir, 'app', { desk: 'bureau-app', phone: 'mobile-app', sha: 'a'.repeat(40) });
+  savePending(s.pendingDir, 'app-m', { desk: 'bureau-app-m', phone: 'mobile-app-m', sha: 'b'.repeat(40) });
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const handled = await handleVitrineRoute(req, res, url, {
+      toolRoot: ROOT,
+      file: s.file,
+      dataDir: s.base,
+      getConfig: () => true,
+      getProjects: () => [],
+      readJsonBody: async () => ({}),
+      sendJson: (r, status, data) => {
+        r.writeHead(status, { 'Content-Type': 'application/json' });
+        r.end(JSON.stringify(data));
+      },
+      isBusy: () => false,
+      launch: () => {},
+    });
+    if (!handled) {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  t.after(() => server.close());
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const vitrineJs = fs.readFileSync(path.join(ROOT, 'public', 'vitrine.js'), 'utf8');
+  assert.match(vitrineJs, /\/api\/vitrine\/pending\/\$\{encodeURIComponent\(item\.id\)\}\/\$\{kind\}\.webp/);
+
+  for (const [route, expected] of [
+    ['/api/vitrine/pending/app/desk.webp', 'bureau-app'],
+    ['/api/vitrine/pending/app/phone.webp', 'mobile-app'],
+    ['/api/vitrine/pending/app-m/desk.webp', 'bureau-app-m'],
+    ['/api/vitrine/pending/app-m/phone.webp', 'mobile-app-m'],
+  ]) {
+    const res = await fetch(`${baseUrl}${route}`);
+    assert.equal(res.status, 200, route);
+    assert.equal(await res.text(), expected, route);
+  }
+});

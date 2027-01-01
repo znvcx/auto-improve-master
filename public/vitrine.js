@@ -38,10 +38,10 @@
     const figure = (title, url, phone) => `<figure><figcaption>${title}</figcaption>${url
       ? `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${title} de ${esc(item.name)}" class="vi-desk"></a>${phone ? `<a href="${phone}" target="_blank" rel="noopener"><img src="${phone}" alt="" class="vi-phone"></a>` : ''}`
       : '<p class="muted">Aucune image</p>'}</figure>`;
-    const next = (suffix, v) => `/api/vitrine/pending/${encodeURIComponent(item.id)}${suffix}.webp?v=${v}`;
+    const next = (kind, v) => `/api/vitrine/pending/${encodeURIComponent(item.id)}/${kind}.webp?v=${v}`;
     return `<div class="vi-compare">
       ${figure('Actuelle', st.shot && shotUrl(item.id, st.shot), item.phone && st.phone && shotUrl(item.id, st.phone, '-m'))}
-      ${figure('Nouvelle', next('', st.pending.shot), st.pending.phone && next('-m', st.pending.phone))}
+      ${figure('Nouvelle', next('desk', st.pending.shot), st.pending.phone && next('phone', st.pending.phone))}
       <div class="su-actions">
         <button type="button" class="btn btn-primary" data-use="${esc(item.id)}">Utiliser la nouvelle</button>
         <button type="button" class="btn" data-keep="${esc(item.id)}">${st.shot ? 'Garder l’actuelle' : 'Jeter'}</button>
