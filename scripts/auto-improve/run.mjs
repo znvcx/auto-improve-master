@@ -67,6 +67,8 @@ const IDLE_MS = IDLE_MINUTES > 0 ? IDLE_MINUTES * 60_000 : 0;
 const IDLE_RE = /root agent idle; waiting for \d+ background task/;
 // Délai d'une vérification (lint ou commande) : config.json › checkTimeoutMs, ou « timeoutMs » sur la vérification.
 const CHECK_TIMEOUT_MS = CONFIG.checkTimeoutMs ?? 10 * 60 * 1000;
+// Quelques fichiers de test lancés seuls : au-delà, ils sont bloqués.
+const OWN_TESTS_TIMEOUT_MS = Math.min(CHECK_TIMEOUT_MS, 2 * 60 * 1000);
 const CHECK_MAX_OUTPUT = 64 * 1024 * 1024;
 const MAX_CHANGED_LINES = CONFIG.maxChangedLines ?? (process.env.AIM_MAX_CHANGED_LINES !== undefined ? Number(process.env.AIM_MAX_CHANGED_LINES) : 1200);
 const MAX_FILES = CONFIG.maxFiles ?? (process.env.AIM_MAX_FILES !== undefined ? Number(process.env.AIM_MAX_FILES) : 40);
@@ -271,7 +273,7 @@ function buildPrompt(task, known = [], memory = '') {
   const scope =
     task.scope === 'report'
       ? `Ce sous-agent est un AUDIT : ne modifie aucun fichier du projet. Consigne uniquement tes constats dans ${PENDING_REL} (règle 10).`
-      : 'Corrige UN problème réel et vérifié (ou quelques corrections minuscules et liées), avec le minimum de changements.';
+      : 'Corrige UN problème réel et vérifié (ou quelques corrections minuscules et liées), avec le minimum de changements. Avant de finir, cherche les autres endroits qui partagent ce que tu modifies (appelants, verrou, ordre, clé, commande documentée), suis le cas le plus défavorable (action simultanée, doublon, outil absent) et teste-le s\'il est touché.';
   const rule10 = closed
     ? "10. Ce mode corrige un problème déjà connu : n'écris aucun constat dans un fichier. Si tu ne peux pas le corriger en sûreté, explique pourquoi dans le résumé (règle 9)."
     : `10. Les problèmes réels que tu décides de ne pas corriger (trop vastes, risqués, interdits par la règle 3) vont dans ${PENDING_REL} : ajoute à la fin du fichier (sans écraser) un bloc « ## titre court » avec Fichier (chemin:ligne), Problème (deux lignes au plus) et Correction proposée. Chaque bloc deviendra une issue GitHub ; ne crée aucune issue toi-même et n'écris aucun autre fichier de constats.`;
@@ -522,6 +524,7 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
       clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         released = true;
+        incidents.add('moteur-fige');
         say(`⏱ ${PROVIDER_NAMES[PROVIDER]} attend une commande qui ne se termine pas : arrêt, puis vérification de son travail.`);
         killTree(child);
       }, IDLE_MS);
@@ -632,6 +635,9 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
     else child.stdin.end(prompt);
   });
 }
+
+// Ennuis qui ne font pas échouer la passe : gardés dans l'historique, ils servent au bilan d'AIM (lib/bilan.mjs).
+const incidents = new Set();
 
 // Arrête un processus et tous ses descendants (une commande lancée par un shell en crée souvent).
 function killTree(child) {
@@ -898,6 +904,7 @@ ${before.slice(0, diffLimit)}${before.length > diffLimit ? '\n[suite du diff : l
     }
     // Relecteur muet deux fois : on ne bloque pas le travail sur sa panne, sauf en zone sensible.
     if (task.sensitive) return { ok: false, reason: 'Contre-expertise sans verdict', output: answer };
+    incidents.add('relecture-sans-verdict');
     say('[avertissement] Contre-expertise indisponible : le changement est validé par les seules vérifications du projet.');
     return { ok: true, warning: `Contre-expertise indisponible (${PROVIDER_NAMES[REVIEWER]}) : validé par les seules vérifications du projet.` };
   } finally {
@@ -1154,7 +1161,34 @@ function splitComments(all = []) {
 const discussion = (comments) => comments.slice(-6).map((c) => `- ${c.author?.login ?? 'quelqu\'un'} : ${clip(c.body, 1500)}`).join('\n');
 
 // Dernier bloc JSON de la réponse : bloc ```json, sinon premier « { » jusqu'au dernier « } ».
+/** Objet JSON complet qui commence à `start` : { value, end }, ou null. */
+function jsonObjectAt(text, start) {
+  let depth = 0;
+  let quoted = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '\\') i += 1;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === '{') depth += 1;
+    else if (c === '}' && --depth === 0) {
+      try { return { value: JSON.parse(text.slice(start, i + 1)), end: i + 1 }; } catch { return null; }
+    }
+  }
+  return null;
+}
+
 function extractJson(text) {
+  // La réponse est le dernier objet qui ouvre une ligne : les commandes citées avant elle contiennent souvent des accolades.
+  let found = null;
+  let next = 0;
+  for (const m of text.matchAll(/^[ \t]*\{/gm)) {
+    if (m.index < next) continue;
+    const hit = jsonObjectAt(text, m.index + m[0].length - 1);
+    if (hit) [found, next] = [hit.value, hit.end];
+  }
+  if (found) return found;
   const candidates = [...String(text).matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map((m) => m[1]).reverse();
   const first = text.indexOf('{');
   const last = text.lastIndexOf('}');
@@ -1892,7 +1926,10 @@ async function guardBehavior(task, files, logPath, known = null) {
   stepCancellation.signal.throwIfAborted();
   if (answer.quota) return { status: 'quota' };
   if (answer.modified) return { status: 'modifie' };
-  if (!Array.isArray(answer.data?.ecarts)) return { status: 'indetermine' };
+  if (!Array.isArray(answer.data?.ecarts)) {
+    incidents.add('gardien-illisible');
+    return { status: 'indetermine' };
+  }
   const found = [];
   try {
     for (const e of answer.data.ecarts.slice(0, 2)) {
@@ -1907,6 +1944,13 @@ async function guardBehavior(task, files, logPath, known = null) {
     fs.rmSync(full, { force: true });
   }
   return { status: found.length ? 'ecart' : 'stable', found };
+}
+
+/** Test du gardien posé en entier pour l'auteur : dans la consigne, un long test serait coupé et cacherait l'écart lui-même. */
+function guardTestFile(test, i) {
+  const rel = `.auto-improve/gardien-${i + 1}.txt`;
+  fs.writeFileSync(path.join(ROOT, rel), test);
+  return rel;
 }
 
 const PROOF_TEXT = {
@@ -2154,9 +2198,13 @@ async function measureNet({ only = null, extraFiles = [], max = MUTATION_MAX, bu
     const picked = sources.filter(tested).sort((a, b) => (heat.get(b) ?? 0) - (heat.get(a) ?? 0)).slice(0, 15);
     const testText = new Map(tests.map((t) => { try { return [t, fs.readFileSync(path.join(dir, t), 'utf8')]; } catch { return [t, '']; } }));
     const near = (f) => {
-      const stem = path.basename(f).replace(/\.[^.]+$/, '');
-      const found = tests.filter((t) => testText.get(t).includes(stem));
-      return found.length && found.length <= 8 ? found : [];
+      // Le nom complet d'abord : « server » est cité partout, « server.mjs » seulement par les tests qui s'en servent.
+      const name = path.basename(f);
+      for (const word of [name, name.replace(/\.[^.]+$/, '')]) {
+        const found = tests.filter((t) => testText.get(t).includes(word));
+        if (found.length) return found.length <= 8 ? found : [];
+      }
+      return [];
     };
     let queue = only?.filter((m) => tested(m.file));
     if (!queue) {
@@ -2445,6 +2493,7 @@ async function cureReport() {
 
 // ── Écriture dans l'historique, commune aux passes, aux phases de la Cure et à l'intégration d'un essaim.
 function recordEntry(state, entry) {
+  if (incidents.size && !entry.incidents) entry.incidents = [...incidents];
   if (!state.stats || typeof state.stats !== 'object' || !Number.isFinite(Number(state.stats.totalPasses))) {
     state.stats = {
       totalPasses: 0, commits: 0, noChange: 0, failed: 0, interrupted: 0, quotaHits: 0, tokens: 0,
@@ -2757,7 +2806,7 @@ async function main() {
     if (phase) {
       const done = cure === 'audit' ? await cureAudit(state) : await cureReport();
       if (quotaHit) process.stdout.write(`\n__AIM_QUOTA__ ${JSON.stringify(quotaHit)}\n`);
-      recordEntry(state, { id: task.id, date: new Date().toISOString(), outcome: done.outcome, detail: done.detail, tokens: tokensUsed, interrupted: false, ...(quotaHit ? { quota: true } : {}) });
+      recordEntry(state, { id: task.id, date: new Date().toISOString(), outcome: done.outcome, detail: done.detail, tokens: tokensUsed, interrupted: false, dureeMs: Math.round(process.uptime() * 1000), ...(quotaHit ? { quota: true } : {}) });
       saveState(state);
       fs.rmSync(LOCK_FILE, { force: true });
       say(`\n=== Résultat : ${done.outcome} ===\n${done.detail}`);
@@ -2911,7 +2960,13 @@ Si une décision humaine est indispensable, écris « QUESTION: » suivi de la q
 --- ${failed} ${timedOut ? 'bloquée (délai dépassé)' : 'en échec'} : retour arrière.
 ${failOutput}`);
             if (timedOut) {
-              // Une vérification bloquée ne dit rien du correctif : on le garde, sans seconde tentative.
+              // Ses propres tests se bloquent-ils aussi, lancés seuls ? L'auteur peut alors les réparer.
+              const own = files.filter((f) => isTest(f) && CODE_RE.test(f) && fs.existsSync(path.join(ROOT, f)));
+              if (own.length && targetedCommands(own) && (await runTests(own, { timeoutMs: OWN_TESTS_TIMEOUT_MS }))?.timedOut) {
+                return refuse('Tests qui ne se terminent pas', `${own.join(', ')} : lancés seuls, ces tests ne finissent pas. Un serveur, une minuterie ou un processus reste sans doute ouvert. Ferme tout à la fin de chaque test, ou teste la fonction directement.`);
+              }
+              stepCancellation.signal.throwIfAborted();
+              // Sinon, une vérification bloquée ne dit rien du correctif : on le garde, sans seconde tentative.
               const reason = `${failed} : délai dépassé`;
               detail = `${reason} : retour arrière.`;
               const id = savePatch(task, detail, failOutput);
@@ -2963,7 +3018,7 @@ ${failOutput}`);
                 const wanted = summary.match(/^\W*Changement voulu\s*:\s*(\S.*)$/im);
                 say(`Gardien : ${list}`);
                 if (!wanted) {
-                  return refuse('Comportement modifié en dehors du défaut', `${guard.found.map((f) => `${f.resume}\nCe test réussit sur l'ancien code et échoue sur le tien :\n${f.test}\n${f.output}`).join('\n\n')}\n\nRétablis l'ancien résultat tout en gardant la correction. Seulement si le défaut ne peut pas être corrigé autrement, ajoute au résumé une ligne « Changement voulu : raison ».`);
+                  return refuse('Comportement modifié en dehors du défaut', `${guard.found.map((f, i) => `Écart ${i + 1} : ${f.resume}\nLe test ${guardTestFile(f.test, i)} (à lire en entier) réussit sur l'ancien code et échoue sur le tien :\n${f.output.slice(-600)}`).join('\n\n')}\n\nRétablis l'ancien résultat tout en gardant la correction. Seulement si le défaut ne peut pas être corrigé autrement, ajoute au résumé une ligne « Changement voulu : raison ».`);
                 }
                 guardNote = [guardNote, `Comportement modifié, vérifié par le gardien : ${list}`].filter(Boolean).join('\n');
               } else if (!minor.length) say(`Gardien : ${{ stable: 'aucun autre comportement modifié.', impossible: 'vérification impossible sur ce projet.', indetermine: 'pas de réponse exploitable.' }[guard.status]}`);
@@ -3053,7 +3108,10 @@ ${failOutput}`);
         rejected = await attempt(currentPatch, canRetry, retryIdx === 0);
         if (!rejected || quotaHit || outcome === 'commit' || outcome === 'livré') break;
         if (TOKEN_CAP && freshTokens >= TOKEN_CAP) {
-          if (canRetry) say(`Plafond de tokens atteint (${freshTokens.toLocaleString('fr-FR')} hors cache) : pas de nouvelle tentative.`);
+          if (canRetry) {
+            incidents.add('plafond-tokens');
+            say(`Plafond de tokens atteint (${freshTokens.toLocaleString('fr-FR')} hors cache) : pas de nouvelle tentative.`);
+          }
           break;
         }
         say(`Nouvelle tentative${rejected.inPlace ? ' (réparation rapide sur place)' : ''} (${retryIdx + 1}/${MAX_RETRIES}) …`);
@@ -3137,6 +3195,8 @@ ${failOutput}`);
   if (pipelineMeta && !stopped && !quotaHit) postComment(task.issue, resultComment(outcome, detail));
   const entry = {
     id: task.id, date: new Date().toISOString(), outcome, detail, tokens: tokensUsed, interrupted,
+    moteur: `${PROVIDER}:${MODEL}`, ...(REVIEWER ? { relecteur: `${REVIEWER}:${REVIEW_MODEL}` } : {}), dureeMs: Math.round(process.uptime() * 1000),
+    ...(incidents.size ? { incidents: [...incidents] } : {}),
     ...(quotaHit ? { quota: true } : {}),
     ...(outcome === 'en attente' || stopped?.waiting ? { waiting: true } : {}),
     ...(pipelineMeta ? { pipeline: pipelineMeta } : {}),

@@ -523,6 +523,19 @@ test('upsertProjectEntry et spreadProjectColorsFile sérialisent les écritures 
   }
 });
 
+test('un verrou laissé par un programme disparu ne bloque pas l’ajout d’un projet', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-dead-lock-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const projectsFile = path.join(dir, 'projects.json');
+  const gone = spawn(process.execPath, ['-e', ''], { stdio: 'ignore', windowsHide: true });
+  await new Promise((resolve) => { gone.on('close', resolve); });
+  fs.writeFileSync(`${projectsFile}.lock`, `${gone.pid}\n`);
+  const before = Date.now();
+  upsertProjectEntry(projectsFile, { id: 'p0', path: path.join(dir, 'p0'), name: 'P0' });
+  assert.ok(Date.now() - before < 5000);
+  assert.equal(fs.existsSync(`${projectsFile}.lock`), false);
+});
+
 test('upsertProjectEntry attend la libération d’un verrou ancien sans écraser un rééquilibrage en cours', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-stale-lock-'));
   try {

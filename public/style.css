@@ -661,6 +661,11 @@ body.hide-cure [data-run-mode="cure"], body.hide-cure [data-act="cure"] { displa
 .net { display: grid; gap: .35rem; padding: .2rem 0 .6rem; }
 .net h3 { font-size: 1rem; }
 .net-row { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr) 3.4rem; align-items: center; gap: .75rem; }
+.bilan-row { grid-template-columns: 11rem minmax(4rem, 1fr) 3.4rem 15rem; }
+#bilan-body h3 { font-size: 1rem; margin-top: .6rem; }
+#bilan-body .card .bad { color: var(--bad); font-weight: 600; white-space: nowrap; }
+body.hide-bilan #btn-bilan { display: none; }
+@media (max-width: 700px) { .bilan-row { grid-template-columns: minmax(0, 1fr) 3.4rem; } .bilan-row .net-track { display: none; } .bilan-row .muted { grid-column: 1 / -1; } }
 .net-row b { font-variant-numeric: tabular-nums; text-align: right; }
 .net-track { height: 10px; border-radius: 5px; background: color-mix(in srgb, var(--time) 25%, transparent); overflow: hidden; }
 .net-track i { display: block; height: 100%; background: var(--time); }

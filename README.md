@@ -182,6 +182,16 @@ Utilise une démonstration avec des données fictives : la commande est lancée 
 
 Une Cure consomme bien plus de tokens qu'une passe d'entretien. Commence par un seul projet.
 
+## Le bilan d'AIM
+
+**Menu › Bilan d'AIM** rassemble ce qui s'est passé dans tous tes projets : passes réussies, tokens perdus, résultats des Cures et, surtout, les **causes d'échec qui reviennent**. Ce comptage est fait sans IA.
+
+Quand une même cause se répète (3 fois par défaut), AIM pose **une seule question** à l'IA à la fin du cycle : pourquoi, et que corriger dans AIM ? La réponse s'affiche dans le bilan, avec son niveau de confiance. Une proposition qui rendrait un contrôle moins sévère est signalée.
+
+Rien n'est appliqué sans toi. Une fois la cause traitée, clique sur **Marquer comme réglé** : si elle se reproduit, elle revient d'elle-même dans la liste.
+
+Réglages : Paramètres › « Auto-évaluation des échecs ».
+
 ## Thèmes
 
 **Menu**, **Paramètres**, « Thème par défaut » : système, clair, sombre ou **Phosphore** (terminal rétrofuturiste : toute l'interface prend la teinte choisie dans « Couleur d'accent (thème Phosphore) »). Le bouton **Thème** du menu passe de l'un à l'autre.

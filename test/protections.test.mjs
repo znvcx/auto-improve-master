@@ -67,7 +67,8 @@ test('budget d’une Cure : cache non compté, une part par étape, la moitié a
   const queue = [step(['--cure', 'audit']), step(['v1']), step(['v2']), step(['filet']), step(['bilan'], { sansIA: true })];
   assert.equal(cureStepBudget(queue, queue[0], 6000), 3000);
   queue[0].status = 'done';
-  assert.equal(cureStepBudget(queue, queue[1], 3000), 1000);
+  assert.equal(cureStepBudget(queue, queue[1], 3000), 1286);
+  assert.equal(cureStepBudget(queue, queue[3], 3000), 429, 'les tests renforcés pèsent trois fois moins qu’une vague');
   assert.equal(cureStepBudget(queue, queue[1], Infinity), Infinity);
 });
 
@@ -75,6 +76,49 @@ test('reprise après quota : le moteur épuisé ne revient pas comme relecteur',
   const step = { id: 's', kind: 'cure', label: 'x', provider: 'claude', review: 'codex', args: ['run', '--provider', 'claude', '--model', 'sonnet', '--review', 'codex'] };
   assert.equal(redoStep(step, 'codex', '', ['codex']).review, null);
   assert.equal(redoStep(step, 'codex', '', ['codex', 'agy']).review, 'agy');
+});
+
+test('gardien : sa réponse est lue même sans bloc, après des commandes pleines d’accolades', (t) => {
+  const answer = [`[outil] node -e "if (a) { b() }"`, 'test(() => {', '  ok();', '});', JSON.stringify({ ecarts: ECART }, null, 2)].join('\n');
+  const s = repo(t, `if (prompt.includes('GARDIEN DES COMPORTEMENTS')) say(${JSON.stringify(answer)});
+else { if (prompt.includes('en dehors du défaut')) { ${save('src/calcul.mjs', FIXED)} } else { ${save('src/calcul.mjs', DRIFT)} } ${save('test/calcul.test.mjs', GOOD_TEST)} resume(${FIX}); }`);
+  const r = s.run([], { AIM_GARDIEN: 'toujours' });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /Gardien : les décimales sont arrondies/);
+  assert.doesNotMatch(r.out, /pas de réponse exploitable/);
+});
+
+test('gardien : un très long test ne cache pas l’écart à l’auteur', (t) => {
+  const long = [{ resume: 'les décimales sont arrondies', test: `${CAUGHT}${'// remplissage\n'.repeat(600)}` }];
+  const s = repo(t, engine(long, `if (prompt.includes('en dehors du défaut')) { ${save('src/calcul.mjs', FIXED)} } else { ${save('src/calcul.mjs', DRIFT)} } resume(${FIX});`));
+  const r = s.run([], { AIM_GARDIEN: 'toujours' });
+  assert.equal(r.status, 0, r.out);
+  const retry = s.prompts().find((p) => p.includes('RÉPARATION RAPIDE'));
+  assert.match(retry, /Écart 1 : les décimales sont arrondies/);
+  assert.match(retry, /gardien-1\.txt \(à lire en entier\)/);
+  assert.equal(s.read('.auto-improve/gardien-1.txt'), long[0].test);
+});
+
+test('gardien muet : la passe continue, et l’historique garde l’ennui, le moteur et la durée', (t) => {
+  const s = repo(t, `if (prompt.includes('GARDIEN DES COMPORTEMENTS')) say('Je ne sais pas.');
+else { ${save('src/calcul.mjs', FIXED)} ${save('test/calcul.test.mjs', GOOD_TEST)} resume(${FIX}); }`);
+  const r = s.run([], { AIM_GARDIEN: 'toujours' });
+  assert.equal(r.status, 0, r.out);
+  const last = s.data('state.json').history.at(-1);
+  assert.deepEqual(last.incidents, ['gardien-illisible']);
+  assert.match(last.moteur, /^claude:/);
+  assert.ok(last.dureeMs > 0);
+});
+
+test('tests de l’auteur qui ne finissent pas : renvoyés à l’auteur, qui les répare', (t) => {
+  const stuck = `${GOOD_TEST}setInterval(() => {}, 1000);\n`;
+  const s = repo(t, `${save('src/calcul.mjs', FIXED)}
+if (prompt.includes('ne finissent pas')) { ${save('test/calcul.test.mjs', GOOD_TEST)} } else { ${save('test/calcul.test.mjs', stuck)} }
+resume(${FIX});`, { config: { checkTimeoutMs: 4000 } });
+  const r = s.run();
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /Nouvelle tentative/);
+  assert.match(r.out, /Résultat : commit/);
 });
 
 test('gardien : une fausse alerte ne bloque rien, et il se limite à la Cure par défaut', (t) => {

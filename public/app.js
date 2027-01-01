@@ -3313,6 +3313,7 @@ let autoUpdatesEnabled;
 let runModeDefaultApplied = false;
 window.applyRunConfig = (values) => {
   document.body.classList.toggle('hide-cure', values['features.cure'] === false);
+  document.body.classList.toggle('hide-bilan', values['features.bilanAim'] === false);
   for (const [mode, key] of [['entretien', 'content.modeEntretien'], ['cure', 'content.modeCure'], ['issues', 'content.modeIssues']]) {
     if (values[key]) document.querySelector(`[data-run-mode="${mode}"] [data-mode-label]`).textContent = values[key];
   }

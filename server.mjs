@@ -21,6 +21,7 @@ import { ideaTitle, parseIssueNumberFromUrl, sanitizeIssueLabel, validateIdeaTex
 import { allowSleep, keepAwake } from './lib/keep-awake.mjs';
 import { buildMap } from './lib/mindmap.mjs';
 import { buildStepSummary } from './lib/step-summary.mjs';
+import { buildBilan, causesToExplain, explainCauses, loadMemory, readProjects, setSettled } from './lib/bilan.mjs';
 import { analyzeStepFailure, createFailureIssue, shouldAnalyzeFailure } from './lib/failure-analysis.mjs';
 import { handleNativeLaunch } from './lib/native-launch.mjs';
 import { openLocalFolder } from './lib/open-folder.mjs';
@@ -49,7 +50,7 @@ import { autoUpdateRunner } from './lib/onboard.mjs';
 import { fetchIssueThread, fetchIssueUrl, OPEN_ISSUES_ARGS, parseOpenIssues, postIssueReply } from './lib/issues.mjs';
 import { shutdownServer, spawnDetachedServer } from './lib/server-control.mjs';
 import { cancelPcShutdown, schedulePcShutdown } from './lib/shutdown.mjs';
-import { addSubagent, deleteSubagent, generateSubagentWithAI, moveSubagent, updateSubagent } from './lib/subagents.mjs';
+import { addSubagent, deleteSubagent, generateSubagentWithAI, invokeReadOnlyAI, moveSubagent, updateSubagent } from './lib/subagents.mjs';
 import { addMotif, MOTIF_MARKER, parseMotifLine } from './lib/contagion.mjs';
 import { trialConfig } from './lib/epreuve.mjs';
 import { mergeTokenUsage, parseUsageMarkerLine, USAGE_MARKER } from './lib/token-usage.mjs';
@@ -74,6 +75,7 @@ const PROJECTS_FILE = path.join(HERE, 'projects.json');
 const VITRINE_FILE = path.join(HERE, 'vitrine.json');
 // Défauts prouvés dans un projet, à rechercher dans les autres (lib/contagion.mjs).
 const MOTIFS_FILE = path.join(HERE, '.auto-improve', 'motifs.json');
+const BILAN_FILE = path.join(HERE, '.auto-improve', 'bilan.json');
 // Consigne de méthode retenue par « npm run evoluer » (scripts/evoluer.mjs).
 const CONSIGNE_FILE = path.join(HERE, '.auto-improve', 'consigne.json');
 const VITRINE_DATA_DIR = path.join(HERE, '.auto-improve', 'vitrine');
@@ -1101,7 +1103,27 @@ async function executeVitrine(jobs) {
   }
 }
 
+// Bilan d'AIM : le diagnostic en cours, partagé entre la fin d'un cycle et le bouton de l'écran.
+let diagnosticRunning = null;
+const bilanOptions = () => ({ jours: Number(appConfig.get('behavior.bilanJours')) || 30, seuil: Number(appConfig.get('behavior.bilanSeuil')) || 3 });
+
+/** Explique les causes d'échec qui reviennent, avec le moteur d'analyse choisi ou celui du dernier cycle. Rend le nombre de causes expliquées. */
+function runDiagnostic() {
+  diagnosticRunning ??= (async () => {
+    const last = state.queue.findLast((s) => s.provider && !exhaustedEngines.has(s.provider));
+    const provider = String(appConfig.get('behavior.failureAnalysisProvider') || '') || last?.provider || enabledProviders()[0];
+    const model = String(appConfig.get('behavior.failureAnalysisModel') || '').trim() || (last?.provider === provider ? last.model : undefined);
+    const timeoutMs = (Number(appConfig.get('behavior.bilanDelaiSec')) || 300) * 1000;
+    return explainCauses({
+      projects: getProjects(), file: BILAN_FILE, toolRoot: HERE, provider, model, ...bilanOptions(),
+      aiRunner: (request) => invokeReadOnlyAI({ ...request, timeoutMs }),
+    });
+  })().finally(() => { diagnosticRunning = null; });
+  return diagnosticRunning;
+}
+
 async function finishRun() {
+  const worked = state.queue.some((s) => s.provider && !s.dryRun && ['done', 'failed'].includes(s.status));
   clearInterval(saveTimer);
   invalidateProjectStatusCache();
   state.finishedAt = new Date().toISOString();
@@ -1112,6 +1134,13 @@ async function finishRun() {
   if (pilotOffer?.kind === 'switch' && !pilotOffer.redo) setOffer(null);
 
   broadcast('run_end', { queue: state.queue, finishedAt: state.finishedAt, stopReason: state.stopReason });
+
+  if (worked && !state.stopRequested && appConfig.get('features.bilanAim') !== false && appConfig.get('features.bilanDiagnostic') !== false) {
+    const done = runDiagnostic().catch((err) => console.error('Diagnostic du bilan :', err.message));
+    // Le PC ne s'éteint qu'une fois le diagnostic rendu. Un cycle relancé entre-temps garde l'extinction pour sa propre fin.
+    if (state.shutdownOnFinish) await done;
+    if (state.running) return;
+  }
 
   if (state.shutdownOnFinish) {
     const wasStopped = state.stopRequested;
@@ -1225,7 +1254,7 @@ async function addCommitSummaries(projectPath, attempts) {
 }
 
 // Actions qui agissent sur le PC, la production ou le programme lui-même : AIM_ADMIN_TOKEN les protège comme les paramètres.
-const ADMIN_ACTIONS = /^\/api\/(vitrine\/.+|native-launch|open-folder|shutdown(-.+)?|server\/.+|tool-update\/.+|deploy(-.+)?|wrapup)$/;
+const ADMIN_ACTIONS = /^\/api\/(vitrine\/.+|native-launch|open-folder|shutdown(-.+)?|server\/.+|tool-update\/.+|deploy(-.+)?|wrapup|bilan\/.+)$/;
 
 async function handleRequest(req, res) {
   const securityError = validateRequestSecurity(req, PORT, effectiveAllowedHosts());
@@ -1669,6 +1698,33 @@ async function handleRequest(req, res) {
     };
 
     return runId ? withRunLock(runId, runIssueCreate) : runIssueCreate();
+  }
+
+  if (url.pathname === '/api/bilan' || url.pathname.startsWith('/api/bilan/')) {
+    if (appConfig.get('features.bilanAim') === false) return sendJson(res, 403, { error: 'Le bilan d’AIM est désactivé dans les paramètres.' });
+    const read = async () => {
+      const bilan = buildBilan(await readProjects(getProjects()), { memoire: await loadMemory(BILAN_FILE), ...bilanOptions() });
+      return { ...bilan, aExpliquer: causesToExplain(bilan).length, diagnosticEnCours: Boolean(diagnosticRunning) };
+    };
+    if (req.method === 'GET' && url.pathname === '/api/bilan') return sendJson(res, 200, await read());
+    if (req.method === 'POST' && url.pathname === '/api/bilan/diagnostic') {
+      if (!await readJsonBody(req, res)) return;
+      try {
+        await runDiagnostic();
+      } catch (err) {
+        return sendJson(res, 502, { error: `Diagnostic impossible : ${err.message}` });
+      }
+      return sendJson(res, 200, await read());
+    }
+    if (req.method === 'POST' && url.pathname === '/api/bilan/regler') {
+      const body = await readJsonBody(req, res);
+      if (!body) return;
+      const cle = (await read()).causes.find((c) => c.cle === body.cle)?.cle;
+      if (!cle) return sendJson(res, 404, { error: 'Cause introuvable.' });
+      await setSettled(BILAN_FILE, cle, body.regle === true);
+      return sendJson(res, 200, await read());
+    }
+    return sendJson(res, 404, { error: 'Route inconnue.' });
   }
 
   if (req.method === 'GET' && url.pathname === '/api/cure') {
