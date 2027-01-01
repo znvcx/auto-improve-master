@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +7,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { inferYunohostSuggestions, testSshConnection, writeEnvValues } from '../lib/setup.mjs';
 import { handleSetupRoute } from '../lib/setup-routes.mjs';
-import { prepareProjectFiles, upsertProjectEntry } from '../lib/onboard.mjs';
+import { commitPreparedFiles, prepareProjectFiles, upsertProjectEntry } from '../lib/onboard.mjs';
 import { hexToHue, hslToHex, pickDistinctColor, shouldRebalanceColors, spreadProjectColors } from '../lib/projects.mjs';
 
 /** Contexte factice : capture la réponse JSON au lieu d'utiliser un vrai serveur. */
@@ -604,5 +604,112 @@ test('upsertProjectEntry attend la libération d’un verrou ancien sans écrase
     assert.deepEqual(list.map((p) => p.id).sort(), ['p0', 'p1']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('commitPreparedFiles et POST /api/setup/project/runner ne bloquent pas la boucle d’événements', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-commit-async-'));
+  const git = (...args) => {
+    const res = spawnSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true });
+    assert.equal(res.status, 0, `git ${args.join(' ')} a échoué : ${res.stderr || res.stdout}`);
+    return res;
+  };
+  try {
+    git('init', '-b', 'main');
+    git('config', 'user.name', 'Test AIM');
+    git('config', 'user.email', 'test@exemple.com');
+    fs.writeFileSync(path.join(dir, 'README.md'), 'init\n');
+    git('add', 'README.md');
+    git('commit', '-m', 'init');
+
+    fs.writeFileSync(path.join(dir, '.gitignore'), '.auto-improve/\n');
+
+    let timerFired = false;
+    const timer = setTimeout(() => { timerFired = true; }, 0);
+    const res = await commitPreparedFiles(dir, 'chore: test async');
+    clearTimeout(timer);
+
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.committed, true);
+    assert.equal(timerFired, true, 'la boucle d’événements a été bloquée pendant commitPreparedFiles');
+
+    // Vérifie aussi l'appel via POST /api/setup/project/runner avec await.
+    const toolRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-tool-'));
+    try {
+      fs.mkdirSync(path.join(toolRoot, 'templates'), { recursive: true });
+      fs.writeFileSync(path.join(toolRoot, 'templates', 'run.mjs'), '// {{PROJECT_NAME}}\n');
+      const projectsFile = path.join(toolRoot, 'projects.json');
+      fs.writeFileSync(projectsFile, JSON.stringify([{ id: 'p1', name: 'P1', path: dir, branch: 'main' }]));
+
+      const sent = [];
+      const ctx = {
+        toolRoot,
+        projectsFile,
+        envFile: path.join(toolRoot, '.env'),
+        envExampleFile: path.join(toolRoot, '.env.example'),
+        port: 4100,
+        isBusy: () => false,
+        readJsonBody: async () => ({ id: 'p1', commit: true }),
+        sendJson: (_r, status, payload) => sent.push({ status, payload }),
+      };
+
+      let routeTimerFired = false;
+      const routeTimer = setTimeout(() => { routeTimerFired = true; }, 0);
+      await handleSetupRoute({ method: 'POST' }, { headersSent: false }, new URL('http://localhost/api/setup/project/runner'), ctx);
+      clearTimeout(routeTimer);
+
+      assert.equal(sent[0].status, 200);
+      assert.deepEqual(sent[0].payload, { ok: true, commit: { ok: true, committed: true } });
+      assert.equal(routeTimerFired, true, 'la boucle d’événements a été bloquée sur /api/setup/project/runner');
+    } finally {
+      fs.rmSync(toolRoot, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('commitPreparedFiles laisse un hook pre-commit lent terminer sans laisser .git/index.lock', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-commit-hook-'));
+  const git = (...args) => {
+    const res = spawnSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true });
+    assert.equal(res.status, 0, `git ${args.join(' ')} a échoué : ${res.stderr || res.stdout}`);
+    return res;
+  };
+  try {
+    git('init', '-b', 'main');
+    git('config', 'user.name', 'Test AIM');
+    git('config', 'user.email', 'test@exemple.com');
+    fs.writeFileSync(path.join(dir, 'README.md'), 'init\n');
+    git('add', 'README.md');
+    git('commit', '-m', 'init');
+
+    const hookPath = path.join(dir, '.git', 'hooks', 'pre-commit');
+    fs.writeFileSync(
+      hookPath,
+      '#!/bin/sh\nif [ ! -f .git/hook-ran ]; then\n  touch .git/hook-ran\n  sleep 0.4\nfi\n',
+      { mode: 0o755 },
+    );
+
+    fs.writeFileSync(path.join(dir, '.gitignore'), '.auto-improve/\n');
+    const first = await commitPreparedFiles(dir, 'chore: hook lent', { timeoutMs: 50 });
+    assert.equal(first.ok, true, first.error);
+    assert.equal(first.committed, true);
+    assert.equal(fs.existsSync(path.join(dir, '.git', 'index.lock')), false, '.git/index.lock ne doit pas subsister');
+
+    fs.writeFileSync(path.join(dir, '.gitignore'), '.auto-improve/\n*.log\n');
+    const second = await commitPreparedFiles(dir, 'chore: second commit', { timeoutMs: 50 });
+    assert.equal(second.ok, true, second.error);
+    assert.equal(second.committed, true);
+  } finally {
+    for (let i = 0; i < 15; i++) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+        break;
+      } catch (err) {
+        if ((err.code !== 'EPERM' && err.code !== 'EBUSY') || i === 14) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
   }
 });
