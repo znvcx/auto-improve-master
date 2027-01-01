@@ -36,15 +36,22 @@ test('arrêt forcé : run_end attend la fin de taskkill et la suppression de run
   fs.mkdirSync(path.dirname(runnerScript), { recursive: true });
   fs.writeFileSync(runnerScript, '// test\n');
 
-  const prevRunsDir = process.env.AIM_RUNS_DIR;
+  const prevEnv = {
+    AIM_RUNS_DIR: process.env.AIM_RUNS_DIR,
+    AIM_PILOT_FILE: process.env.AIM_PILOT_FILE,
+    AIM_APP_CONFIG_FILE: process.env.AIM_APP_CONFIG_FILE,
+    AIM_APP_CONFIG_HISTORY_FILE: process.env.AIM_APP_CONFIG_HISTORY_FILE,
+  };
   process.env.AIM_RUNS_DIR = runsDir;
+  process.env.AIM_PILOT_FILE = path.join(tmpDir, 'pilot.json');
+  process.env.AIM_APP_CONFIG_FILE = path.join(tmpDir, 'app-config.json');
+  process.env.AIM_APP_CONFIG_HISTORY_FILE = path.join(tmpDir, 'app-config-history.json');
 
   const existsSync = fs.existsSync;
   const readFileSync = fs.readFileSync;
   t.mock.method(fs, 'existsSync', (fichier) => {
     if (fichier === fichierProjets) return true;
     if (fichier === path.join(racine, '.env')) return false;
-    if (fichier === path.join(racine, '.auto-improve', 'pilot.json')) return false;
     return existsSync(fichier);
   });
   t.mock.method(fs, 'readFileSync', (fichier, ...args) => {
@@ -105,8 +112,10 @@ test('arrêt forcé : run_end attend la fin de taskkill et la suppression de run
   syncBuiltinESMExports();
 
   t.after(() => {
-    if (prevRunsDir === undefined) delete process.env.AIM_RUNS_DIR;
-    else process.env.AIM_RUNS_DIR = prevRunsDir;
+    for (const [key, val] of Object.entries(prevEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
     fs.rmSync(tmpDir, { recursive: true, force: true });
     syncBuiltinESMExports();
   });
