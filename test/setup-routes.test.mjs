@@ -713,3 +713,86 @@ test('commitPreparedFiles laisse un hook pre-commit lent terminer sans laisser .
     }
   }
 });
+
+test('handleSetupRoute refuse une mise à jour concurrente du runner (409) et commitPreparedFiles sérialise par dépôt', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-concurrent-runner-'));
+  const toolRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-tool-concurrent-'));
+  const git = (...args) => {
+    const res = spawnSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true });
+    assert.equal(res.status, 0, `git ${args.join(' ')} a échoué : ${res.stderr || res.stdout}`);
+    return res;
+  };
+  try {
+    git('init', '-b', 'main');
+    git('config', 'user.name', 'Test AIM');
+    git('config', 'user.email', 'test@exemple.com');
+    fs.writeFileSync(path.join(dir, 'README.md'), 'init\n');
+    git('add', 'README.md');
+    git('commit', '-m', 'init');
+
+    fs.mkdirSync(path.join(toolRoot, 'templates'), { recursive: true });
+    fs.writeFileSync(path.join(toolRoot, 'templates', 'run.mjs'), '// {{PROJECT_NAME}}\n// AIM_RUNNER_V2\n');
+    const projectsFile = path.join(toolRoot, 'projects.json');
+    fs.writeFileSync(projectsFile, JSON.stringify([{ id: 'p1', name: 'P1', path: dir, branch: 'main' }]));
+
+    let resolveBody1Read;
+    const body1Read = new Promise((r) => { resolveBody1Read = r; });
+
+    const sent1 = [];
+    const ctx1 = {
+      toolRoot,
+      projectsFile,
+      envFile: path.join(toolRoot, '.env'),
+      envExampleFile: path.join(toolRoot, '.env.example'),
+      port: 4100,
+      isBusy: () => false,
+      readJsonBody: async () => {
+        resolveBody1Read();
+        return { mode: 'edit', id: 'p1', entry: { name: 'P1', branch: 'main' }, commit: true };
+      },
+      sendJson: (_r, status, payload) => sent1.push({ status, payload }),
+    };
+
+    const sent2 = [];
+    const ctx2 = {
+      ...ctx1,
+      readJsonBody: async () => ({ id: 'p1', commit: true }),
+      sendJson: (_r, status, payload) => sent2.push({ status, payload }),
+    };
+
+    const req1 = handleSetupRoute({ method: 'POST' }, { headersSent: false }, new URL('http://localhost/api/setup/project'), ctx1);
+    await body1Read;
+    await Promise.resolve();
+    const req2 = handleSetupRoute({ method: 'POST' }, { headersSent: false }, new URL('http://localhost/api/setup/project/runner'), ctx2);
+
+    await Promise.all([req1, req2]);
+
+    assert.equal(sent1[0].status, 200);
+    assert.equal(sent1[0].payload.commit.ok, true, sent1[0].payload.commit.error);
+    assert.equal(sent2[0].status, 409, 'la requête concurrente doit être refusée en 409');
+    assert.match(sent2[0].payload.error, /opération est en cours/);
+
+    // Une fois la première opération terminée, une nouvelle mise à jour du runner passe à nouveau.
+    const sent3 = [];
+    fs.writeFileSync(path.join(toolRoot, 'templates', 'run.mjs'), '// {{PROJECT_NAME}}\n// AIM_RUNNER_V2\n// v2\n');
+    await handleSetupRoute({ method: 'POST' }, { headersSent: false }, new URL('http://localhost/api/setup/project/runner'), {
+      ...ctx1,
+      readJsonBody: async () => ({ id: 'p1', commit: true }),
+      sendJson: (_r, status, payload) => sent3.push({ status, payload }),
+    });
+    assert.equal(sent3[0].status, 200);
+    assert.equal(sent3[0].payload.commit.ok, true, sent3[0].payload.commit.error);
+    assert.equal(sent3[0].payload.commit.committed, true);
+
+    // Deux appels directs concurrents à commitPreparedFiles sur le même dépôt sont sérialisés.
+    fs.writeFileSync(path.join(dir, '.gitignore'), '.auto-improve/\n*.tmp\n');
+    const c1 = commitPreparedFiles(dir, 'chore: commit 1');
+    const c2 = commitPreparedFiles(dir, 'chore: commit 2');
+    const [r1, r2] = await Promise.all([c1, c2]);
+    assert.equal(r1.ok, true, r1.error);
+    assert.equal(r2.ok, true, r2.error);
+  } finally {
+    fs.rmSync(toolRoot, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
