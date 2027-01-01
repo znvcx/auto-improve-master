@@ -14,7 +14,9 @@
   const copy = (v) => JSON.parse(JSON.stringify(v));
   const pick = (sel) => body.querySelector(sel);
   const stateOf = (id) => data.items.find((i) => i.id === id) || {};
-  const shotUrl = (id, v, suffix = '') => `/vitrine/assets/shots/${encodeURIComponent(id)}${suffix}.webp?v=${v}`;
+  // Avec un jeton d'administration, le serveur donne une clé qui ouvre l'aperçu et les images en lecture seule.
+  const previewUrl = () => (data?.cle ? `/vitrine/~${data.cle}/` : '/vitrine/');
+  const shotUrl = (id, v, suffix = '') => `${previewUrl()}assets/shots/${encodeURIComponent(id)}${suffix}.webp?v=${v}`;
   const isStale = (item, st) => item.visible && item.capture.mode === 'auto' && !st.pending && (!st.shot || st.commits > 0);
 
   function field(label, input, help = '') {
@@ -38,7 +40,7 @@
     const figure = (title, url, phone) => `<figure><figcaption>${title}</figcaption>${url
       ? `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${title} de ${esc(item.name)}" class="vi-desk"></a>${phone ? `<a href="${phone}" target="_blank" rel="noopener"><img src="${phone}" alt="" class="vi-phone"></a>` : ''}`
       : '<p class="muted">Aucune image</p>'}</figure>`;
-    const next = (kind, v) => `/api/vitrine/pending/${encodeURIComponent(item.id)}/${kind}.webp?v=${v}`;
+    const next = (kind, v) => `/api/vitrine/pending/${encodeURIComponent(item.id)}/${kind}.webp?v=${v}${data.cle ? `&cle=${data.cle}` : ''}`;
     return `<div class="vi-compare">
       ${figure('Actuelle', st.shot && shotUrl(item.id, st.shot), item.phone && st.phone && shotUrl(item.id, st.phone, '-m'))}
       ${figure('Nouvelle', next('desk', st.pending.shot), st.pending.phone && next('phone', st.pending.phone))}
@@ -191,7 +193,7 @@
     const label = data.config.publish.type === 'none' ? 'Fabriquer la page' : 'Mettre en ligne';
     return `<div class="wu-footer"><div class="su-actions">
         <button type="button" class="btn" data-capture disabled>Refaire les captures</button>
-        ${ready ? '<a class="btn" href="/vitrine/" target="_blank" rel="noopener">Aperçu</a>' : ''}
+        ${ready ? `<a class="btn" href="${previewUrl()}" target="_blank" rel="noopener">Aperçu</a>` : ''}
         <button type="button" class="btn btn-primary" data-publish ${ready && !data.busy ? '' : 'disabled'}>${label}</button>
       </div>
       ${data.busy ? '<small class="muted">Une opération est en cours : les boutons reviennent à la fin.</small>' : waiting ? `<small class="muted">${plural(waiting, 'capture')} à valider ci-dessus. Sans réponse, la page garde l’image actuelle.</small>` : ''}</div>`;
@@ -217,7 +219,7 @@
   async function load() {
     if (!data) body.innerHTML = '<p class="muted" role="status">Lecture de la vitrine…</p>';
     try {
-      const res = await fetch('/api/vitrine');
+      const res = await fetch('/api/vitrine', { headers: adminTokenHeader() });
       const next = await res.json();
       if (!res.ok) throw new Error(next.error || 'Lecture impossible.');
       data = next;

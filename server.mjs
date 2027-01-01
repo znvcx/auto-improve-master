@@ -56,7 +56,7 @@ import { trialConfig } from './lib/epreuve.mjs';
 import { computeStepQuotaUsage, formatStepUsageLine, mergeTokenUsage, parseUsageMarkerLine, USAGE_MARKER } from './lib/token-usage.mjs';
 import { checkReadable, parseUntil, UntilRun } from './lib/until.mjs';
 import { applyToolUpdate, checkToolUpdate } from './lib/updater.mjs';
-import { handleVitrineRoute } from './lib/vitrine-routes.mjs';
+import { handleVitrineRoute, openVitrineKey } from './lib/vitrine-routes.mjs';
 import { planWrapup, runWrapupProject } from './lib/wrapup.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1338,8 +1338,8 @@ async function addCommitSummaries(projectPath, attempts) {
   }
 }
 
-// Actions qui agissent sur le PC, la production ou le programme lui-même : AIM_ADMIN_TOKEN les protège comme les paramètres.
-const ADMIN_ACTIONS = /^\/api\/(vitrine\/.+|native-launch|open-folder|shutdown(-.+)?|server\/.+|tool-update\/.+|deploy(-.+)?|wrapup|bilan\/.+)$/;
+// AIM_ADMIN_TOKEN protège, comme les paramètres, tout ce qui agit (lancer, commiter, pousser, modifier) et la vitrine, même en lecture.
+const needsAdmin = (method, pathname) => (pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(method)) || /^\/(api\/)?vitrine(\/|$)/.test(pathname);
 
 async function handleRequest(req, res) {
   const securityError = validateRequestSecurity(req, PORT, effectiveAllowedHosts());
@@ -1348,9 +1348,11 @@ async function handleRequest(req, res) {
   }
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
 
-  if (req.method === 'POST' && ADMIN_ACTIONS.test(url.pathname)) {
+  if (needsAdmin(req.method, url.pathname)) {
+    // Un lien ou une image ne peut pas envoyer le jeton : leur adresse porte une clé qui n'ouvre que la lecture de la vitrine.
+    const keyed = openVitrineKey(url) && req.method === 'GET';
     const access = checkAdminAccess(req);
-    if (!access.ok) return sendJson(res, access.status, { error: `${access.error} Saisis le jeton dans Menu › Paramètres.`, authRequired: access.authRequired });
+    if (!access.ok && !(keyed && access.status === 401)) return sendJson(res, access.status, { error: `${access.error} Saisis le jeton dans Menu › Paramètres.`, authRequired: access.authRequired });
   }
 
   if (await handleAppConfigRoute(req, res, url, {

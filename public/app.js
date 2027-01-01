@@ -2871,7 +2871,7 @@ async function postSubagentAction(endpoint, payload) {
   subagentFormError.textContent = '';
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...adminTokenHeader() },
     body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({}));
@@ -2911,7 +2911,7 @@ btnSubagentGenerate.addEventListener('click', async () => {
   try {
     const res = await fetch('/api/subagents/generate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...adminTokenHeader() },
       body: JSON.stringify({
         projectId: modalProjectId,
         description,
