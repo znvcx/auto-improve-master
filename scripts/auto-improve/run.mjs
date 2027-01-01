@@ -2722,6 +2722,10 @@ async function cureReport() {
   const measured = cure.filet?.avant || after;
   const langs = [...new Set((after?.essais ?? sample).map((m) => LANG_NAMES[langOf(m.file)]).filter(Boolean))];
   const scope = `${(note ?? cure.filet?.avant)?.aveugle ? `${(note ?? cure.filet.avant).essayes} bug(s) jamais montrés à l'IA` : 'bugs montrés à l\'IA qui a écrit les tests : note flatteuse'}${langs.length ? ` ; code ${langs.join(', ')} seulement` : ''}`;
+  // Le travail fait sur les bugs montrés, à part : il ne dit rien des bugs inconnus, mais sans lui le renfort semble n'avoir servi à rien.
+  const shown = blind.length ? trials.filter((m) => !m.temoin) : [];
+  const shownLeft = (cure.filet?.survivants ?? []).length;
+  const shownLine = shown.length ? `- Bugs montrés à l'IA pour écrire les tests : ${shown.filter((m) => m.attrape).length} sur ${shown.length} attrapés avant, ${Math.max(0, shown.length - shownLeft)} après` : '';
   const idle = idleTests();
   const trial = readJson(TRIAL_FILE);
   const trialLine = trial?.avant && trial?.apres ? `- Épreuve du réel : ${trial.avant.constats.length} problème(s) avant, ${trial.apres.constats.length} après ; page la plus lente ${trial.avant.plusLente} ms avant, ${trial.apres.plusLente} ms après` : '';
@@ -2731,6 +2735,7 @@ async function cureReport() {
     `- Restent à traiter : ${left.length}`,
     later.length ? `- Mineurs, gardés pour plus tard : ${later.length}` : '',
     `- Bugs injectés attrapés par les tests : ${measured ? `${pct(cure.filet?.avant)} avant, ${pct(note)} après (${scope})` : 'non mesuré'}`,
+    shownLine,
     note?.parLangage ? `- Par langage : ${Object.entries(note.parLangage).map(([name, n]) => { const old = cure.filet?.avant?.parLangage?.[name]; return `${name} ${old ? `${pct(old)} avant, ` : ''}${pct(n)} après (${n.essayes} bug(s))`; }).join(' ; ')}` : '',
     idle.length ? `- ${idleText(idle)}` : '',
     trialLine, '',
@@ -3502,7 +3507,9 @@ ${failOutput}`);
     return pushed.status === 0;
   };
   let retouched = '';
-  if (ownFinding && reserveLeft) {
+  // Le renfort des tests n'a pas de défaut à lui dans la Cure : sa remarque suit le chemin des passes ordinaires.
+  const netReserve = task.id === 'cure-filet' && Boolean(reserveLeft);
+  if ((ownFinding || netReserve) && reserveLeft) {
     const reserve = reserveLeft;
     // Écrite d'abord : une retouche coupée en route ne perd pas la remarque.
     addReserveIssue(reserve);
@@ -3546,7 +3553,7 @@ ${failOutput}`);
   }
   if (!DELIVERY) for (const [f, text] of unstable) addPending(`${UNSTABLE_TITLE}${f}`, `Ce test a échoué avec toute la suite, puis réussi sans que rien ait changé. Il fait perdre des essais aux corrections suivantes.\n\n\`\`\`\n${text}\n\`\`\``);
   try {
-    const numbers = task.closed && !unstable.size ? null : publishFindings(task);
+    const numbers = task.closed && !unstable.size && !netReserve ? null : publishFindings(task);
     // Ce correctif, retenté plus tard, fermera l'issue.
     const number = lostTitle && numbers?.get(titleKey(lostTitle));
     const metaFile = createdPatchIds.length ? path.join(PATCH_DIR, `${createdPatchIds.at(-1)}.json`) : null;

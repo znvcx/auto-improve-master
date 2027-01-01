@@ -31,6 +31,26 @@ test('filet : les tests ajoutés doivent attraper au moins un bug injecté, et r
   assert.match(r2.out, /n'attrapent aucun des bugs injectés/);
 });
 
+test('filet : la remarque mineure du relecteur est corrigée aussitôt, sinon elle devient une issue', (t) => {
+  const covered = "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { plafonner } from '../src/calcul.mjs';\ntest('égalité et dépassement', () => { assert.equal(plafonner(5, 5), 5); assert.equal(plafonner(4, 5), 4); });\n";
+  const survivor = { file: 'src/calcul.mjs', index: FIXED.indexOf(' > '), from: ' > ', to: ' < ', line: 2, text: 'if (n > max) return max;' };
+  for (const [touch, commits, issues] of [
+    [`${save('test/filet.test.mjs', `${covered}// dossier nettoyé\n`)}resume('test(calcul): nettoie le dossier');`, 3, []],
+    ['', 2, ['le dossier temporaire reste sur disque.']],
+  ]) {
+    const s = repo(t, `if (prompt.startsWith('Tu relis')) say(prompt.includes('Objectif annoncé : Retouche') ? 'VERDICT: OK' : 'VERDICT: RESERVE\\nPROBLÈME : le dossier temporaire reste sur disque.');
+else if (prompt.includes('Retouche :')) { ${touch} } else { ${save('test/filet.test.mjs', covered)}resume('test(calcul): couvre le plafond'); }`, { source: FIXED });
+    s.write('.auto-improve/cure.json', JSON.stringify({ filet: { survivants: [survivor] }, constats: [] }));
+    s.write('.auto-improve/gh.json', JSON.stringify({ visibility: 'PRIVATE', issues: [] }));
+    const r = s.run(['--cure', 'filet', '--review', 'claude'], { AIM_MAX_RETRIES: '0', FAUX_GH: path.join(s.dir, '.auto-improve', 'gh.json') });
+    assert.equal(r.status, 0, r.out);
+    assert.equal(s.git('log', '--format=%s').trim().split('\n').length, commits, r.out);
+    assert.deepEqual(s.data('gh.json').issues.map((i) => i.title), issues);
+    assert.deepEqual(s.data('cure.json').filet.survivants, []);
+    assert.equal(s.data('state.json').history.length, 1);
+  }
+});
+
 test('Cure : un défaut réel laissé sans correction reste au bilan, un doublon disparaît', (t) => {
   const s = repo(t, `if (prompt.includes("Tu es l'AUDITEUR « bugs »")) json({ constats: [${JSON.stringify(FINDING)}, { ...${JSON.stringify(FINDING)}, titre: 'Le même autrement' }] });
 else if (prompt.includes("Tu es l'AUDITEUR")) json({ constats: [] });
@@ -96,6 +116,10 @@ if (prompt.includes('passe inaperçue')) {
   const report = s.run(['--cure', 'bilan']);
   assert.match(report.out, /attrapés par les tests : 0 % avant, 0 % après \(9 bug\(s\) jamais montrés à l'IA ; code JavaScript seulement\)/);
   assert.deepEqual(s.data('cure.json').filet.apres, { essayes: 9, attrapes: 0, aveugle: true });
+  const { essais, survivants } = s.data('cure.json').filet;
+  const vus = essais.filter((m) => !m.temoin).length;
+  assert.ok(survivants.length < vus);
+  assert.ok(report.out.includes(`pour écrire les tests : 0 sur ${vus} attrapés avant, ${vus - survivants.length} après`), report.out);
 });
 
 test('Cure : un petit fichier ne pèse pas autant qu’un gros, et un bilan sans mesure de départ note aussi à l’aveugle', (t) => {
