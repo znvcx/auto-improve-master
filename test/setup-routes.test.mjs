@@ -44,13 +44,89 @@ test('handleSetupRoute ignore les routes hors /api/setup', async () => {
   }
 });
 
-test('handleSetupRoute refuse les écritures pendant un cycle (409)', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-setup-'));
+test('handleSetupRoute refuse /env pendant un cycle (409) mais l’autorise pendant un hook d’onboarding', async () => {
+  const toolRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-setup-tool-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-setup-repo-'));
+  const savedKey = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'sk-valid-123456';
+  const git = (...args) => {
+    const res = spawnSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true });
+    assert.equal(res.status, 0, `git ${args.join(' ')} a échoué : ${res.stderr || res.stdout}`);
+    return res;
+  };
   try {
-    const { ctx, sent } = makeCtx(dir, { busy: true, body: { id: 'x' } });
+    // 1. Pendant un cycle actif (isBusy === true), /env doit renvoyer 409 et laisser la clé intacte.
+    const { ctx, sent } = makeCtx(toolRoot, { busy: true, body: { id: 'x' } });
     assert.equal(await call('POST', '/api/setup/project/remove', ctx), true);
     assert.equal(sent[0].status, 409);
+
+    const busyEnv = makeCtx(toolRoot, { busy: true, body: { values: { OPENAI_API_KEY: 'sk-revoked-0000' } } });
+    assert.equal(await call('POST', '/api/setup/env', busyEnv.ctx), true);
+    assert.equal(busyEnv.sent[0].status, 409);
+    assert.equal(process.env.OPENAI_API_KEY, 'sk-valid-123456');
+    assert.equal(fs.existsSync(path.join(toolRoot, '.env')), false);
+
+    // 2. Pendant un hook d'onboarding seul (activeSetupWrites > 0, isBusy === false), /env doit renvoyer 200.
+    git('init', '-b', 'main');
+    git('config', 'user.name', 'Test AIM');
+    git('config', 'user.email', 'test@exemple.com');
+    fs.writeFileSync(path.join(dir, 'README.md'), 'init\n');
+    git('add', 'README.md');
+    git('commit', '-m', 'init');
+
+    fs.mkdirSync(path.join(toolRoot, 'templates'), { recursive: true });
+    fs.writeFileSync(path.join(toolRoot, 'templates', 'run.mjs'), '// {{PROJECT_NAME}}\n// AIM_RUNNER_V2\n');
+    const projectsFile = path.join(toolRoot, 'projects.json');
+    fs.writeFileSync(projectsFile, JSON.stringify([{ id: 'p1', name: 'P1', path: dir, branch: 'main' }]));
+
+    let resolveBodyRead;
+    const bodyRead = new Promise((r) => { resolveBodyRead = r; });
+    const sentProject = [];
+    const projectCtx = {
+      toolRoot,
+      projectsFile,
+      envFile: path.join(toolRoot, '.env'),
+      envExampleFile: path.join(toolRoot, '.env.example'),
+      port: 4100,
+      isBusy: () => false,
+      readJsonBody: async () => {
+        resolveBodyRead();
+        return { mode: 'edit', id: 'p1', entry: { name: 'P1', branch: 'main' }, commit: true };
+      },
+      sendJson: (_r, status, payload) => sentProject.push({ status, payload }),
+    };
+
+    const hookEnvSent = [];
+    const hookEnvCtx = {
+      ...projectCtx,
+      readJsonBody: async () => ({ values: { OPENAI_API_KEY: 'sk-updated-7890' } }),
+      sendJson: (_r, status, payload) => hookEnvSent.push({ status, payload }),
+    };
+    const concurrentRemoveSent = [];
+    const concurrentRemoveCtx = {
+      ...projectCtx,
+      readJsonBody: async () => ({ id: 'p1' }),
+      sendJson: (_r, status, payload) => concurrentRemoveSent.push({ status, payload }),
+    };
+
+    const reqProject = call('POST', '/api/setup/project', projectCtx);
+    await bodyRead;
+    await Promise.resolve();
+    const reqRemove = call('POST', '/api/setup/project/remove', concurrentRemoveCtx);
+    const reqEnv = call('POST', '/api/setup/env', hookEnvCtx);
+
+    await Promise.all([reqProject, reqRemove, reqEnv]);
+
+    assert.equal(sentProject[0].status, 200);
+    assert.equal(concurrentRemoveSent[0].status, 409, 'activeSetupWrites doit bloquer les écritures projet concurrentes');
+    assert.equal(hookEnvSent[0].status, 200);
+    assert.equal(hookEnvSent[0].payload.ok, true);
+    assert.equal(process.env.OPENAI_API_KEY, 'sk-updated-7890');
+    assert.match(fs.readFileSync(path.join(toolRoot, '.env'), 'utf8'), /^OPENAI_API_KEY=sk-updated-7890$/m);
   } finally {
+    if (savedKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = savedKey;
+    fs.rmSync(toolRoot, { recursive: true, force: true });
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
