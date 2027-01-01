@@ -631,6 +631,7 @@ test('app-config : paramètres mode direct, réparation sur place, limites de di
     assert.equal(store.get('behavior.relecturePendantTestsSec'), 20);
     assert.equal(store.get('features.testsInstables'), true);
     assert.equal(store.get('features.essaiApresRelecture'), true);
+    assert.equal(store.get('features.retoucheReserves'), true);
     assert.equal(store.update({ 'behavior.relecturePendantTestsSec': 999 }).ok, false);
     assert.equal(store.get('behavior.maxChangedLines'), 1200);
     assert.equal(store.get('behavior.maxChangedFiles'), 40);

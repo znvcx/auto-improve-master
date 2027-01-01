@@ -93,6 +93,8 @@ const UNSTABLE_TESTS = (process.env.AIM_TESTS_INSTABLES ?? (CONFIG.testsInstable
 const REVIEW_DURING_TESTS_MS = Math.max(0, Number(process.env.AIM_RELECTURE_PENDANT_TESTS ?? CONFIG.relecturePendantTests ?? 20) || 0) * 1000;
 // Premier refus du relecteur reçu au dernier essai : l'auteur peut encore y répondre une fois.
 const ANSWER_REVIEW = (process.env.AIM_ESSAI_APRES_RELECTURE ?? (CONFIG.essaiApresRelecture === false ? '0' : '1')) !== '0';
+// Une petite remarque du relecteur est corrigée juste après le commit, au lieu de coûter une passe entière plus tard.
+const RETOUCH = (process.env.AIM_RETOUCHE ?? (CONFIG.retouche === false ? '0' : '1')) !== '0';
 const DIRECT_ISSUE_PROMPT = process.env.AIM_DIRECT_ISSUE_PROMPT || '';
 const stepCancellation = new AbortController();
 let stepCanBeCancelled = true;
@@ -1170,6 +1172,13 @@ function addPending(title, body) {
   const before = fs.existsSync(PENDING_FILE) ? fs.readFileSync(PENDING_FILE, 'utf8').trimEnd() : '';
   // Un titre Markdown dans le texte serait pris pour un autre constat.
   fs.writeFileSync(PENDING_FILE, `${before}${before ? '\n\n' : ''}## ${clip(title, 140).replace(/\n/g, ' ')}\n\n${body.replace(/^## /gm, '### ')}\n`);
+}
+
+/** Retire de la liste un constat réglé entre-temps. */
+function dropPending(title) {
+  const left = readPendingFindings().filter((b) => titleKey(b.title) !== titleKey(title));
+  if (left.length) fs.writeFileSync(PENDING_FILE, left.map((b) => `## ${b.title}\n\n${b.body}\n`).join('\n'));
+  else fs.rmSync(PENDING_FILE, { force: true });
 }
 
 /** Publie les constats en attente. Rend les numéros d'issue par titre. */
@@ -3068,7 +3077,7 @@ async function main() {
   }
   if (announceLate) announce();
 
-  const startHead = git('rev-parse', 'HEAD').trim();
+  let startHead = git('rev-parse', 'HEAD').trim();
   const logPath = path.join(LOG_DIR, `${stamp()}-${task.id}.log`);
   let outcome = 'échec';
   let detail = '';
@@ -3089,7 +3098,7 @@ async function main() {
   const attempt = async (previous, canRetry, isFirstAttempt = false, canAnswer = canRetry) => {
     finalReviewVerdict = null;
     fs.rmSync(SUMMARY_FILE, { force: true });
-    const direct = issueMode && DIRECT_ISSUE_PROMPT
+    const direct = issueMode && task.issue && DIRECT_ISSUE_PROMPT
       ? `${DIRECT_ISSUE_PROMPT}
 
 Traite uniquement l’issue #${task.issue} dans cette étape. L’orchestrateur effectue les opérations Git après validation.
@@ -3474,7 +3483,58 @@ ${failOutput}`);
     addPending(lostTitle, `${readSummary().split('\n').slice(1).join('\n').trim()}\n\nUne correction a été écrite, mais refusée : ${detail} Elle est gardée dans « Correctifs refusés ».`);
   }
   // Le titre dit le problème restant ; d'où il vient est dans le texte.
-  if (ownFinding && reserveLeft) addPending(reserveLeft.split(/(?<=[.!?])\s/)[0], `${reserveLeft}\n\nRelevé par le relecteur pendant : ${task.title}`);
+  const reserveTitle = (text) => clip(text.split(/(?<=[.!?])\s/)[0], 140).replace(/\n/g, ' ');
+  const addReserveIssue = (text) => addPending(reserveTitle(text), `${text}\n\nRelevé par le relecteur pendant : ${task.title}`);
+  let pushError;
+  const pushMain = async () => {
+    if (!(issueMode && DIRECT_ISSUE_PROMPT && BRANCH === 'main')) return false;
+    const pushed = await spawnCheck('git', ['push', 'origin', 'HEAD:refs/heads/main'], { deadline: Date.now() + CHECK_TIMEOUT_MS });
+    pushError = pushed.status === 0 ? undefined : `Commit local créé. Échec du push : ${(pushed.stderr || pushed.stdout).trim()}`;
+    return pushed.status === 0;
+  };
+  let retouched = '';
+  if (ownFinding && reserveLeft) {
+    const reserve = reserveLeft;
+    // Écrite d'abord : une retouche coupée en route ne perd pas la remarque.
+    addReserveIssue(reserve);
+    if (RETOUCH && outcome === 'commit' && !DELIVERY && !quotaHit && !tokensSpent()) {
+      // La correction est déjà à l'abri : la retouche ne peut plus la compromettre.
+      await pushMain();
+      const kept = { task, outcome, detail, interrupted, proof, finalReviewVerdict, startHead, summary: readSummary(), patches: createdPatchIds.length };
+      say(`\nRetouche : ${clip(reserve, 300)}`);
+      reserveLeft = '';
+      guardKnown = null;
+      outcome = 'échec';
+      startHead = git('rev-parse', 'HEAD').trim();
+      task = {
+        id: kept.task.id, area: kept.task.area, scope: 'fix', sensitive: kept.task.sensitive, closed: true, title: clip(`Retouche : ${reserve}`, 200),
+        focus: `Le dernier commit (git show HEAD) corrige « ${kept.task.title} ». Le relecteur l'a accepté en signalant ce seul problème restant :\n${reserve}\n\nCorrige uniquement ce problème, par le plus petit changement possible. Si la correction demande plus qu'une petite retouche, ne modifie rien.`,
+      };
+      try {
+        fs.writeFileSync(LOCK_FILE, String(process.pid));
+        await attempt(null, false);
+      } catch (err) {
+        say(`[avertissement] Retouche interrompue : ${err instanceof Error ? err.message : String(err)}`);
+        if (err?.keepFiles) throw err;
+      } finally {
+        fs.rmSync(LOCK_FILE, { force: true });
+      }
+      const done = outcome === 'commit';
+      if (!done) rollback(startHead);
+      for (const pid of createdPatchIds.splice(kept.patches)) removePatch(pid);
+      retouched = done ? 'faite' : 'abandonnée';
+      const sha = done ? detail.split(' ')[0] : '';
+      ({ task, outcome, detail, interrupted, proof, finalReviewVerdict, startHead } = kept);
+      quotaHit = null;
+      fs.writeFileSync(SUMMARY_FILE, kept.summary);
+      if (done) {
+        dropPending(reserveTitle(reserve));
+        if (reserveLeft) addReserveIssue(reserveLeft);
+        detail += ` · Remarque du relecteur corrigée aussi (${sha})`;
+      }
+      say(done ? 'Retouche faite : la remarque du relecteur est corrigée.' : 'Retouche abandonnée : la correction reste en place et la remarque devient une issue.');
+    }
+  }
   if (!DELIVERY) for (const [f, text] of unstable) addPending(`${UNSTABLE_TITLE}${f}`, `Ce test a échoué avec toute la suite, puis réussi sans que rien ait changé. Il fait perdre des essais aux corrections suivantes.\n\n\`\`\`\n${text}\n\`\`\``);
   try {
     const numbers = task.closed && !unstable.size ? null : publishFindings(task);
@@ -3531,6 +3591,7 @@ ${failOutput}`);
     ...(outcome === 'en attente' || stopped?.waiting ? { waiting: true } : {}),
     ...(pipelineMeta ? { pipeline: pipelineMeta } : {}),
     ...(proof ? { preuve: proof.status } : {}),
+    ...(retouched ? { retouche: retouched } : {}),
   };
   if (DELIVERY) writeJson(path.join(DELIVERY, 'resultat.json'), { entry, finding: task.finding, resume: readSummary(), lecons: newLessons, ...deliveredWork });
   else if (task.finding && !quotaHit && !interrupted) markFinding(task.finding, outcome, detail, proof?.status);
@@ -3541,12 +3602,7 @@ ${failOutput}`);
   if (!forced && !repairing && ((outcome !== 'échec' && !quotaHit) || stuck || abandoned)) state.next = (index + 1) % TASKS.length;
   saveState(state);
 
-  let pushError;
-  if (outcome === 'commit' && issueMode && DIRECT_ISSUE_PROMPT && BRANCH === 'main') {
-    const pushed = await spawnCheck('git', ['push', 'origin', 'HEAD:refs/heads/main'], { deadline: Date.now() + CHECK_TIMEOUT_MS });
-    if (pushed.status === 0) detail += ' · Poussé sur main';
-    else pushError = `Commit local créé. Échec du push : ${(pushed.stderr || pushed.stdout).trim()}`;
-  }
+  if (outcome === 'commit' && await pushMain()) detail += ' · Poussé sur main';
 
   if (REVIEWER) say(`\nContre-expertise finale : ${finalReviewVerdict ?? 'sans verdict'}`);
   say(`${REVIEWER ? '' : '\n'}=== Résultat : ${pushError ? 'échec' : outcome} ===`);
