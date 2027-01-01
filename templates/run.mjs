@@ -440,7 +440,7 @@ function engineEnv() {
   const hidden = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'NPM_TOKEN', 'NODE_AUTH_TOKEN',
     ...Object.entries(ENGINE_KEYS).flatMap(([name, keys]) => (name === PROVIDER ? [] : keys))];
   for (const key of Object.keys(env)) if (hidden.includes(key.toUpperCase())) delete env[key];
-  return env;
+  return { ...env, ...hangGuard() };
 }
 
 // Gemini : commandes dans le bac à sable du système (ni réseau, ni écriture hors du projet), fichiers limités au projet.
@@ -695,7 +695,7 @@ function spawnCheck(cmd, cmdArgs, { shell = false, deadline, cwd = ROOT, env = n
     if (remaining <= 0) return resolve({ status: 1, timedOut: true, stdout: '', stderr: '' });
     const child = spawn(cmd, cmdArgs, {
       cwd, shell, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
-      ...(env && { env: { ...process.env, ...env } }),
+      env: { ...process.env, ...hangGuard(), ...env },
     });
     trackCancellableChild(child);
     const chunks = { stdout: [], stderr: [] };
@@ -2075,6 +2075,18 @@ function targetedCommands(files, cwd = ROOT) {
 // Un test qui attend pour toujours est coupé et nommé, même s'il laisse un serveur ou une minuterie derrière lui (Node 22 et plus).
 const NO_HANG = ['--test-timeout=30000', '--test-force-exit'];
 const nodeTestProject = () => Number(process.versions.node.split('.')[0]) >= 22 && /^node --test\b/.test(targetedCommands(['x.test.mjs'])?.[0] ?? '');
+
+// Ces deux options ne s'ajoutent pas à « npm test ». Chaque fichier de test reçoit donc aussi un garde-fou, chargé par NODE_OPTIONS :
+// passé le délai, il s'arrête en échec. La suite continue, nomme le fichier, et l'outil peut le relancer seul.
+const STUCK_SEC = Number(process.env.AIM_TEST_BLOQUE_SEC ?? CONFIG.testBloqueSec ?? 120);
+function hangGuard() {
+  if (!(STUCK_SEC > 0) || !nodeTestProject()) return {};
+  // Une suite lente garde le temps qu'il lui faut : deux fois sa durée connue, ou cinq minutes tant qu'on ne l'a pas mesurée.
+  const ms = Math.max(STUCK_SEC * 1000, suiteTime() ? 2 * suiteTime() : 300_000);
+  const code = `import{isMainThread}from'node:worker_threads';if(isMainThread&&process.env.NODE_TEST_CONTEXT)setTimeout(()=>{console.error('Fichier de test bloqué, arrêté après ${Math.round(ms / 1000)} s : '+process.argv[1]);process.exit(1)},${ms}).unref()`;
+  const guard = `--import data:text/javascript,${encodeURIComponent(code).replaceAll("'", '%27')}`;
+  return { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} ${guard}`.trim() };
+}
 
 /** Lance ces tests dans `cwd` ; null si le projet n'a aucune commande de test. */
 async function runTests(files, { cwd = ROOT, timeoutMs = CHECK_TIMEOUT_MS, lang = null, env = null } = {}) {

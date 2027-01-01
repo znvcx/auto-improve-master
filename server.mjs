@@ -834,6 +834,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           AIM_MUTATION_SEC: String(getCfg('behavior.mutationBudgetSec') ?? 480),
           AIM_CARTE: getCfg('features.carteTests') === false ? '0' : '1',
           AIM_EXAMEN: String(getCfg('behavior.examenBugs') ?? 12),
+          AIM_TEST_BLOQUE_SEC: String(getCfg('behavior.testBloqueSec') ?? 120),
           AIM_RESERVES: getCfg('features.reserves') === false ? '0' : '1',
           AIM_MUTATION_MAX: String(getCfg('behavior.mutationMax') ?? 60),
           AIM_CONSIGNE: typeof evolvedInstruction === 'function' ? evolvedInstruction() : '',

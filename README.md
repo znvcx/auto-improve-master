@@ -397,6 +397,7 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
   | Étapes de tests renforcés | 6 (1 à 20) |
   | Trouver seul le code sans tests | activé |
   | Bugs cachés par examen | 12 |
+  | Arrêt d'un test bloqué (0 = jamais) | 120 s |
   | Accepter avec réserve | activé : un problème rare et sans gravité est noté et traité ensuite, la correction n'est pas perdue |
   | Épreuve du réel, tournoi, vérification avant la passe, leçons, contagion, repos, consigne du banc | activés |
 
