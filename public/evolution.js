@@ -7,10 +7,14 @@ const evoSubtitle = document.getElementById('evolution-modal-subtitle');
 const evoBody = document.getElementById('evolution-modal-body');
 
 let evoData = null;
+let evoProjectId = null;
 let evoMode = 'commits'; // 'commits' | 'both'
 let evoFilter = 'all'; // 'all' | 'commit' | 'catalog' | 'issue' | 'failed'
 let evoSearch = '';
 let evoSelectedPass = null;
+let evoLoadingMore = false;
+let evoReqSeq = 0;
+let evoSearchTimer = null;
 
 function evoFmtDate(iso) {
   if (!iso) return '—';
@@ -115,11 +119,12 @@ function evoChartSvg(points, projectColor) {
   </svg>`;
 }
 
-function evoSelectedCard(timeline) {
-  if (!timeline || timeline.length === 0) return '';
+function evoSelectedCard(timeline, chartPoints = []) {
+  if ((!timeline || timeline.length === 0) && (!chartPoints || chartPoints.length === 0)) return '';
   const item = (evoSelectedPass !== null
-    ? timeline.find((t) => t.passNumber === evoSelectedPass)
-    : null) || timeline[timeline.length - 1];
+    ? (timeline.find((t) => t.passNumber === evoSelectedPass)
+      || chartPoints.find((t) => t.passNumber === evoSelectedPass))
+    : null) || timeline[0] || chartPoints[chartPoints.length - 1];
   if (!item) return '';
   const meta = evoStatusMeta(item.status);
   return `<div class="evo-focus-card">
@@ -158,28 +163,14 @@ function evoAreasBar(areas) {
   </div>`;
 }
 
-function evoFilterTimeline(timeline) {
-  const q = evoSearch.trim().toLowerCase();
-  return [...timeline].reverse().filter((item) => {
-    if (evoFilter === 'commit' && item.status !== 'commit') return false;
-    if (evoFilter === 'catalog' && item.kind !== 'catalog') return false;
-    if (evoFilter === 'issue' && item.kind !== 'issue') return false;
-    if (evoFilter === 'failed' && item.status !== 'failed') return false;
-    if (q) {
-      const hay = `${item.title} ${item.area} ${item.improvement} ${item.commit || ''} ${item.id}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-}
-
 const EVO_PAGE = 100;
-let evoShown = EVO_PAGE;
 
-function evoRows(filtered) {
-  if (!filtered.length) return '<li class="empty">Aucune passe ne correspond au filtre.</li>';
-  const left = filtered.length - evoShown;
-  return filtered.slice(0, evoShown).map((item) => {
+function evoRows(items, totalCount, startOffset = 0) {
+  if (!items.length) return '<li class="empty">Aucune passe ne correspond au filtre.</li>';
+  const total = Number.isFinite(totalCount) ? totalCount : items.length;
+  const shownEnd = Math.max(0, Number(startOffset) || 0) + items.length;
+  const left = Math.max(0, total - shownEnd);
+  return items.map((item) => {
     const meta = evoStatusMeta(item.status);
     const isSel = evoSelectedPass === item.passNumber;
     return `<li class="evo-row${isSel ? ' is-selected' : ''}" data-evo-row="${item.passNumber}">
@@ -198,19 +189,26 @@ function evoRows(filtered) {
           </span>
         </div>
       </li>`;
-  }).join('') + (left > 0 ? `<li><button type="button" class="btn btn-sm" data-evo-more>Afficher plus (${left})</button></li>` : '');
+  }).join('') + (left > 0 ? `<li><button type="button" class="btn btn-sm" data-evo-more${evoLoadingMore ? ' disabled' : ''}>${evoLoadingMore ? 'Chargement…' : `Afficher plus (${left})`}</button></li>` : '');
 }
 
 /** La recherche et « Afficher plus » ne touchent que la liste : le graphique n'est pas redessiné à chaque frappe. */
 function renderEvolutionList() {
-  const filtered = evoFilterTimeline(evoData.timeline);
-  evoBody.querySelector('.evo-timeline').innerHTML = evoRows(filtered);
-  evoBody.querySelector('.evo-log-head .evo-section-title').textContent = `Historique des améliorations (${filtered.length}/${evoData.timeline.length})`;
+  if (!evoData || !evoBody) return;
+  const items = evoData.timeline || [];
+  const total = evoData.pagination?.total ?? items.length;
+  const startOffset = evoData.pagination?.offset ?? 0;
+  const listEl = evoBody.querySelector('.evo-timeline');
+  const titleEl = evoBody.querySelector('.evo-log-head .evo-section-title');
+  if (listEl) listEl.innerHTML = evoRows(items, total, startOffset);
+  if (titleEl) titleEl.textContent = `Historique des améliorations (${items.length}/${total})`;
 }
 
 function renderEvolutionModal() {
   if (!evoData || !evoBody) return;
-  const { project, stats, chartPoints, timeline, areas } = evoData;
+  const { project, stats, chartPoints, timeline, areas, pagination } = evoData;
+  const totalTimeline = stats.totalRecordedInTimeline ?? timeline.length;
+  const filteredTotal = pagination?.total ?? timeline.length;
   evoTitle.textContent = `Évolution — ${project.name}`;
   const noteParts = [
     `${stats.totalPasses} passe${stats.totalPasses > 1 ? 's' : ''}`,
@@ -218,7 +216,7 @@ function renderEvolutionModal() {
   ];
   if (stats.successRate !== null) noteParts.push(`${stats.successRate} % de réussite`);
   if (stats.hasArchivedOffset) noteParts.push('courbe calée sur le cumul archivé');
-  if (stats.chartSampled) noteParts.push(`graphique échantillonné (${chartPoints.length}/${timeline.length})`);
+  if (stats.chartSampled) noteParts.push(`graphique échantillonné (${chartPoints.length}/${totalTimeline})`);
   evoSubtitle.textContent = noteParts.join(' · ');
 
   const kpis = [
@@ -230,8 +228,6 @@ function renderEvolutionModal() {
   if (stats.tokens > 0) {
     kpis.push({ label: 'Tokens', value: fmtTokens(stats.tokens), sub: stats.totalPasses ? `~${fmtTokens(Math.round(stats.tokens / stats.totalPasses))} / passe` : '' });
   }
-
-  const filtered = evoFilterTimeline(timeline);
 
   evoBody.innerHTML = `
     <div class="evo-kpis">
@@ -249,12 +245,12 @@ function renderEvolutionModal() {
         </div>
       </div>
       ${evoChartSvg(chartPoints, project.color)}
-      ${evoSelectedCard(timeline)}
+      ${evoSelectedCard(timeline, chartPoints)}
     </div>
     ${evoAreasBar(areas)}
     <div class="evo-log-section">
       <div class="evo-log-head">
-        <div class="evo-section-title">Historique des améliorations (${filtered.length}/${timeline.length})</div>
+        <div class="evo-section-title">Historique des améliorations (${timeline.length}/${filteredTotal})</div>
         <div class="evo-log-tools">
           <div class="seg" role="group" aria-label="Filtrer les passes">
             <button type="button" data-evo-filter="all" aria-pressed="${evoFilter === 'all'}">Toutes</button>
@@ -266,7 +262,7 @@ function renderEvolutionModal() {
           <input id="evo-search" type="search" placeholder="Chercher une correction, un domaine…" value="${esc(evoSearch)}" aria-label="Filtrer l’historique des passes">
         </div>
       </div>
-      <ul class="evo-timeline">${evoRows(filtered)}</ul>
+      <ul class="evo-timeline">${evoRows(timeline, filteredTotal, pagination?.offset ?? 0)}</ul>
     </div>
   `;
 
@@ -274,31 +270,103 @@ function renderEvolutionModal() {
   if (searchEl) {
     searchEl.addEventListener('input', (e) => {
       evoSearch = e.target.value;
-      evoShown = EVO_PAGE;
+      clearTimeout(evoSearchTimer);
+      ++evoReqSeq;
+      evoLoadingMore = true;
       renderEvolutionList();
+      evoSearchTimer = setTimeout(() => {
+        fetchEvolutionPage({ append: false });
+      }, 180);
     });
   }
+}
+
+async function fetchEvolutionPage({ append = false, aroundPass = null } = {}) {
+  if (!evoProjectId || !evoData) return;
+  if (append && evoLoadingMore) return;
+  const reqId = ++evoReqSeq;
+  const prevOffset = evoData.pagination?.offset ?? 0;
+  const offset = append ? (prevOffset + (evoData.timeline?.length || 0)) : 0;
+  evoLoadingMore = true;
+  renderEvolutionList();
+  try {
+    const params = new URLSearchParams({
+      projectId: evoProjectId,
+      limit: String(EVO_PAGE),
+      offset: String(offset),
+      filter: evoFilter,
+      q: evoSearch,
+      timelineOnly: '1',
+    });
+    if (Number.isFinite(aroundPass) && aroundPass > 0) {
+      params.set('aroundPass', String(aroundPass));
+    }
+    const res = await fetch(`/api/evolution?${params.toString()}`);
+    const data = await res.json().catch(() => ({}));
+    if (reqId !== evoReqSeq || !evoData) return;
+    if (!res.ok) throw new Error(data.error || 'Impossible de charger la suite de l’historique.');
+    evoData.timeline = append
+      ? [...(evoData.timeline || []), ...(data.timeline || [])]
+      : (data.timeline || []);
+    evoData.pagination = append && data.pagination
+      ? { ...data.pagination, offset: prevOffset }
+      : data.pagination;
+  } catch {
+    // En cas d’erreur réseau transitoire, conserver la liste déjà affichée.
+  } finally {
+    if (reqId === evoReqSeq) {
+      evoLoadingMore = false;
+      renderEvolutionList();
+    }
+  }
+}
+
+async function selectEvolutionPass(passNumber) {
+  if (!Number.isFinite(passNumber)) return;
+  evoSelectedPass = passNumber;
+  renderEvolutionModal();
+  const existingRow = evoBody?.querySelector(`[data-evo-row="${evoSelectedPass}"]`);
+  if (existingRow) {
+    existingRow.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    return;
+  }
+  await fetchEvolutionPage({ append: false, aroundPass: evoSelectedPass });
+  if (!evoBody || evoSelectedPass !== passNumber) return;
+  const loadedRow = evoBody.querySelector(`[data-evo-row="${evoSelectedPass}"]`);
+  if (loadedRow) loadedRow.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 async function openEvolution(projectId) {
   if (!evoModal) return;
   evoData = null;
+  evoProjectId = projectId;
   evoSelectedPass = null;
   evoFilter = 'all';
   evoSearch = '';
-  evoShown = EVO_PAGE;
+  evoLoadingMore = false;
+  clearTimeout(evoSearchTimer);
+  const reqId = ++evoReqSeq;
   evoTitle.textContent = 'Évolution du projet';
   evoSubtitle.textContent = 'Chargement de l’historique…';
   evoBody.innerHTML = '<p class="muted">Lecture des passes et construction de la courbe…</p>';
   evoModal.showModal();
   try {
-    const res = await fetch(`/api/evolution?projectId=${encodeURIComponent(projectId)}`);
+    const params = new URLSearchParams({
+      projectId,
+      limit: String(EVO_PAGE),
+      offset: '0',
+    });
+    const res = await fetch(`/api/evolution?${params.toString()}`);
     const data = await res.json().catch(() => ({}));
+    if (reqId !== evoReqSeq) return;
     if (!res.ok) throw new Error(data.error || 'Impossible de charger l’évolution.');
     evoData = data;
-    evoSelectedPass = data.timeline?.length ? data.timeline[data.timeline.length - 1].passNumber : null;
+    evoSelectedPass = data.timeline?.[0]?.passNumber
+      ?? data.chartPoints?.[data.chartPoints.length - 1]?.passNumber
+      ?? null;
     renderEvolutionModal();
   } catch (err) {
+    if (reqId !== evoReqSeq) return;
     evoSubtitle.textContent = '';
     evoBody.innerHTML = `<p class="flag-bad">${esc(err instanceof Error ? err.message : String(err))}</p>`;
   }
@@ -313,25 +381,21 @@ if (evoBody) {
       return;
     }
     if (e.target.closest('[data-evo-more]')) {
-      evoShown += EVO_PAGE;
-      renderEvolutionList();
+      fetchEvolutionPage({ append: true });
       return;
     }
     const filterBtn = e.target.closest('[data-evo-filter]');
     if (filterBtn) {
-      evoShown = EVO_PAGE;
       evoFilter = filterBtn.dataset.evoFilter;
-      renderEvolutionModal();
+      evoBody.querySelectorAll('[data-evo-filter]').forEach((btn) => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.evoFilter === evoFilter));
+      });
+      fetchEvolutionPage({ append: false });
       return;
     }
     const dot = e.target.closest('[data-evo-pass]');
     if (dot) {
-      evoSelectedPass = Number(dot.dataset.evoPass);
-      // La passe choisie sur la courbe doit être dans la partie affichée de la liste.
-      evoShown = Math.max(evoShown, evoFilterTimeline(evoData.timeline).findIndex((t) => t.passNumber === evoSelectedPass) + 1);
-      renderEvolutionModal();
-      const row = evoBody.querySelector(`[data-evo-row="${evoSelectedPass}"]`);
-      if (row) row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      selectEvolutionPass(Number(dot.dataset.evoPass));
       return;
     }
     const row = e.target.closest('[data-evo-row]');
@@ -345,8 +409,7 @@ if (evoBody) {
     const dot = e.target.closest('[data-evo-pass]');
     if (!dot) return;
     e.preventDefault();
-    evoSelectedPass = Number(dot.dataset.evoPass);
-    renderEvolutionModal();
+    selectEvolutionPass(Number(dot.dataset.evoPass));
   });
 }
 

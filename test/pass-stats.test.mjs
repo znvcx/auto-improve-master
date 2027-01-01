@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
+import vm from 'node:vm';
 import {
   applyEntryToPassStats,
   buildPassStatsFromHistory,
@@ -162,4 +164,298 @@ test('pass-stats : buildProjectEvolution produit une courbe ascendante cohérent
   assert.equal(evo.timeline[1].cumulativeCommits, 6);
   assert.ok(evo.timeline[1].cumulativeCommits >= evo.timeline[0].cumulativeCommits);
   assert.equal(evo.areas.length, 2);
+});
+
+test('pass-stats : buildProjectEvolution pagine la timeline côté serveur avec filtres et recherche', () => {
+  const jsonlEntries = [];
+  for (let i = 1; i <= 250; i++) {
+    const isIssue = i % 10 === 0;
+    jsonlEntries.push({
+      id: isIssue ? `issue-${i}` : `task-${i}`,
+      date: `2026-12-${String(Math.floor((i - 1) / 10) + 1).padStart(2, '0')}T${String(i % 24).padStart(2, '0')}:00:00.000Z`,
+      outcome: i % 5 === 0 ? 'échec' : 'commit',
+      detail: `${String(i).padStart(7, '0')} ${isIssue ? 'fix: correction xss' : 'perf: optimisation'} #${i}`,
+      tokens: 100,
+    });
+  }
+
+  const page1 = buildProjectEvolution({}, { jsonlEntries, maxPoints: 50, limit: 100, offset: 0 });
+  assert.equal(page1.timeline.length, 100);
+  assert.equal(page1.timeline[0].passNumber, 250);
+  assert.equal(page1.timeline[99].passNumber, 151);
+  assert.equal(page1.chartPoints.length, 50);
+  assert.equal(page1.stats.totalRecordedInTimeline, 250);
+  assert.deepEqual(page1.pagination, { offset: 0, limit: 100, total: 250, hasMore: true });
+
+  const page3 = buildProjectEvolution({}, {
+    jsonlEntries,
+    limit: 100,
+    offset: 200,
+    timelineOnly: true,
+  });
+  assert.equal(page3.timeline.length, 50);
+  assert.equal(page3.timeline[0].passNumber, 50);
+  assert.equal(page3.timeline[49].passNumber, 1);
+  assert.deepEqual(page3.chartPoints, []);
+  assert.deepEqual(page3.areas, []);
+  assert.deepEqual(page3.pagination, { offset: 200, limit: 100, total: 250, hasMore: false });
+
+  const filteredIssues = buildProjectEvolution({}, {
+    jsonlEntries,
+    limit: 10,
+    offset: 0,
+    filter: 'issue',
+    q: 'xss',
+    timelineOnly: true,
+  });
+  assert.equal(filteredIssues.pagination.total, 25);
+  assert.equal(filteredIssues.timeline.length, 10);
+  assert.ok(filteredIssues.timeline.every((t) => t.kind === 'issue'));
+});
+
+test('evolution.js : désactive Afficher plus pendant un changement de filtre ou de recherche', async () => {
+  const jsonlEntries = [];
+  for (let i = 1; i <= 220; i++) {
+    const isIssue = i <= 150;
+    jsonlEntries.push({
+      id: isIssue ? `issue-${i}` : `task-${i}`,
+      date: `2026-12-${String(Math.floor((i - 1) / 10) + 1).padStart(2, '0')}T${String(i % 24).padStart(2, '0')}:00:00.000Z`,
+      outcome: 'commit',
+      detail: `${String(i).padStart(7, '0')} ${isIssue ? 'fix: issue' : 'feat: catalog'} #${i}`,
+      tokens: 100,
+    });
+  }
+
+  const makeEl = (extra = {}) => {
+    const listeners = {};
+    return {
+      innerHTML: '',
+      textContent: '',
+      value: '',
+      dataset: {},
+      attributes: {},
+      showModal() {},
+      close() {},
+      setAttribute(k, v) { this.attributes[k] = v; },
+      addEventListener(type, fn) { (listeners[type] ??= []).push(fn); },
+      dispatch(type, event) { for (const fn of listeners[type] || []) fn(event); },
+      querySelectorAll() { return []; },
+      querySelector() { return null; },
+      ...extra,
+    };
+  };
+
+  const timelineEl = makeEl();
+  const titleEl = makeEl();
+  const searchEl = makeEl();
+  const filterBtns = ['all', 'issue'].map((f) => makeEl({ dataset: { evoFilter: f } }));
+  const evoBody = makeEl({
+    querySelector(sel) {
+      if (sel === '.evo-timeline') return timelineEl;
+      if (sel === '.evo-log-head .evo-section-title') return titleEl;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === '[data-evo-filter]') return filterBtns;
+      return [];
+    },
+  });
+  const evoModal = makeEl();
+  const evoTitle = makeEl();
+  const evoSubtitle = makeEl();
+
+  const pendingFetches = [];
+  const fetchCalls = [];
+  const context = {
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    window: {},
+    esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+    fmtTokens: (n) => String(n),
+    document: {
+      getElementById(id) {
+        if (id === 'evolution-modal') return evoModal;
+        if (id === 'evolution-modal-title') return evoTitle;
+        if (id === 'evolution-modal-subtitle') return evoSubtitle;
+        if (id === 'evolution-modal-body') return evoBody;
+        if (id === 'evo-search') return searchEl;
+        return null;
+      },
+    },
+    fetch(url) {
+      fetchCalls.push(url);
+      const u = new URL(url, 'http://localhost');
+      const limit = Number(u.searchParams.get('limit') || '100');
+      const offset = Number(u.searchParams.get('offset') || '0');
+      const filter = u.searchParams.get('filter') || 'all';
+      const q = u.searchParams.get('q') || '';
+      const timelineOnly = u.searchParams.get('timelineOnly') === '1';
+      const payload = {
+        project: { id: 'p1', name: 'Test', color: '#000' },
+        ...buildProjectEvolution({}, { jsonlEntries, limit, offset, filter, q, timelineOnly }),
+      };
+      return new Promise((resolve) => {
+        pendingFetches.push(() => resolve({ ok: true, async json() { return payload; } }));
+      });
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(new URL('../public/evolution.js', import.meta.url), 'utf8'), context);
+
+  // 1. Ouverture de la modale : 100 premières passes non filtrées sur 220
+  const openPromise = context.openEvolution('p1');
+  assert.equal(pendingFetches.length, 1);
+  pendingFetches.shift()();
+  await openPromise;
+  assert.match(evoBody.innerHTML, /data-evo-more>Afficher plus \(120\)/);
+
+  // 2. Clic sur « Issues », puis clic sur « Afficher plus » avant la réponse du filtre
+  const clickTarget = (selector) => ({
+    closest(s) {
+      if (s === selector) return selector === '[data-evo-filter]' ? { dataset: { evoFilter: 'issue' } } : {};
+      return null;
+    },
+  });
+  evoBody.dispatch('click', { target: clickTarget('[data-evo-filter]') });
+  assert.equal(fetchCalls.length, 2);
+  assert.match(timelineEl.innerHTML, /data-evo-more disabled/);
+
+  // Même si un clic sur Afficher plus survient avant la réponse, aucune seconde requête n'est lancée
+  evoBody.dispatch('click', { target: clickTarget('[data-evo-more]') });
+  assert.equal(fetchCalls.length, 2);
+
+  pendingFetches.shift()();
+  await new Promise((r) => setTimeout(r, 0));
+
+  const shownIssues = vm.runInContext('evoData.timeline', context);
+  assert.equal(shownIssues.length, 100);
+  assert.ok(shownIssues.every((item) => item.kind === 'issue'));
+  assert.equal(shownIssues[0].passNumber, 150);
+  assert.match(timelineEl.innerHTML, /data-evo-more>Afficher plus \(50\)/);
+
+  // 3. Saisie dans la recherche : Afficher plus est désactivé dès la frappe, avant même la fin du debounce
+  searchEl.dispatch('input', { target: { value: 'issue' } });
+  assert.match(timelineEl.innerHTML, /data-evo-more disabled/);
+  evoBody.dispatch('click', { target: clickTarget('[data-evo-more]') });
+  assert.equal(fetchCalls.length, 2);
+
+  // Nettoyage du timer de recherche
+  await new Promise((r) => setTimeout(r, 220));
+  if (pendingFetches.length) pendingFetches.shift()();
+  await new Promise((r) => setTimeout(r, 0));
+});
+
+test('evolution.js : cliquer sur un point ancien du graphique charge sa page et fait défiler jusqu’à sa ligne', async () => {
+  const jsonlEntries = [];
+  for (let i = 1; i <= 220; i++) {
+    jsonlEntries.push({
+      id: `task-${i}`,
+      date: `2026-12-${String(Math.floor((i - 1) / 10) + 1).padStart(2, '0')}T${String(i % 24).padStart(2, '0')}:00:00.000Z`,
+      outcome: 'commit',
+      detail: `${String(i).padStart(7, '0')} feat: pass #${i}`,
+      tokens: 100,
+    });
+  }
+
+  const makeEl = (extra = {}) => {
+    const listeners = {};
+    return {
+      innerHTML: '',
+      textContent: '',
+      value: '',
+      dataset: {},
+      attributes: {},
+      showModal() {},
+      close() {},
+      setAttribute(k, v) { this.attributes[k] = v; },
+      addEventListener(type, fn) { (listeners[type] ??= []).push(fn); },
+      dispatch(type, event) { for (const fn of listeners[type] || []) fn(event); },
+      querySelectorAll() { return []; },
+      querySelector() { return null; },
+      ...extra,
+    };
+  };
+
+  let scrolledToPass = null;
+  const timelineEl = makeEl();
+  const titleEl = makeEl();
+  const evoBody = makeEl({
+    querySelector(sel) {
+      if (sel === '.evo-timeline') return timelineEl;
+      if (sel === '.evo-log-head .evo-section-title') return titleEl;
+      const rowMatch = /^\[data-evo-row="(\d+)"\]$/.exec(sel);
+      if (rowMatch) {
+        const passNum = rowMatch[1];
+        const html = timelineEl.innerHTML || evoBody.innerHTML;
+        if (html.includes(`data-evo-row="${passNum}"`)) {
+          return {
+            scrollIntoView() { scrolledToPass = Number(passNum); },
+          };
+        }
+      }
+      return null;
+    },
+    querySelectorAll() { return []; },
+  });
+  const evoModal = makeEl();
+  const evoTitle = makeEl();
+  const evoSubtitle = makeEl();
+
+  const fetchCalls = [];
+  const context = {
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    window: {},
+    esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+    fmtTokens: (n) => String(n),
+    document: {
+      getElementById(id) {
+        if (id === 'evolution-modal') return evoModal;
+        if (id === 'evolution-modal-title') return evoTitle;
+        if (id === 'evolution-modal-subtitle') return evoSubtitle;
+        if (id === 'evolution-modal-body') return evoBody;
+        return null;
+      },
+    },
+    async fetch(url) {
+      fetchCalls.push(url);
+      const u = new URL(url, 'http://localhost');
+      const limit = Number(u.searchParams.get('limit') || '100');
+      const offset = Number(u.searchParams.get('offset') || '0');
+      const filter = u.searchParams.get('filter') || 'all';
+      const q = u.searchParams.get('q') || '';
+      const timelineOnly = u.searchParams.get('timelineOnly') === '1';
+      const rawAroundPass = u.searchParams.get('aroundPass');
+      const aroundPass = rawAroundPass ? Number(rawAroundPass) : null;
+      const payload = {
+        project: { id: 'p1', name: 'Test', color: '#000' },
+        ...buildProjectEvolution({}, { jsonlEntries, limit, offset, filter, q, timelineOnly, aroundPass }),
+      };
+      return { ok: true, async json() { return payload; } };
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(new URL('../public/evolution.js', import.meta.url), 'utf8'), context);
+
+  await context.openEvolution('p1');
+  assert.equal(fetchCalls.length, 1);
+  assert.doesNotMatch(evoBody.innerHTML, /data-evo-row="1"/);
+
+  // Clic sur le point le plus ancien du graphique (passe #1)
+  evoBody.dispatch('click', {
+    target: {
+      closest(sel) {
+        return sel === '[data-evo-pass]' ? { dataset: { evoPass: '1' } } : null;
+      },
+    },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(fetchCalls.length, 2);
+  assert.match(fetchCalls[1], /aroundPass=1/);
+  assert.match(timelineEl.innerHTML, /class="evo-row is-selected" data-evo-row="1"/);
+  assert.equal(scrolledToPass, 1);
+  assert.doesNotMatch(timelineEl.innerHTML, /data-evo-more/);
 });

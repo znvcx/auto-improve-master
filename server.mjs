@@ -1546,6 +1546,19 @@ async function handleRequest(req, res) {
   if (req.method === 'GET' && url.pathname === '/api/evolution') {
     const project = getProjects().find((p) => p.id === url.searchParams.get('projectId'));
     if (!project) return sendJson(res, 404, { error: 'Projet introuvable.' });
+    const rawLimit = url.searchParams.get('limit');
+    const rawOffset = url.searchParams.get('offset');
+    const rawAroundPass = url.searchParams.get('aroundPass');
+    const parsedLimit = rawLimit !== null ? Number.parseInt(rawLimit, 10) : 100;
+    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(500, parsedLimit) : 100;
+    const parsedOffset = rawOffset !== null ? Number.parseInt(rawOffset, 10) : 0;
+    const offset = Number.isFinite(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
+    const parsedAroundPass = rawAroundPass !== null ? Number.parseInt(rawAroundPass, 10) : null;
+    const aroundPass = Number.isFinite(parsedAroundPass) && parsedAroundPass > 0 ? parsedAroundPass : null;
+    const filter = url.searchParams.get('filter') || 'all';
+    const q = url.searchParams.get('q') || '';
+    const timelineOnly = url.searchParams.get('timelineOnly') === '1';
+
     const keepFull = appConfig.get('behavior.keepFullPassHistory') !== false;
     const [rawState, rawJsonl, rawTasks] = await Promise.all([
       fs.promises.readFile(path.join(project.path, '.auto-improve', 'state.json'), 'utf8').catch(() => '{}'),
@@ -1567,6 +1580,12 @@ async function handleRequest(req, res) {
       includeInterrupted: Boolean(appConfig.get('behavior.countInterruptedPasses')),
       recentDays: Number(appConfig.get('behavior.passStatsRecentDays')) || 7,
       maxPoints: Number(appConfig.get('behavior.evolutionChartMaxPoints')) || 200,
+      limit,
+      offset,
+      filter,
+      q,
+      timelineOnly,
+      aroundPass,
     });
     return sendJson(res, 200, {
       project: { id: project.id, name: project.name, color: project.color },
