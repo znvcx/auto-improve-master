@@ -795,3 +795,261 @@ test('le relevé initial force une lecture fraîche pour ne pas imputer une cons
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('activer le suivi pendant une passe Claude sans suivi empêche la passe suivante de s’attribuer les deux', async (t) => {
+  const tmpDirA = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-toggle-a-'));
+  const tmpDirB = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-toggle-b-'));
+  const storage = isolateServerStorage({
+    'behavior.engineConcurrency': 2,
+    'features.showStepQuotaUsage': false,
+  });
+
+  for (const dir of [tmpDirA, tmpDirB]) {
+    fs.mkdirSync(path.join(dir, 'scripts', 'auto-improve'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'scripts', 'auto-improve', 'run.mjs'),
+      '// AIM_RUNNER_V2 AIM_BRANCH AIM_DIRECT_ISSUE_PROMPT passer-etape cureAudit handleCodexEvent\n',
+    );
+  }
+
+  const projects = [
+    { id: 'proj-a', name: 'Projet A', path: tmpDirA, branch: 'main' },
+    { id: 'proj-b', name: 'Projet B', path: tmpDirB, branch: 'main' },
+  ];
+  const projectsFile = path.join(ROOT, 'projects.json');
+  const credsPath = path.join(os.homedir(), '.claude', '.credentials.json');
+
+  let releaseA;
+  let releaseB1;
+  let releaseB2;
+  let markFirstPairSpawned;
+  let markB2Spawned;
+  let aSpawnCount = 0;
+  let bSpawnCount = 0;
+  const firstPairSpawned = new Promise((resolve) => { markFirstPairSpawned = resolve; });
+  const b2Spawned = new Promise((resolve) => { markB2Spawned = resolve; });
+
+  const fakeSpawn = t.mock.method(childProcess, 'spawn', (cmd, args, opts) => {
+    const child = new PassThrough();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.pid = 20000 + bSpawnCount + aSpawnCount;
+    child.kill = () => {};
+
+    if (cmd === 'node') {
+      const cwd = opts?.cwd;
+      const isA = cwd === tmpDirA;
+      let gate;
+      let tokens;
+      if (isA) {
+        aSpawnCount += 1;
+        const idx = aSpawnCount;
+        tokens = 1200;
+        gate = idx === 1 ? new Promise((resolve) => { releaseA = resolve; }) : Promise.resolve();
+      } else {
+        bSpawnCount += 1;
+        const idx = bSpawnCount;
+        tokens = idx === 1 ? 800 : 2500;
+        gate = new Promise((resolve) => {
+          if (idx === 1) releaseB1 = resolve;
+          else releaseB2 = resolve;
+        });
+        if (idx === 2) markB2Spawned();
+      }
+      if (aSpawnCount >= 1 && bSpawnCount >= 1) markFirstPairSpawned();
+
+      gate.then(() => {
+        child.stdout.end(
+          `__AIM_USAGE__ ${JSON.stringify({ entries: [{ provider: 'claude', model: 'claude-sonnet-4-6', totalTokens: tokens }] })}\n`
+          + '=== Résultat : succès ===\n',
+        );
+        child.stderr.end('');
+        queueMicrotask(() => child.emit('close', 0));
+      });
+    } else {
+      queueMicrotask(() => {
+        child.stdout.end('');
+        child.stderr.end('');
+        child.emit('close', 0);
+      });
+    }
+    return child;
+  });
+
+  const fakeExecFile = t.mock.method(childProcess, 'execFile', (cmd, args, opts, cb) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (typeof callback === 'function') {
+      if (cmd === 'git' && Array.isArray(args) && args[0] === 'rev-parse') {
+        queueMicrotask(() => callback(null, 'main\n', ''));
+      } else {
+        queueMicrotask(() => callback(new Error(`mock execFile: ${cmd}`), '', ''));
+      }
+    }
+    return { kill: () => {} };
+  });
+
+  const exists = fs.existsSync;
+  const read = fs.readFileSync;
+  const fakeExists = t.mock.method(fs, 'existsSync', (file) => {
+    if (file === projectsFile) return true;
+    if (file === path.join(ROOT, '.env')) return false;
+    if (file === credsPath) return true;
+    return exists(file);
+  });
+  const fakeRead = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === projectsFile) return JSON.stringify(projects);
+    if (file === credsPath) {
+      return JSON.stringify({
+        claudeAiOauth: { accessToken: 'test-token', expiresAt: Date.now() + 3600_000 },
+      });
+    }
+    return read(file, ...args);
+  });
+
+  let b2Finished = false;
+  let markB2Fetched;
+  const b2Fetched = new Promise((resolve) => { markB2Fetched = resolve; });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const target = String(input);
+    if (target.includes('api.anthropic.com/api/oauth/usage')) {
+      let five = 10;
+      let seven = 20;
+      if (b2Finished) {
+        five = 14;
+        seven = 24;
+        queueMicrotask(markB2Fetched);
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          five_hour: { utilization: five, resets_at: '2027-01-01T20:00:00.000Z' },
+          seven_day: { utilization: seven, resets_at: '2027-01-05T00:00:00.000Z' },
+        }),
+      };
+    }
+    throw new Error(`Unexpected fetch in test: ${target}`);
+  };
+
+  let handler;
+  let port;
+  const fakeServer = t.mock.method(http, 'createServer', (listener) => {
+    handler = listener;
+    return { listen: (value) => { port = value; } };
+  });
+  syncBuiltinESMExports();
+
+  try {
+    await import(`../server.mjs?toggleQuotaOverlap=${Date.now()}`);
+    const request = (method, url, data) => new Promise((resolve) => {
+      const req = Readable.from(data ? [Buffer.from(JSON.stringify(data))] : []);
+      Object.assign(req, {
+        method,
+        url,
+        headers: {
+          host: `127.0.0.1:${port}`,
+          origin: `http://127.0.0.1:${port}`,
+          ...(data ? { 'content-type': 'application/json' } : {}),
+        },
+      });
+      const res = new PassThrough();
+      res.writeHead = (status) => { res.statusCode = status; };
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve({ status: res.statusCode, raw, body: raw.startsWith('{') ? JSON.parse(raw) : null });
+      });
+      res.setHeader = () => {};
+      handler(req, res);
+    });
+
+    const readSseInit = () => new Promise((resolve) => {
+      const req = Readable.from([]);
+      Object.assign(req, {
+        method: 'GET',
+        url: '/api/events',
+        headers: { host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}` },
+      });
+      const res = new PassThrough();
+      res.writeHead = () => {};
+      res.setHeader = () => {};
+      let buf = '';
+      res.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const match = buf.match(/event: init\ndata: ([^\n]+)\n/);
+        if (match) {
+          req.emit('close');
+          res.destroy();
+          resolve(JSON.parse(match[1]));
+        }
+      });
+      handler(req, res);
+    });
+
+    const startRes = await request('POST', '/api/run', {
+      projects: ['proj-a', 'proj-b'],
+      provider: 'claude',
+      catalogIterations: 1,
+      runIssues: true,
+    });
+    assert.equal(startRes.status, 200);
+    assert.equal(startRes.body?.ok, true);
+
+    await withTimeout(firstPairSpawned, 5000, 'démarrage des deux premières passes sans suivi');
+
+    // Active le suivi en temps réel pendant que la passe sur proj-a tourne encore.
+    const cfgRes = await request('POST', '/api/config', { 'features.showStepQuotaUsage': true });
+    assert.equal(cfgRes.status, 200);
+
+    // Termine la première passe de proj-b pour déclencher la seconde passe de proj-b avec suivi actif.
+    releaseB1();
+    await withTimeout(b2Spawned, 5000, 'démarrage de la seconde passe de proj-b avec suivi actif');
+
+    // Termine la seconde passe de proj-b pendant que la passe sur proj-a (lancée sans suivi) tourne encore.
+    b2Finished = true;
+    releaseB2();
+    await withTimeout(b2Fetched, 5000, 'relevé final de la seconde passe de proj-b');
+    releaseA();
+
+    let finished = false;
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const st = await request('GET', '/api/status');
+      if (!st.body.running) {
+        finished = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(finished, true, 'le cycle doit se terminer');
+
+    const init = await withTimeout(readSseInit(), 5000, 'lecture SSE init');
+    const bSteps = init.queue.filter((s) => s.projectId === 'proj-b');
+    assert.equal(bSteps.length, 2);
+    const secondBStep = bSteps[1];
+    assert.equal(secondBStep.tokenUsage['claude:claude-sonnet-4-6']?.totalTokens, 2500);
+    assert.equal(
+      secondBStep.quotaUsage ?? null,
+      null,
+      'le quota partagé avec une passe lancée sans suivi doit être omis',
+    );
+    assert.match(init.logsByStep[secondBStep.id] || '', /Consommation : 2\.5k tokens$/m);
+  } finally {
+    releaseA?.();
+    releaseB1?.();
+    releaseB2?.();
+    globalThis.fetch = originalFetch;
+    fakeSpawn.mock.restore();
+    fakeExecFile.mock.restore();
+    fakeExists.mock.restore();
+    fakeRead.mock.restore();
+    fakeServer.mock.restore();
+    syncBuiltinESMExports();
+    storage.restore();
+    fs.rmSync(tmpDirA, { recursive: true, force: true });
+    fs.rmSync(tmpDirB, { recursive: true, force: true });
+  }
+});

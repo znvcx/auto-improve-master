@@ -649,13 +649,16 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     if (child?.pid) step.runnerStarted = true;
     setActiveChild(child, step.id);
   };
-  const trackQuotaUsage = typeof allUsages === 'function' && !step.sansIA && !step.dryRun && Boolean(step.provider) && getCfg('features.showStepQuotaUsage') !== false;
-  const trackedQuotaProviders = trackQuotaUsage
+  const usesQuota = !step.sansIA && !step.dryRun && Boolean(step.provider);
+  const trackQuotaUsage = usesQuota && typeof allUsages === 'function' && getCfg('features.showStepQuotaUsage') !== false;
+  // Enregistrer tout moteur actif même si le suivi est désactivé au lancement, au cas où il serait activé en cours de route.
+  const activeQuotaProviders = usesQuota && typeof activeQuotaMeasurements !== 'undefined'
     ? [step.provider, ...(step.review && step.review !== step.provider ? [step.review] : [])]
     : [];
+  const trackedQuotaProviders = trackQuotaUsage ? activeQuotaProviders : [];
   const overlappedQuotaProviders = new Set();
   const quotaMeasurement = { overlapped: overlappedQuotaProviders };
-  for (const p of trackedQuotaProviders) {
+  for (const p of activeQuotaProviders) {
     let active = activeQuotaMeasurements.get(p);
     if (!active) {
       active = new Set();
@@ -668,7 +671,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
     active.add(quotaMeasurement);
   }
   const releaseQuotaMeasurement = () => {
-    for (const p of trackedQuotaProviders) {
+    for (const p of activeQuotaProviders) {
       const active = activeQuotaMeasurements.get(p);
       if (active) {
         active.delete(quotaMeasurement);
