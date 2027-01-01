@@ -281,7 +281,7 @@ Les réglages propres à ton poste ne sont **jamais commités** dans le dépôt 
 
 Les clés ne sont jamais réaffichées dans l'interface (seulement leurs 4 derniers caractères). Le serveur n'écoute que ta machine (`127.0.0.1`).
 
-Si d'autres personnes utilisent ton ordinateur, règle `AIM_ADMIN_TOKEN` dans `.env` et relance l'outil : ce jeton est alors exigé pour agir (lancer, commiter, pousser, changer un réglage) et pour ouvrir la vitrine. Saisis-le dans **Menu › Paramètres** ; il est redemandé à chaque nouvel onglet.
+Si d'autres personnes utilisent ton ordinateur, règle `AIM_ADMIN_TOKEN` dans `.env`, quitte AIM (**Menu › Quitter**), puis relance-le depuis le terminal avec `npm start` (**Redémarrer** garderait l'ancien jeton) : ce jeton est alors exigé pour agir (lancer, commiter, pousser, changer un réglage) et pour ouvrir la vitrine. Saisis-le dans **Menu › Paramètres** ; il est redemandé à chaque nouvel onglet.
 
 Au premier lancement, AIM demande s'il peut te compter parmi ses utilisateurs. Sans ton accord, rien n'est envoyé. Avec, il envoie une fois par semaine au plus à [ping.zrx.one](https://ping.zrx.one/) son nom, sa version et un numéro tiré au hasard : ni tes projets, ni leur nombre, ni les IA que tu utilises. Le choix se change à tout moment dans **Menu › Participation** ; ton installation est alors retirée des chiffres.
 
