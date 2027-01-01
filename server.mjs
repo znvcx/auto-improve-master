@@ -131,6 +131,7 @@ const state = {
   stopRequested: false,
   activeChild: null,
   activeChildren: new Map(),
+  forceStopCleanups: new Set(),
   queue: [],
   activeStepIndex: -1,
   logsByStep: {},
@@ -841,6 +842,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
 
     // Conserver l’URL même si le runner se termine avant la réponse de gh.
     await issueLookup;
+    if (step.forceStopped) await waitForForceStopCleanup();
     if (typeof invalidateProjectStatusCache === 'function') invalidateProjectStatusCache(project.path);
     const idx = state.queue.indexOf(step);
     const stepLogText = state.logsByStep[step.id] || '';
@@ -1130,7 +1132,14 @@ function runDiagnostic() {
   return diagnosticRunning;
 }
 
+async function waitForForceStopCleanup() {
+  while (state.forceStopCleanups.size > 0) {
+    await Promise.allSettled([...state.forceStopCleanups]);
+  }
+}
+
 async function finishRun() {
+  await waitForForceStopCleanup();
   const worked = state.queue.some((s) => s.provider && !s.dryRun && ['done', 'failed'].includes(s.status));
   clearInterval(saveTimer);
   invalidateProjectStatusCache();
@@ -2175,13 +2184,23 @@ async function handleRequest(req, res) {
         if (step.status === 'running') step.forceStopped = true;
       }
       const children = [...new Set([...state.activeChildren.values(), ...(state.activeChild ? [state.activeChild] : [])])];
-      await Promise.allSettled(children.map((child) => killChildProcess(child)));
-      for (const activeStep of activeSteps) {
-        if (activeStep?.projectPath && activeStep.kind !== 'prs' && activeStep.kind !== 'deploy') {
+      const cleanup = (async () => {
+        await Promise.allSettled(children.map((child) => killChildProcess(child)));
+        const unlockedPaths = new Set();
+        for (const activeStep of activeSteps) {
+          if (!activeStep?.projectPath || activeStep.kind === 'prs' || activeStep.kind === 'deploy') continue;
+          if (unlockedPaths.has(activeStep.projectPath)) continue;
+          unlockedPaths.add(activeStep.projectPath);
           await removeRunLock(activeStep.projectPath).catch((err) => {
             console.error(`Impossible de supprimer le verrou d'exécution de ${activeStep.projectId} :`, err);
           });
         }
+      })();
+      state.forceStopCleanups.add(cleanup);
+      try {
+        await cleanup;
+      } finally {
+        state.forceStopCleanups.delete(cleanup);
       }
     }
     return sendJson(res, 200, { ok: true });
