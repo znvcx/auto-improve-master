@@ -65,6 +65,8 @@ const CLAUDE_TIMEOUT_MS = 45 * 60 * 1000;
 // Après ce silence (minutes, 0 : jamais), il est arrêté et son travail est vérifié comme d'habitude.
 const IDLE_MINUTES = Number(process.env.AIM_ATTENTE_MIN ?? CONFIG.attenteTachesMin ?? 5);
 const IDLE_MS = IDLE_MINUTES > 0 ? IDLE_MINUTES * 60_000 : 0;
+// Une IA qui attend deux fois plus longtemps que la suite entière n'attend plus rien d'utile.
+const idleLimit = () => (suiteTime() ? Math.min(IDLE_MS, Math.max(2 * 60_000, 2 * suiteTime())) : IDLE_MS);
 const IDLE_RE = /root agent idle; waiting for \d+ background task/;
 // Délai d'une vérification (lint ou commande) : config.json › checkTimeoutMs, ou « timeoutMs » sur la vérification.
 const CHECK_TIMEOUT_MS = CONFIG.checkTimeoutMs ?? 10 * 60 * 1000;
@@ -274,7 +276,7 @@ function buildPrompt(task, known = [], memory = '') {
   const precision = profile?.taches[task.id]?.precision;
   const checks = activeChecks();
   const verify = checks.length
-    ? `Vérifie avec : ${checks.map((c) => c.label).join(', puis ')}. Si une vérification échoue à cause de ton changement, corrige-le ou annule-le.${PROVIDER === 'agy' && ISOLATION ? ' Dans ton bac à sable, lance seulement les tests des fichiers concernés, jamais la suite complète : l\'outil la relance ensuite lui-même. Écris le résumé (règle 9) avant ta dernière vérification et ne laisse aucune commande en arrière-plan.' : ''}`
+    ? `Vérifie avec : ${checks.map((c) => c.label).join(', puis ')}. Si une vérification échoue à cause de ton changement, corrige-le ou annule-le.${PROVIDER === 'agy' && ISOLATION ? ' Dans ton bac à sable, lance seulement les tests des fichiers concernés, jamais la suite complète : l\'outil la relance ensuite lui-même. Écris le résumé (règle 9) avant ta dernière vérification et ne laisse aucune commande en arrière-plan.' : ''}${nodeTestProject() ? ` Lance toujours tes tests avec « node --test ${NO_HANG.join(' ')} fichier » : un test bloqué est alors nommé en 30 secondes au lieu de t'arrêter.` : ''}`
     : 'Aucune vérification automatique n\'existe ici : relis attentivement ton diff.';
   const idle = task.scope === 'report' ? [] : idleTests();
   const idleRule = idle.length
@@ -552,7 +554,7 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
         incidents.add('moteur-fige');
         say(`⏱ ${PROVIDER_NAMES[PROVIDER]} attend une commande qui ne se termine pas : arrêt, puis vérification de son travail.`);
         killTree(child);
-      }, IDLE_MS);
+      }, idleLimit());
     };
     const writeVisible = (text) => {
       onText?.(text);
@@ -913,6 +915,11 @@ function olderRefusals(patch) {
   return older.length ? `\nRefus plus anciens du relecteur sur ce même travail (chacun doit être corrigé et le rester) :\n${older.map((r) => `- ${clip(r.replace(/^\W*VERDICT\s*:\s*\w+\W*/i, ''), 900)}`).join('\n')}\n` : '';
 }
 
+/** Plusieurs passes refusées sur le même travail : réparer point par point ne suffit plus, l'approche est peut-être mauvaise. */
+const rethink = (patch) => (patch.passes >= 2 && refusalsOf(patch).length
+  ? `\nCe travail a déjà échoué au cours de ${patch.passes} passes. Ne corrige pas seulement le dernier refus. Cherche d'abord si les refus viennent d'un même mécanisme ajouté par ton correctif : si oui, retire-le et remplace-le par une solution nettement plus simple, même s'il faut effacer une partie du travail. Garde ce que le relecteur a confirmé.\n`
+  : '');
+
 /** Remet un correctif refusé dans les fichiers : l'auteur repart de tout son travail, pas d'un extrait du diff. */
 function applyPatch(patch) {
   const file = path.join(PATCH_DIR, `${patch.id}.patch`);
@@ -928,12 +935,12 @@ function retryContext(patch) {
   if (patch.inPlace) {
     return `\n\nRÉPARATION RAPIDE SUR PLACE : tes modifications précédentes sont DÉJÀ présentes dans les fichiers du dépôt. Ne recommence PAS tout depuis zéro !
 La tentative précédente a été refusée : ${patch.reason}
-${patch.output ? `Sortie de la vérification ou de la relecture (fin) :\n${patch.output.slice(-4000)}\n` : ''}${olderRefusals(patch)}Corrige uniquement ${refusalsOf(patch).length ? 'les causes précises de ces refus' : 'la cause précise de ce refus'} directement dans les fichiers déjà modifiés, mets à jour ${path.relative(ROOT, SUMMARY_FILE).replaceAll('\\', '/')}, puis termine sans élargir le périmètre.
+${patch.output ? `Sortie de la vérification ou de la relecture (fin) :\n${patch.output.slice(-4000)}\n` : ''}${olderRefusals(patch)}${rethink(patch)}Corrige uniquement ${refusalsOf(patch).length ? 'les causes précises de ces refus' : 'la cause précise de ce refus'} directement dans les fichiers déjà modifiés, mets à jour ${path.relative(ROOT, SUMMARY_FILE).replaceAll('\\', '/')}, puis termine sans élargir le périmètre.
 Diff actuellement appliqué dans le dépôt (pour repère immédiat) :
 ${patch.diff.slice(0, 14000)}${TEST_FIRST}`;
   }
   return `\n\nUne tentative précédente a été refusée : ${patch.reason}
-${patch.output ? `Sortie de la vérification ou de la relecture (fin) :\n${patch.output.slice(-4000)}\n` : ''}${olderRefusals(patch)}Diff refusé (il n'est PAS appliqué ; reprends ce qui est juste et corrige la cause du refus) :
+${patch.output ? `Sortie de la vérification ou de la relecture (fin) :\n${patch.output.slice(-4000)}\n` : ''}${olderRefusals(patch)}${rethink(patch)}Diff refusé (il n'est PAS appliqué ; reprends ce qui est juste et corrige la cause du refus) :
 ${patch.diff.slice(0, 14000)}${TEST_FIRST}`;
 }
 
@@ -967,7 +974,8 @@ async function reviewDiff(task, logPath, previous = null, proof = null, lastTry 
   const policy = STRICT_REVIEW
     ? "Refuse seulement pour un problème réel et vérifié introduit par le diff : bug, régression, faille de sécurité, perte de données, ou changement contraire à l'objectif. Ne refuse pas pour du style, des espaces, un cas préexistant hors périmètre (sauf si l'objectif demande de le corriger), ni une hypothèse purement théorique sans impact concret."
     : "Sois pragmatique et rapide : n'émets « VERDICT: REJET » QUE pour un bug avéré, une régression certaine, une faille de sécurité concrète ou une perte de données introduits par ce diff. N'émets JAMAIS de rejet pour : couverture de tests jugée partielle, cas supplémentaires dans d'autres modules, style, nommage, micro-optimisation, cas préexistant hors des lignes modifiées, situation rare qui demande plusieurs circonstances improbables à la fois (sauf perte de données, faille ou risque pour le matériel : signale-la dans l'explication et accepte), ou erreur liée au bac à sable en lecture seule.";
-  const reserves = RESERVES && !task.sensitive;
+  // Zone sensible : la réserve n'existe qu'au dernier essai, pour qu'une gêne mineure ne jette pas une faille corrigée.
+  const reserves = RESERVES && (!task.sensitive || lastTry);
   const reserveNote = reserves
     ? `\nTroisième réponse possible, « VERDICT: RESERVE » : l'objectif est atteint et il reste un problème réel mais secondaire (rare, gênant sans gravité). Le changement est accepté et ce problème sera traité à part : écris alors une ligne « PROBLÈME : » suivie de ce seul problème, en une à trois phrases, avec fichier:ligne, sans y mêler ce qui fonctionne. Jamais de réserve pour une perte de données, une faille, un risque matériel, un plantage ou une régression en usage courant : c'est un rejet.${lastTry ? '\nC\'est le dernier essai : un rejet jette tout ce travail et laisse le défaut d\'origine en place. Si le changement corrige ce défaut et que ce qui reste est moins grave que lui, réponds « VERDICT: RESERVE ».' : ''}`
     : '';
@@ -2045,6 +2053,10 @@ function targetedCommands(files, cwd = ROOT) {
   if (files.every((f) => f.endsWith('.py'))) return [`python -m pytest -q ${list}`];
   return null;
 }
+
+// Un test qui attend pour toujours est coupé et nommé, même s'il laisse un serveur ou une minuterie derrière lui (Node 22 et plus).
+const NO_HANG = ['--test-timeout=30000', '--test-force-exit'];
+const nodeTestProject = () => Number(process.versions.node.split('.')[0]) >= 22 && /^node --test\b/.test(targetedCommands(['x.test.mjs'])?.[0] ?? '');
 
 /** Lance ces tests dans `cwd` ; null si le projet n'a aucune commande de test. */
 async function runTests(files, { cwd = ROOT, timeoutMs = CHECK_TIMEOUT_MS, lang = null } = {}) {
@@ -3184,12 +3196,21 @@ Si une décision humaine est indispensable, écris « QUESTION: » suivi de la q
           const together = Boolean(REVIEWER && REVIEW_DURING_TESTS_MS && !guarded && !task.validate);
           const quick = activeChecks().filter((c) => !together || !c.command);
           const long = activeChecks().filter((c) => !quick.includes(c));
-          const stuckTests = (own, review = '') => refuse(
+          const stuckTests = async (own, review = '') => refuse(
             `Tests qui ne se terminent pas${review ? ', et changement refusé par la contre-expertise' : ''}`,
-            `${own.join(', ')} : lancés seuls, ces tests ne finissent pas. Un serveur, une minuterie ou un processus reste sans doute ouvert, ou une attente n'aboutit jamais. Ferme tout à la fin de chaque test, ou teste la fonction directement.${review ? `\n\nRelecture :\n${review}` : ''}`,
+            `${await nameStuck(own)}${own.join(', ')} : lancés seuls, ces tests ne finissent pas. Un serveur, une minuterie ou un processus reste sans doute ouvert, ou une attente n'aboutit jamais. Ferme tout à la fin de chaque test, ou teste la fonction directement.${review ? `\n\nRelecture :\n${review}` : ''}`,
             { byReview: Boolean(review), said: review },
           );
-          const failure = (f, review = '') => {
+          // Le test fautif est nommé : l'auteur n'a pas à le chercher parmi les autres.
+          const nameStuck = async (own) => {
+            const command = nodeTestProject() && targetedCommands(own)?.[0];
+            if (!command) return '';
+            const r = await spawnCheck(command.replace('--test', `--test ${NO_HANG.join(' ').replace('30000', '10000')}`), [], { shell: true, deadline: Date.now() + 60_000 });
+            stepCancellation.signal.throwIfAborted();
+            const at = r.stdout.indexOf('failing tests:');
+            return at < 0 ? '' : `${clip(r.stdout.slice(at), 1200)}\n\n`;
+          };
+          const failure = async (f, review = '') => {
             const { label: failed, output: failOutput, timedOut } = f;
             fs.appendFileSync(logPath, `
 
@@ -3392,6 +3413,7 @@ ${failOutput}`);
         say('Le correctif refusé est remis en place : la passe repart de lui.');
         currentPatch = { ...currentPatch, inPlace: true };
       }
+      if (currentPatch && task.failures) currentPatch = { ...currentPatch, passes: task.failures };
       // Les essais pris par des tests en échec ne privent pas l'auteur de répondre à son premier refus de relecture.
       let answered = !ANSWER_REVIEW || MAX_RETRIES === 0;
       for (let retryIdx = 0; ; retryIdx++) {

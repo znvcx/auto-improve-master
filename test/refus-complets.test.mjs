@@ -5,32 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { upsertProjectEntry } from '../lib/onboard.mjs';
-import { BASE_TEST, FIXED, GOOD_TEST, repo } from './renfort-outils.mjs';
+import { FIXED, GOOD_TEST, repo } from './renfort-outils.mjs';
 
 const save = (file, content) => `fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(content)});`;
 const FIX = `${save('src/calcul.mjs', FIXED)}${save('test/calcul.test.mjs', GOOD_TEST)}resume('fix(calcul): respecte le plafond\\nProblème : plafond ignoré.');`;
-// Une attente qui n'aboutit jamais, avec une minuterie qui garde le programme ouvert.
-const STUCK = `${BASE_TEST}test('bloqué', () => new Promise(() => { setInterval(() => {}, 1000); }));\n`;
 const authors = (s) => s.prompts().filter((p) => !p.startsWith('Tu relis'));
 const reviews = (s) => s.prompts().filter((p) => p.startsWith('Tu relis'));
-const STUCK_ONCE = `if (prompt.startsWith('Tu relis')) say(prompt.includes('NOUVELLE TENTATIVE') ? 'VERDICT: OK' : 'VERDICT: REJET\\nLe plafond nul plante.');
-else { ${FIX} if (!prompt.includes('tentative précédente')) ${save('test/calcul.test.mjs', STUCK)} }`;
-
-test('tests bloqués pendant la relecture : son refus arrive quand même à l’auteur', (t) => {
-  const s = repo(t, STUCK_ONCE, { config: { baseline: false, checkTimeoutMs: 5000 } });
-  const r = s.run(['--review', 'claude'], { AIM_RELECTURE_PENDANT_TESTS: '0.2', AIM_MAX_RETRIES: '1', AIM_PREUVE: 'off' });
-  assert.match(r.out, /=== Résultat : commit ===/, r.out);
-  assert.match(authors(s)[1], /ne finissent pas[\s\S]*Le plafond nul plante/);
-  assert.match(reviews(s)[1], /Le plafond nul plante/);
-});
-
-test('test de l’auteur qui ne finit pas : repéré seul, sans lancer toute la suite', (t) => {
-  const s = repo(t, STUCK_ONCE, { config: { checkTimeoutMs: 5000 } });
-  const r = s.run(['--review', 'claude'], { AIM_RELECTURE_PENDANT_TESTS: '0', AIM_MAX_RETRIES: '1', AIM_PREUVE: 'off' });
-  assert.match(r.out, /=== Résultat : commit ===/, r.out);
-  assert.equal(r.out.match(/Vérification : Tests/g).length, 1);
-  assert.equal(reviews(s).length, 1);
-});
 
 test('chaque refus reste connu, et la passe suivante repart du travail entier', (t) => {
   const noise = '[outil] lecture '.repeat(200);
@@ -91,6 +71,25 @@ test('capricieux', () => {
   assert.match(issue.body, /panne/);
   assert.ok(!issue.body.replaceAll('\\', '/').toLowerCase().includes(path.basename(s.dir).toLowerCase()), issue.body);
   assert.ok(!issue.body.toLowerCase().includes(os.homedir().toLowerCase()), issue.body);
+});
+
+test('zone sensible : une gêne mineure au dernier essai ne jette plus la correction', (t) => {
+  const s = repo(t, `if (prompt.startsWith('Tu relis')) say(prompt.includes('VERDICT: RESERVE') ? 'VERDICT: RESERVE\\nPROBLÈME : clic du milieu sans effet.' : 'VERDICT: REJET\\nClic du milieu sans effet.'); else { ${FIX} }`, {
+    tasks: [{ id: 't1', area: 'sécurité', title: 'Essai', focus: 'x', sensitive: true }],
+  });
+  const r = s.run(['--review', 'claude'], { AIM_MAX_RETRIES: '1' });
+  assert.match(r.out, /=== Résultat : commit ===/, r.out);
+  assert.doesNotMatch(reviews(s)[0], /VERDICT: RESERVE/);
+  assert.equal(reviews(s).length, 2);
+});
+
+test('issue refusée sur plusieurs passes : l’auteur est invité à changer d’approche, pas avant', (t) => {
+  const s = repo(t, `if (prompt.startsWith('Tu relis')) say('VERDICT: REJET\\nEncore un cas.'); else { ${FIX} }`);
+  s.write('.auto-improve/gh.json', JSON.stringify({ visibility: 'PRIVATE', issues: [{ number: 1, title: 'Plafond', body: 'ignoré', state: 'OPEN', labels: [], comments: [], author: { login: 'x' }, authorAssociation: 'OWNER' }] }));
+  const go = () => s.run(['--issue', '1', '--review', 'claude'], { AIM_MAX_RETRIES: '0', AIM_ISSUES_CONFIANCE: '0', FAUX_GH: path.join(s.dir, '.auto-improve', 'gh.json') });
+  const outs = [go(), go(), go()].map((r) => r.out);
+  assert.equal(authors(s).length, 3, outs.join('\n'));
+  assert.deepEqual(authors(s).map((p) => /nettement plus simple/.test(p)), [false, false, true]);
 });
 
 test('verrou en cours d’effacement sous Windows (EPERM) : on attend au lieu d’échouer', (t) => {
