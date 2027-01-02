@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import http from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import { loadPilot, savePilot } from '../lib/pilot.mjs';
 import { buildQueue, switchEngine } from '../lib/queue.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import test from 'node:test';
 import vm from 'node:vm';
 import {
@@ -1069,4 +1072,151 @@ test('config-panel.js : applyPublicConfig gère l’absence de #pools et les val
   assert.equal(withPools.poolsEl.classList.contains('hide-native-terminals'), true);
   withPools.windowObj.dispatchConfig({ 'features.showNativeTerminals': true });
   assert.equal(withPools.poolsEl.classList.contains('hide-native-terminals'), false);
+});
+
+test('app-config : cache de vérification des mises à jour (/api/tool-update) configuré et lu dynamiquement', () => {
+  const dir = makeTmpDir();
+  try {
+    const store = createAppConfigStore({
+      configFile: path.join(dir, 'app-config.json'),
+      historyFile: path.join(dir, 'app-config-history.json'),
+    });
+    assert.equal(store.get('performance.updateCheckCacheMin'), 15);
+    assert.equal(store.getPublic()['performance.updateCheckCacheMin'], undefined);
+
+    const bad = store.update({ 'performance.updateCheckCacheMin': -5 });
+    assert.equal(bad.ok, false);
+    const tooHigh = store.update({ 'performance.updateCheckCacheMin': 2000 });
+    assert.equal(tooHigh.ok, false);
+
+    const ok = store.update({ 'performance.updateCheckCacheMin': 0 });
+    assert.equal(ok.ok, true);
+    assert.equal(store.get('performance.updateCheckCacheMin'), 0);
+
+    const serverSrc = fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
+    assert.match(serverSrc, /appConfig\.get\('performance\.updateCheckCacheMin'\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('/api/tool-update : un contrôle local intermédiaire ne remet pas à zéro l’horodatage du dernier git fetch', async (t) => {
+  const dir = makeTmpDir();
+  const savedEnv = {
+    AIM_APP_CONFIG_FILE: process.env.AIM_APP_CONFIG_FILE,
+    AIM_APP_CONFIG_HISTORY_FILE: process.env.AIM_APP_CONFIG_HISTORY_FILE,
+    AIM_PILOT_FILE: process.env.AIM_PILOT_FILE,
+    AIM_ADMIN_TOKEN: process.env.AIM_ADMIN_TOKEN,
+  };
+  process.env.AIM_APP_CONFIG_FILE = path.join(dir, 'app-config.json');
+  process.env.AIM_APP_CONFIG_HISTORY_FILE = path.join(dir, 'app-config-history.json');
+  process.env.AIM_PILOT_FILE = path.join(dir, 'pilot.json');
+  delete process.env.AIM_ADMIN_TOKEN;
+
+  let handler;
+  let port = 3456;
+  let fetchCount = 0;
+  let failFetch = false;
+  let now = 1_700_000_000_000;
+
+  const fakeServer = t.mock.method(http, 'createServer', (listener) => {
+    handler = listener;
+    return { listen: (value) => { port = value; } };
+  });
+  const fakeExecFile = t.mock.method(childProcess, 'execFile', (cmd, args, _opts, cb) => {
+    const callback = typeof _opts === 'function' ? _opts : cb;
+    const key = Array.isArray(args) ? args.join(' ') : '';
+    if (cmd === 'git') {
+      if (key === 'rev-parse --abbrev-ref HEAD') return callback(null, 'main\n', '');
+      if (key === 'remote get-url origin') return callback(null, 'https://github.com/znvcx/auto-improve-master.git\n', '');
+      if (key === 'fetch origin --quiet') {
+        fetchCount += 1;
+        if (failFetch) {
+          const err = new Error('network error');
+          err.code = 1;
+          return callback(err, '', 'network error');
+        }
+        return callback(null, '', '');
+      }
+      if (key === 'rev-parse --short HEAD') return callback(null, 'abc1234\n', '');
+      if (key === 'rev-parse --short origin/main') return callback(null, 'def5678\n', '');
+      if (key === 'rev-list --count HEAD..origin/main') return callback(null, '0\n', '');
+      if (key === 'rev-list --count origin/main..HEAD') return callback(null, '0\n', '');
+      if (key.startsWith('status --porcelain')) return callback(null, '', '');
+    }
+    return callback(null, '', '');
+  });
+  syncBuiltinESMExports();
+  const fakeNow = t.mock.method(Date, 'now', () => now);
+
+  t.after(() => {
+    fakeNow.mock.restore();
+    fakeExecFile.mock.restore();
+    fakeServer.mock.restore();
+    syncBuiltinESMExports();
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await import(`../server.mjs?toolUpdateCache=${Math.random()}`);
+
+  const callRoute = (method, urlPath, bodyObj = null) => new Promise((resolve) => {
+    const req = Readable.from(bodyObj ? [Buffer.from(JSON.stringify(bodyObj))] : []);
+    Object.assign(req, {
+      method,
+      url: urlPath,
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: {
+        host: `127.0.0.1:${port}`,
+        origin: `http://127.0.0.1:${port}`,
+        'content-type': 'application/json',
+      },
+    });
+    const res = new PassThrough();
+    res.setHeader = () => {};
+    res.writeHead = (status) => { res.statusCode = status; };
+    let data = '';
+    res.on('data', (chunk) => { data += chunk; });
+    res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(data || '{}') }));
+    handler(req, res);
+  });
+
+  // 12:00 : premier contrôle distant (git fetch attendu)
+  const r1 = await callRoute('GET', '/api/tool-update');
+  assert.equal(r1.status, 200);
+  assert.equal(fetchCount, 1);
+
+  // 12:04 : contrôle local uniquement (cache par défaut = 15 min)
+  now += 4 * 60_000;
+  const r2 = await callRoute('GET', '/api/tool-update');
+  assert.equal(r2.status, 200);
+  assert.equal(fetchCount, 1);
+
+  // Réglage du cache à 5 minutes
+  const cfg = await callRoute('POST', '/api/config', { 'performance.updateCheckCacheMin': 5 });
+  assert.equal(cfg.status, 200);
+
+  // 12:06 : 6 minutes après le contrôle distant de 12:00 (> 5 min), un git fetch est attendu
+  now += 2 * 60_000;
+  const r3 = await callRoute('GET', '/api/tool-update');
+  assert.equal(r3.status, 200);
+  assert.equal(fetchCount, 2);
+
+  // 12:12 : si le contrôle distant échoue, lastUpdateCheckAt ne doit pas être actualisé
+  now += 6 * 60_000;
+  failFetch = true;
+  const r4 = await callRoute('GET', '/api/tool-update');
+  assert.equal(r4.status, 200);
+  assert.ok(r4.json.error);
+  assert.equal(fetchCount, 3);
+
+  // 12:13 : 7 minutes après 12:06 (> 5 min), le contrôle distant doit être retenté
+  now += 1 * 60_000;
+  failFetch = false;
+  const r5 = await callRoute('GET', '/api/tool-update');
+  assert.equal(r5.status, 200);
+  assert.equal(fetchCount, 4);
 });

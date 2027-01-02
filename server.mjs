@@ -2368,10 +2368,15 @@ async function handleRequest(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/api/tool-update') {
     const force = url.searchParams.get('force') === '1';
-    const result = await checkToolUpdate(HERE, { fetchRemote: force || !state.lastUpdateCheck || Date.now() - state.lastUpdateCheckAt > 15 * 60_000 });
+    const rawCacheMin = appConfig.get('performance.updateCheckCacheMin');
+    const cacheMin = Number.isFinite(Number(rawCacheMin)) ? Math.max(0, Number(rawCacheMin)) : 15;
+    const fetchRemote = force || !state.lastUpdateCheck || cacheMin === 0 || (Date.now() - state.lastUpdateCheckAt > cacheMin * 60_000);
+    const result = await checkToolUpdate(HERE, { fetchRemote });
     if (!result.error) {
       state.lastUpdateCheck = result;
-      state.lastUpdateCheckAt = Date.now();
+      if (fetchRemote) {
+        state.lastUpdateCheckAt = Date.now();
+      }
     }
     return sendJson(res, 200, result);
   }
