@@ -18,6 +18,7 @@ let fermetureNative = 0;
 const indicationsNatives = {
   claude: 'Le contrôle distant exige un compte claude.ai éligible. Une connexion par clé API seule permet la session locale.',
   agy: 'Retrouve la session dans Antigravity avec un compte qui a accès au contrôle distant.',
+  grok: '',
   codex: 'Le contrôle distant de Codex est expérimental. Choisis le projet dans le client distant.',
 };
 
@@ -31,6 +32,7 @@ const titresNatifs = {
   claude: 'Terminal Claude',
   agy: 'Terminal Gemini (AGY)',
   codex: 'Terminal Codex',
+  grok: 'Terminal Grok',
 };
 
 $('pools').addEventListener('click', (e) => {
@@ -42,7 +44,9 @@ $('pools').addEventListener('click', (e) => {
   $('native-projects').innerHTML = projectsData.map((p) =>
     `<option value="${esc(p.path)}" label="${esc(p.name)}"></option>`).join('');
   $('native-title').textContent = titresNatifs[moteurNatif] || bouton.textContent;
-  modeNatif.value = moteurNatif === 'codex' ? 'local' : 'distant';
+  // Grok n'a pas de contrôle distant.
+  modeNatif.querySelector('[value="distant"]').disabled = moteurNatif === 'grok';
+  modeNatif.value = ['codex', 'grok'].includes(moteurNatif) ? 'local' : 'distant';
   navigateurNatif.hidden = true;
   actualiserModeNatif();
   dialogueNatif.showModal();
@@ -274,7 +278,7 @@ function viewWelcome() {
     </li>`;
   return `
     <h3>Bienvenue dans Auto-Improve Master</h3>
-    <p>Cet outil confie à une IA (Claude, ChatGPT ou Gemini) de <strong>petites améliorations de tes projets</strong>, une à la fois :
+    <p>Cet outil confie à une IA (Claude, ChatGPT, Gemini ou Grok) de <strong>petites améliorations de tes projets</strong>, une à la fois :
       corriger un bug, combler une faille, ajouter un test, mettre la doc à jour… Chaque changement est vérifié par tes propres tests,
       puis enregistré dans un commit sur ta machine. <strong>Rien n’est envoyé sur GitHub sans que tu cliques sur « Pousser ».</strong></p>
     <ol class="su-steps">
@@ -828,13 +832,14 @@ function viewEnv() {
   };
   return `
     <div class="su-head"><h3>Clés et réglages</h3></div>
-    <p>Rien n’est obligatoire ici. <strong>Sans clé, chaque IA utilise la connexion de son outil</strong> (ton abonnement Claude, ChatGPT ou Google), et c’est le plus simple.
+    <p>Rien n’est obligatoire ici. <strong>Sans clé, chaque IA utilise la connexion de son outil</strong> (ton abonnement Claude, ChatGPT, Google ou Grok), et c’est le plus simple.
       Ces réglages sont enregistrés dans le fichier <code>.env</code> du dossier de l’outil, qui reste sur ton ordinateur : il n’est jamais commité ni envoyé.</p>
     <form id="su-env-form" class="su-form">
       <section class="su-section">
         <h4>Clés d’API</h4>
         ${secret('ANTHROPIC_API_KEY', 'Clé Anthropic (Claude)', 'Seulement si tu préfères payer à l’usage sur console.anthropic.com plutôt que ton abonnement. L’affichage des quotas d’abonnement Claude n’a alors plus de sens.')}
         ${secret('OPENAI_API_KEY', 'Clé OpenAI (Codex / ChatGPT)', 'Même principe, sur platform.openai.com.')}
+        ${secret('XAI_API_KEY', 'Clé xAI (Grok)', 'Même principe, sur console.x.ai. Avec elle, « grok login » n’est pas nécessaire.')}
         ${secret('GH_TOKEN', 'Jeton GitHub', 'Remplace « gh auth login ». Jeton créé sur github.com › Settings › Developer settings, avec les droits repo et workflow.')}
       </section>
       <section class="su-section">
@@ -913,7 +918,7 @@ function viewHelp() {
     ${qa('Idée', 'Le bouton « Idée » sur un projet crée une issue GitHub que l’IA traitera au prochain cycle « Corriger les issues ».')}
 
     <h4>En cas de souci</h4>
-    ${qa('« La commande claude (ou codex, agy) est introuvable »', 'L’outil n’est pas installé, ou l’a été après le démarrage de l’outil : relance l’outil. Vérifie dans <a href="#" data-view="prereq">Prérequis</a>.')}
+    ${qa('« La commande claude (ou codex, agy, grok) est introuvable »', 'L’outil n’est pas installé, ou l’a été après le démarrage de l’outil : relance l’outil. Vérifie dans <a href="#" data-view="prereq">Prérequis</a>.')}
     ${qa('« Des modifications non commitées existent »', 'Le projet doit être propre avant un passage, pour que chaque changement de l’IA soit isolé. Utilise « Commiter » sur la ligne du projet, ou range tes modifications (git stash).')}
     ${qa('« Branche active X au lieu de Y »', 'Le projet est sur une autre branche que sa branche de travail, avec des modifications en cours : l’outil ne bascule pas tout seul dans ce cas. Commite ou range tes modifications, ou change la branche de travail dans <a href="#" data-view="projects">Projets › Modifier</a>.')}
     ${qa('« Claude Code n’a pas encore approuvé ce dossier » / « Ignoring … permissions.allow entries »', 'Claude Code ne charge les réglages d’un projet (<code>.claude/settings.json</code>) que dans un dossier approuvé. Dans un terminal : <code>cd</code> vers le dossier du projet, lance <code>claude</code>, accepte « faire confiance à ce dossier », puis <code>/exit</code>. À faire une fois par projet.')}

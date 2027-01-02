@@ -9,6 +9,7 @@ import { checkDeployment, deployGithubWorkflow, deployYnh } from './lib/deploy.m
 import { getAgyUsage, getAvailableModels } from './lib/agy-usage.mjs';
 import { getClaudeUsage } from './lib/claude-usage.mjs';
 import { getCodexUsage } from './lib/codex.mjs';
+import { getGrokUsage } from './lib/grok.mjs';
 import { mapLimit, runAsync, spawnStreaming } from './lib/exec.mjs';
 import { ensureWorkBranch, validateCommitMessage, workBranch } from './lib/git.mjs';
 import { mergePr, runPrAudit } from './lib/github.mjs';
@@ -259,11 +260,11 @@ function beginRun() {
   saveTimer = setInterval(saveIfChanged, saveIntervalMs());
 }
 
-const USAGE_FETCHERS = { claude: getClaudeUsage, agy: getAgyUsage, codex: getCodexUsage };
+const USAGE_FETCHERS = { claude: getClaudeUsage, agy: getAgyUsage, codex: getCodexUsage, grok: getGrokUsage };
 
 async function allUsages(force = false) {
-  const [claude, agy, codex] = await Promise.all([getClaudeUsage({ force }), getAgyUsage({ force }), getCodexUsage({ force })]);
-  return { claude, agy, codex };
+  const [claude, agy, codex, grok] = await Promise.all([getClaudeUsage({ force }), getAgyUsage({ force }), getCodexUsage({ force }), getGrokUsage()]);
+  return { claude, agy, codex, grok };
 }
 
 async function fetchQuotaUsages(providers, { force = true } = {}) {
@@ -764,6 +765,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
 
       // Un ancien run.mjs ignore « --provider codex » et lancerait Claude avec un modèle GPT.
       const outdated = (step.provider === 'codex' && !runnerSupports(step.projectPath, 'handleCodexEvent'))
+        || ([step.provider, step.review].includes('grok') && !runnerSupports(step.projectPath, 'handleGrokEvent'))
         || ((step.review || step.kind === 'retry') && !runnerSupports(step.projectPath, 'AIM_RUNNER_V2'))
         || (step.kind === 'cure' && !runnerSupports(step.projectPath, 'cureAudit'))
         || (step.directIssueFix && !runnerSupports(step.projectPath, 'AIM_DIRECT_ISSUE_PROMPT'))
@@ -1515,6 +1517,10 @@ async function handleRequest(req, res) {
     const force = url.searchParams.get('force') === '1';
     const usage = await getCodexUsage({ force });
     return sendJson(res, 200, usage);
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/grok-usage') {
+    return sendJson(res, 200, await getGrokUsage());
   }
 
   if (req.method === 'GET' && url.pathname === '/api/models') {

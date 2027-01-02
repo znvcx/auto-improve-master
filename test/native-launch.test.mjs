@@ -54,6 +54,7 @@ test('une requête refusée ne lance aucun terminal', async (t) => {
     [dossier, { headers: { host: 'ailleurs:4100', origin: 'http://ailleurs:4100' } }, 403],
     [dossier, { body: { moteur: 'constructor' } }, 400],
     [dossier, { body: { mode: 'autre' } }, 400],
+    [dossier, { body: { moteur: 'grok', mode: 'distant' } }, 422],
     [dossier, { body: { args: ['--help'] } }, 400],
     [fichier, {}, 400],
     ['dossier-relatif', {}, 400],

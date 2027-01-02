@@ -116,15 +116,17 @@ let eventSource = null;
 let claudeUsageData = null;
 let agyUsageData = null;
 let codexUsageData = null;
+let grokUsageData = null;
 let tokenUsageByModel = {};
 let recentRuns = [];
 const removedLockProjects = new Set();
 let availableModels = {
-  defaults: { claude: 'sonnet', agy: 'gemini-4-hydrogen-medium', codex: 'gpt-6.2-sol:medium' },
+  defaults: { claude: 'sonnet', agy: 'gemini-4-hydrogen-medium', codex: 'gpt-6.2-sol:medium', grok: 'grok-4.7:medium' },
   providers: {
     claude: [{ id: 'sonnet', label: 'Claude Sonnet (défaut)' }],
     agy: [{ id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' }],
     codex: [{ id: 'gpt-6.2-sol:medium', label: 'GPT-6.2-Sol (Medium)' }],
+    grok: [{ id: 'grok-4.7:medium', label: 'Grok 4.7 (Medium)' }],
   },
 };
 
@@ -133,6 +135,7 @@ const POOLS = [
   { key: 'claude', name: 'Claude', via: 'claude', provider: 'claude' },
   { key: 'agy', name: 'Gemini (AGY)', via: 'agy', provider: 'agy' },
   { key: 'codex', name: 'ChatGPT', via: 'codex', provider: 'codex' },
+  { key: 'grok', name: 'Grok', via: 'grok', provider: 'grok' },
 ];
 let allowedPools = POOLS;
 let reviewProviderChoice = prefs.reviewProvider;
@@ -603,8 +606,9 @@ function engineChoice() {
 }
 
 function poolWindows(key) {
-  const data = { claude: claudeUsageData, agy: agyUsageData, codex: codexUsageData }[key];
+  const data = { claude: claudeUsageData, agy: agyUsageData, codex: codexUsageData, grok: grokUsageData }[key];
   if (!data) return { error: 'Lecture du quota…' };
+  if (data.unsupported) return { error: data.error };
   if (!data.available) return { error: `Quota indisponible : ${data.error || 'erreur inconnue'}` };
   return key === 'agy' && isThirdParty(modelByPool.agy)
     ? { short: data.thirdPartyFiveHour, long: data.thirdPartySevenDay }
@@ -1962,7 +1966,7 @@ function fmtTokens(n) {
   return String(v);
 }
 
-const STEP_PROVIDER_LABELS = { claude: 'Claude', codex: 'ChatGPT', agy: 'Gemini (AGY)' };
+const STEP_PROVIDER_LABELS = { claude: 'Claude', codex: 'ChatGPT', agy: 'Gemini (AGY)', grok: 'Grok' };
 
 function stepUsageText(step) {
   if (!step) return '';
@@ -2436,6 +2440,11 @@ async function refreshAgyUsage(force = false) {
 
 async function refreshCodexUsage(force = false) {
   codexUsageData = await fetchUsage('/api/codex-usage', force);
+  renderUsage();
+}
+
+async function refreshGrokUsage() {
+  grokUsageData = await fetchUsage('/api/grok-usage');
   renderUsage();
 }
 
@@ -3344,6 +3353,7 @@ refreshRecent();
 refreshClaudeUsage();
 refreshAgyUsage();
 refreshCodexUsage();
+refreshGrokUsage();
 loadModels();
 let autoUpdatesEnabled;
 let runModeDefaultApplied = false;

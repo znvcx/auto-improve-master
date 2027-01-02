@@ -1,6 +1,6 @@
 # Auto-Improve Master (AIM)
 
-**Tes projets s'améliorent pendant que tu fais autre chose.** Coche tes projets, choisis une IA (Claude, ChatGPT ou Gemini) et lance un cycle. AIM corrige un bug, ferme une faille, ajoute un test ou accélère une page, un petit changement à la fois. Tes propres tests vérifient chaque changement, et **rien n'est poussé sur GitHub sans ton accord**.
+**Tes projets s'améliorent pendant que tu fais autre chose.** Coche tes projets, choisis une IA (Claude, ChatGPT, Gemini ou Grok) et lance un cycle. AIM corrige un bug, ferme une faille, ajoute un test ou accélère une page, un petit changement à la fois. Tes propres tests vérifient chaque changement, et **rien n'est poussé sur GitHub sans ton accord**.
 
 ![L'écran de lancement : l'objectif, les projets et l'IA à gauche, le programme et les protections à droite](docs/cycle.webp)
 
@@ -9,7 +9,7 @@
 ## Pourquoi tu vas l'aimer
 
 - **Tes tokens ne se perdent plus.** Ton abonnement se remet à zéro, que tu l'aies utilisé ou non. AIM compare les tokens et le temps qu'il te reste, te conseille l'IA à utiliser et peut relancer un cycle avant la remise à zéro.
-- **Trois IA dans une seule page.** Claude, ChatGPT et Gemini se partagent le travail. L'une peut relire ce que l'autre a écrit avant le commit.
+- **Quatre IA dans une seule page.** Claude, ChatGPT, Gemini et Grok se partagent le travail. L'une peut relire ce que l'autre a écrit avant le commit.
 - **Une Cure pour un projet entier.** Audit complet, corrections des défauts les plus graves, tests renforcés, puis un bilan avant / après. [Voir comment](#la-cure).
 - **Des corrections prouvées.** AIM demande un test qui échoue sans la correction et passe avec elle, et il le vérifie lui-même.
 - **Des sous-agents spécialisés.** Sécurité, bugs, performance, interface, tests, documentation : chacun a sa mission, et ceux qui n'ont pas de sens pour ton projet sont ignorés.
@@ -52,7 +52,7 @@ AIM fabrique aussi une [vitrine publique de tes projets](#6-vitrine-facultatif),
 |---|---|---|
 | [Node.js](https://nodejs.org) 22 ou plus récent (version LTS) | fait tourner l'outil | oui |
 | [git](https://git-scm.com/downloads), avec ton nom et ton e-mail configurés | chaque amélioration est un commit | oui |
-| **Au moins une IA** parmi les trois ci-dessous, connectée avec ton compte | c'est elle qui travaille | oui |
+| **Au moins une IA** parmi les quatre ci-dessous, connectée avec ton compte | c'est elle qui travaille | oui |
 | [GitHub CLI](https://cli.github.com) (`gh`), connecté | issues, pull requests, idées, déploiement | conseillé |
 
 Les IA, au choix :
@@ -62,6 +62,9 @@ Les IA, au choix :
 | Claude | `npm install -g @anthropic-ai/claude-code` | lancer `claude`, suivre les instructions, quitter avec `/exit` | abonnement Claude (Pro ou Max), ou clé d'API |
 | ChatGPT | `npm install -g @openai/codex` | `codex login` | abonnement ChatGPT, ou clé d'API |
 | Gemini | Google Antigravity (fournit la commande `agy`) | lancer `agy` une fois | compte Google |
+| Grok | Grok Build : `irm https://x.ai/cli/install.ps1 \| iex` (Windows) ou `curl -fsSL https://x.ai/cli/install.sh \| bash` | `grok login` | compte xAI, ou clé d'API |
+
+> Grok ne communique pas son quota : sa carte l'indique, et le pilote ne peut ni le conseiller ni prévoir son épuisement. S'il s'arrête faute de quota, la passe est traitée comme pour les autres moteurs.
 
 > Pas besoin de tout installer d'avance : l'assistant de configuration vérifie ton poste et t'indique, pour chaque élément manquant, la commande exacte à copier.
 
@@ -114,7 +117,7 @@ Pour commencer, garde **Entretien**, ferme l'assistant, puis :
 
 **Reprendre dans l’outil natif.** Dans « Avec quelle IA ? », clique sur le terminal du moteur, choisis le dossier et confirme le mode. Sous Windows, une nouvelle fenêtre PowerShell reste ouverte après la sortie du moteur. Sur macOS et Linux, le dialogue fournit la commande à exécuter dans un terminal.
 
-Claude et Antigravity peuvent activer le contrôle distant de leur session interactive. Claude exige un compte claude.ai éligible pour ce mode. Le contrôle distant expérimental de Codex démarre au premier plan et le projet se choisit dans le client distant. Les trois moteurs proposent aussi une session locale dans le dossier choisi. Ferme la session native avant de relancer un cycle dans le même espace de travail.
+Claude et Antigravity peuvent activer le contrôle distant de leur session interactive. Claude exige un compte claude.ai éligible pour ce mode. Le contrôle distant expérimental de Codex démarre au premier plan et le projet se choisit dans le client distant. Grok n'a pas de contrôle distant. Les quatre moteurs proposent une session locale dans le dossier choisi. Ferme la session native avant de relancer un cycle dans le même espace de travail.
 
 ### 5. Fin de journée
 
@@ -263,6 +266,7 @@ Une variable absente garde sa valeur du thème clair : ajoute aussi `--ok`, `--w
 | **ChatGPT (Codex)** | le projet | dans son bac à sable, sans réseau |
 | **Gemini (Antigravity)** | le projet et le dossier temporaire | dans le bac à sable du système : ni réseau, ni écriture ailleurs |
 | **Claude** | le projet | une liste fermée (tests, lint, lecture) ; pas de bac à sable sous Windows |
+| **Grok** | le projet et le dossier temporaire sous Linux et macOS ; sous Windows, rien ne l'empêche d'écrire ailleurs | la même liste fermée que Claude, sans recherche web ; bac à sable en plus sous Linux et macOS |
 
 - Sous Windows, le bac à sable de Gemini demande Windows 11 24H2 à jour. Sans lui, ses commandes sont refusées et AIM lance les vérifications lui-même.
 - Le moteur ne reçoit ni le jeton GitHub, ni celui de npm, ni les clés des autres IA. Il peut lire les fichiers du projet, y compris son `.env`.
@@ -364,7 +368,7 @@ Dans `projects.json`, un projet peut aussi déclarer un déploiement : `deployTy
 - **Contre-expertise** (désactivée par défaut) : un autre moteur relit le diff avant le commit. Codex fonctionne très bien comme relecteur. En cas de refus ou de test en échec, les modifications sont **conservées sur place** dans le dépôt pour une réparation incrémentale rapide (au lieu de repartir de zéro), puis annulées seulement si l'échec persiste. Relecteur muet après deux essais : le changement est validé par tes vérifications seules, sauf en zone sensible (refusé).
 - **Correction des issues (mode direct par défaut, pipeline optionnel)** : par défaut, l'interrupteur **Mode direct (sans pipeline)** est activé pour corriger chaque issue directement en une seule passe rapide (~2 min). Si tu décoches cette option pour un problème complexe et conséquent (ou passes `--pipeline` / `"issuePipeline": { "enabled": true }`), le **pipeline complet** s'active et publie un **commentaire lisible** à chaque étape :
   1. **Cadrage** : un « questionneur » (en lecture seule, de préférence le moteur de la contre-expertise, pour ne pas partager les mêmes angles morts) cherche *les bonnes questions à se poser*, sans y répondre. Aucune liste prédéfinie : il remet en cause le cadrage de l'issue (symptôme, cause supposée, solution imposée) et ne garde que les questions dont la réponse changerait l'action. Il estime aussi la taille et le risque.
-  2. **Modèle** : la difficulté estimée choisit un palier (Claude : haiku, sonnet, opus ; Codex : effort bas, moyen, haut). Un modèle que tu as choisi à la main n'est jamais remplacé, il est seulement recommandé.
+  2. **Modèle** : la difficulté estimée choisit un palier (Claude : haiku, sonnet, opus ; Codex et Grok : effort bas, moyen, haut). Un modèle que tu as choisi à la main n'est jamais remplacé, il est seulement recommandé.
   3. **Enquête et plan** : un « enquêteur » répond aux questions dans le code (*répondu*, *hypothèse*, ou *décision humaine*), puis décide : corriger, déjà corrigé, doublon, ne pas faire, ou découper. Pour corriger, il écrit un plan, un test qui échoue d'abord pour un bug reproductible, et des critères d'acceptation.
   4. **Correction** avec ce dossier, puis les garde-fous habituels (vérifications, contre-expertise) et un commentaire de résultat.
 

@@ -32,8 +32,8 @@ export function repo(t, engine, { config = {}, tasks, source = BUG, tests = BASE
   git('config', 'user.name', 't');
   git('add', '-A');
   git('commit', '-q', '-m', 'base');
-  const script = `const fs = require('node:fs'); const prompt = fs.readFileSync(0, 'utf8');
-const say = (text) => console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } }));
+  const script = `const fs = require('node:fs'); const consigne = process.argv.indexOf('--prompt-file'); const prompt = fs.readFileSync(consigne > 0 ? process.argv[consigne + 1] : 0, 'utf8');
+const say = (text) => console.log(JSON.stringify(process.env.FAUX_NOM === 'grok' ? { type: 'text', data: text + '\\n' } : { type: 'assistant', message: { content: [{ type: 'text', text }] } }));
 const json = (v) => say(String.fromCharCode(96).repeat(3) + 'json\\n' + JSON.stringify(v) + '\\n' + String.fromCharCode(96).repeat(3));
 const resume = (s) => fs.writeFileSync('.auto-improve/summary.md', s);
 fs.appendFileSync(process.env.FAUX_JOURNAL, JSON.stringify(prompt) + '\\n');
@@ -41,7 +41,7 @@ ${engine}`;
   write('.auto-improve/moteur.cjs', script);
   const fake = path.join(dir, '.auto-improve', 'faux.cjs');
   fs.writeFileSync(fake, `const cp = require('node:child_process'); const { spawn, spawnSync } = cp;
-const moteur = (c) => /^(claude|codex|agy)(\\.exe)?$/.exec(require('node:path').basename(c))?.[1];
+const moteur = (c) => /^(claude|codex|agy|grok)(\\.exe)?$/.exec(require('node:path').basename(c))?.[1];
 // Faux GitHub : ses issues vivent dans le fichier FAUX_GH ; sans lui, « gh » est en panne.
 const gh = (a) => {
   const file = process.env.FAUX_GH;

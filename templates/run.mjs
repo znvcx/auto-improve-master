@@ -57,8 +57,8 @@ const CONFIG = JSON.parse(fs.readFileSync(path.join(HERE, 'config.json'), 'utf8'
 // Option « changelog » : le projet fournit scripts/changelog.mjs et chaque commit alimente sa page de nouveautés.
 const CHANGELOG = CONFIG.changelog ? await import('../changelog.mjs') : null;
 
-const DEFAULT_MODELS = { claude: 'sonnet', agy: 'gemini-4-hydrogen-medium', codex: 'gpt-6.2-sol:medium' };
-const PROVIDER_NAMES = { claude: 'Claude', agy: 'Antigravity', codex: 'Codex' };
+const DEFAULT_MODELS = { claude: 'sonnet', agy: 'gemini-4-hydrogen-medium', codex: 'gpt-6.2-sol:medium', grok: 'grok-4.7:medium' };
+const PROVIDER_NAMES = { claude: 'Claude', agy: 'Antigravity', codex: 'Codex', grok: 'Grok' };
 const EFFORT = 'medium';
 const CLAUDE_TIMEOUT_MS = 45 * 60 * 1000;
 // Gemini attend ses commandes en arrière-plan avant de rendre la main : une commande figée bloquerait la passe jusqu'au délai.
@@ -125,7 +125,7 @@ const SHELL_ALLOWED = [...new Set([...DEFAULT_BASH, ...(CONFIG.allowedBash ?? []
 // Le relecteur Claude ne peut que lire : fichiers, recherche et historique git.
 const REVIEW_TOOLS = ['Read', 'Grep', 'Glob', 'Bash(git diff:*)', 'Bash(git show:*)', 'Bash(git status:*)', 'Bash(git log:*)', 'Bash(git ls-files:*)'];
 // Messages d'un moteur dont le quota (abonnement ou clé d'API) est épuisé : inutile d'enchaîner les tâches.
-const QUOTA_RE = /hit your .{0,40}limit|usage limit|rate[ _-]?limit|limit (?:reached|exceeded)|quota (?:exceeded|exhausted|reached)|out of (?:credits|quota)|resource[_ ]exhausted|too many requests|credit balance is too low|\b429\b/i;
+const QUOTA_RE = /hit your .{0,40}limit|usage limit|rate[ _-]?limit|limit (?:reached|exceeded)|quota (?:exceeded|exhausted|reached)|out of (?:credits|quota)|resource[_ ]exhausted|too many requests|credit balance is too low|spending limit|\b429\b/i;
 // Renseigné par runClaude : ligne d'erreur du moteur quand son dernier lancement s'est arrêté faute de quota.
 let lastQuota = null;
 // Premier quota rencontré pendant l'exécution (moteur et message) : arrête la tâche proprement.
@@ -165,9 +165,26 @@ function resolveCodexBin() {
   return 'codex';
 }
 
+function resolveGrokBin() {
+  const candidate = path.join(process.env.GROK_HOME || path.join(os.homedir(), '.grok'), 'bin', process.platform === 'win32' ? 'grok.exe' : 'grok');
+  return fs.existsSync(candidate) ? candidate : 'grok';
+}
+
 function resolveProviderBin() {
   if (PROVIDER === 'agy') return resolveAgyBin();
+  if (PROVIDER === 'grok') return resolveGrokBin();
   return PROVIDER === 'codex' ? resolveCodexBin() : 'claude';
+}
+
+// Grok ne lit pas l'entrée standard : la consigne passe par un fichier. Hors de la liste d'autorisations, tout est refusé.
+// Le bac à sable s'ajoute sous Linux et macOS ; il n'existe pas sous Windows.
+function grokArgs(readOnly, promptFile) {
+  const [model, effort] = MODEL.split(':');
+  const allow = ['Read', 'Grep', 'Edit', 'Write', ...SHELL_ALLOWED.map((c) => `Bash(${c})`)];
+  return ['--prompt-file', promptFile, '--output-format', 'streaming-json', '--model', model, ...(effort ? ['--effort', effort] : []),
+    '--permission-mode', 'dontAsk', '--no-auto-update', '--no-subagents', '--disable-web-search',
+    ...(readOnly ? ['--tools', 'read_file,grep,list_dir'] : allow.flatMap((rule) => ['--allow', rule])),
+    ...(process.platform === 'win32' ? [] : ['--sandbox', readOnly ? 'read-only' : 'workspace'])];
 }
 
 // Un modèle Codex s'écrit « nom:effort ». Le bac à sable limite l'écriture au projet (.git exclu), sans réseau.
@@ -328,7 +345,7 @@ Règles :
 4. Ne supprime rien sans avoir vérifié par recherche dans tout le projet (imports dynamiques et lazy compris) que c'est inutilisé.
 5. ${CONFIG.projectRule}
 6. N'exécute aucun commit, push, git add ni git stash. Ne lance aucun serveur.
-7. ${verify}${idleRule}${PROVIDER === 'claude' ? ` Seules ces commandes shell sont autorisées, toute autre est refusée sans que tu puisses demander : n'insiste pas, n'utilise ni redirection, ni heredoc, ni enchaînement (&&, ;, |) : ${SHELL_ALLOWED.join(', ')}. Pour lire, préfère les outils Read, Grep et Glob.` : ''}
+7. ${verify}${idleRule}${['claude', 'grok'].includes(PROVIDER) ? ` Seules ces commandes shell sont autorisées, toute autre est refusée sans que tu puisses demander : n'insiste pas, n'utilise ni redirection, ni heredoc, ni enchaînement (&&, ;, |) : ${SHELL_ALLOWED.join(', ')}. Pour lire, préfère ${PROVIDER === 'claude' ? 'les outils Read, Grep et Glob' : 'tes outils de lecture et de recherche'}.` : ''}
 8. S'il n'y a rien d'utile à faire sur cet axe, ne modifie rien : c'est un résultat acceptable.
 9. Quand tu as fini, écris ${path.relative(ROOT, SUMMARY_FILE).replaceAll('\\', '/')} en français :
    - première ligne : le message de commit, au format « type(scope): message » (type parmi fix, feat, refactor, perf, test, docs, chore ; moins de 72 caractères). Si tu n'as rien modifié, écris « aucun changement ».
@@ -431,11 +448,32 @@ function handleCodexEvent(evt, write) {
   }
 }
 
+// Événements de `grok --output-format streaming-json`. Seul « end » porte le total de la session.
+function handleGrokEvent(evt, write) {
+  if (evt.type === 'text' && evt.data) write(String(evt.data));
+  else if (evt.type === 'tool_call') write(`\n[outil] ${evt.title || evt.toolName || 'outil'}\n`);
+  else if (evt.type === 'error') write(`\nErreur : ${evt.message || 'échec de Grok'}\n`, true);
+  else if (evt.type === 'end' && evt.usage) {
+    // L'entrée ne compte pas le cache ; la réflexion est comprise dans la sortie.
+    const u = evt.usage;
+    const inputTokens = Number(u.input_tokens) || 0;
+    const output = Number(u.output_tokens) || 0;
+    const thinkingTokens = Math.min(output, Number(u.reasoning_tokens) || 0);
+    const cacheReadTokens = Number(u.cache_read_input_tokens) || 0;
+    const cacheCreationTokens = Number(u.cache_creation_input_tokens) || 0;
+    const totalTokens = inputTokens + output + cacheReadTokens + cacheCreationTokens;
+    if (totalTokens > 0) {
+      emitUsage([{ provider: 'grok', model: MODEL, inputTokens, outputTokens: output - thinkingTokens, thinkingTokens, cacheReadTokens, cacheCreationTokens, totalTokens, costUsd: Number(evt.total_cost_usd) || 0 }]);
+    }
+  }
+}
+
 // Jetons et clés dont le moteur n'a pas besoin : un texte piégé dans le projet ne doit pas pouvoir les lire.
 const ENGINE_KEYS = {
   claude: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'],
   codex: ['OPENAI_API_KEY', 'CODEX_API_KEY'],
   agy: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'ANTIGRAVITY_API_KEY'],
+  grok: ['XAI_API_KEY', 'GROK_API_KEY'],
 };
 function engineEnv() {
   const env = { ...process.env };
@@ -516,10 +554,16 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
     let denied = null;
     const cmd = resolveProviderBin();
     let cliArgs;
+    const promptFile = PROVIDER === 'grok' ? path.join(DIR, 'consigne.txt') : null;
+    const dropPrompt = () => { if (promptFile) fs.rmSync(promptFile, { force: true }); };
     if (PROVIDER === 'agy') {
       cliArgs = ['--model', MODEL, '--effort', EFFORT, ...agyIsolation(readOnly), ...(resume ? ['--conversation', resume] : []), '--output-format', 'stream-json', '-p', prompt];
     } else if (PROVIDER === 'codex') {
       cliArgs = codexArgs(readOnly);
+    } else if (PROVIDER === 'grok') {
+      fs.mkdirSync(DIR, { recursive: true });
+      fs.writeFileSync(promptFile, prompt, { mode: 0o600 });
+      cliArgs = grokArgs(readOnly, promptFile);
     } else {
       cliArgs = [
         '-p',
@@ -586,6 +630,12 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
           writeVisible(text);
         });
       }
+      if (PROVIDER === 'grok') {
+        return handleGrokEvent(evt, (text, failed) => {
+          if (failed) errText += text;
+          writeVisible(text);
+        });
+      }
       if (PROVIDER === 'agy') {
         if (evt.event === 'step_update' && evt.step_update) {
           const su = evt.step_update;
@@ -638,6 +688,7 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
     child.on('error', (err) => {
       clearTimeout(timer);
       clearTimeout(idleTimer);
+      dropPrompt();
       out.end();
       say(`Impossible de lancer « ${PROVIDER} » : ${err.message}`);
       resolve({ code: 1 });
@@ -645,6 +696,7 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
     child.on('close', (code) => {
       clearTimeout(timer);
       clearTimeout(idleTimer);
+      dropPrompt();
       lineBuf += stdoutDecoder.end();
       const stderrTail = stderrDecoder.end();
       if (stderrTail) {
@@ -665,7 +717,7 @@ function runEngine(prompt, logPath, { readOnly = false, appendLog = readOnly, on
       stdinError = err;
       writeVisible(`\nErreur d’écriture sur stdin (${PROVIDER}) : ${err.message}\n`);
     });
-    if (PROVIDER === 'agy') child.stdin.end();
+    if (PROVIDER === 'agy' || PROVIDER === 'grok') child.stdin.end();
     else child.stdin.end(prompt);
   });
 }
@@ -981,6 +1033,8 @@ async function reviewDiff(task, logPath, previous = null, proof = null, lastTry 
     : '';
   const tools = REVIEWER === 'claude'
     ? `\n${checksDone.trim()} Lis uniquement le diff et les fichiers concernés (Read, Grep, Glob, git show/log) sans relancer les tests.`
+    : REVIEWER === 'grok'
+    ? `\n${checksDone.trim()} Lis uniquement le diff et les fichiers concernés avec tes outils de lecture et de recherche : tu n'as pas de commande shell.`
     : REVIEWER === 'codex'
       ? `\n${checksDone.trim()} Ne relance PAS la suite de tests et n'écris pas de scripts de simulation (node -e, python) : ton bac à sable en lecture seule interdit les écritures temporaires (EPERM) et produirait de faux échecs. Contente-toi de lire le diff et les fichiers concernés (rg, Get-Content, git show).`
       : '';
@@ -1378,6 +1432,7 @@ const AI_LABELS = {
 const TIER_MODELS = {
   claude: { simple: 'haiku', moyenne: 'sonnet', difficile: 'opus' },
   codex: { simple: 'low', moyenne: 'medium', difficile: 'high' }, // effort de raisonnement
+  grok: { simple: 'low', moyenne: 'medium', difficile: 'high' },
 };
 
 const clip = (v, max = 600) => String(v ?? '').replace(/\r/g, '').trim().slice(0, max);
@@ -1495,7 +1550,7 @@ async function askJson(prompt, logPath, engine, expected = null) {
   // agy sans interface refuse toute commande en mode lecture seule (--mode plan) et s'arrête sans réponse.
   const noShell = PROVIDER === 'agy'
     ? "\n\nIMPORTANT : N'exécute AUCUNE commande (ni git, ni rg, ni tests, ni shell) : elle serait refusée en mode lecture seule et ton analyse perdue. Utilise uniquement tes outils de lecture et de recherche."
-    : '';
+    : PROVIDER === 'grok' ? "\n\nTu n'as pas de commande shell : utilise tes outils de lecture et de recherche." : '';
   try {
     for (let attempt = 1; attempt <= 2; attempt++) {
       let answer = '';
@@ -1781,7 +1836,7 @@ function recommendedModel(provider, tier) {
   if (typeof fromConfig === 'string' && fromConfig.trim()) return fromConfig.trim();
   const base = TIER_MODELS[provider]?.[tier];
   if (!base) return null; // Antigravity : un seul modèle proposé, pas de palier
-  return provider === 'codex' ? `${MODEL.split(':')[0]}:${base}` : base;
+  return ['codex', 'grok'].includes(provider) ? `${MODEL.split(':')[0]}:${base}` : base;
 }
 
 // Applique (auto) ou propose (suggest) le modèle du palier. Un modèle choisi à la main n'est jamais remplacé.
@@ -3387,7 +3442,7 @@ async function main() {
     throw new Error('Des modifications non commitées existent : commite-les ou mets-les de côté, puis relance.');
   }
   if (spawnSync(resolveProviderBin(), ['--version'], { windowsHide: true }).status !== 0) {
-    const tool = { claude: 'Claude Code', agy: 'Antigravity CLI', codex: 'Codex CLI' }[PROVIDER];
+    const tool = { claude: 'Claude Code', agy: 'Antigravity CLI', codex: 'Codex CLI', grok: 'Grok Build' }[PROVIDER];
     throw new Error(`La commande « ${PROVIDER} » est introuvable (${tool} doit être installé et connecté).`);
   }
 
@@ -3760,7 +3815,7 @@ ${failOutput}`);
             const isNote = (l) => CHANGELOG && /^\s*changelog\s*:/i.test(l);
             const note = lines0.find(isNote)?.replace(/^[^:]*:/, '').trim();
             const body = [...lines0.slice(1).filter((l) => !isNote(l)), ...(proof ? ['', `Preuve : ${PROOF_TEXT[proof.status]}${proof.status === 'prouvee' ? ` (${proof.tests.join(', ')})` : ''}.`] : []), ...(checked.note ? ['', checked.note] : []), ...(guardNote ? ['', guardNote] : []), ...(review.warning ? ['', review.warning] : [])].join('\n').trim();
-            const email = { claude: 'noreply@anthropic.com', agy: 'noreply@antigravity.google', codex: 'noreply@openai.com' }[PROVIDER];
+            const email = { claude: 'noreply@anthropic.com', agy: 'noreply@antigravity.google', codex: 'noreply@openai.com', grok: 'noreply@x.ai' }[PROVIDER];
             const coAuthor = `${PROVIDER_NAMES[PROVIDER]} (${MODEL}) <${email}>`;
             const message = `${subject}\n\n${body ? `${body}\n\n` : ''}${task.issue ?? task.closes ? `Fixes #${task.issue ?? task.closes}\n\n` : ''}Sous-agent automatique : ${task.id}\n\nCo-Authored-By: ${coAuthor}`;
             const motif = proof?.status === 'prouvee' && ['sécurité', 'bugs', 'données', 'performance'].includes(task.area)

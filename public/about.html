@@ -40,7 +40,7 @@
         <p class="about-lead">
           <strong>Auto-Improve Master</strong> est une interface web locale conçue uniquement pour la
           <strong>maintenance en arrière-plan</strong>, lorsque vous avez été occupé ailleurs et qu’il vous reste des tokens.
-          Il orchestre une IA (Claude, ChatGPT ou Gemini) pour corriger un petit bug, renforcer la sécurité,
+          Il orchestre une IA (Claude, ChatGPT, Gemini ou Grok) pour corriger un petit bug, renforcer la sécurité,
           ajouter des tests ou mettre la documentation à jour — <strong>un seul changement vérifié à la fois</strong>.
           Cet outil n’est <strong>pas</strong> destiné au développement actif de nouvelles fonctionnalités.
           Chaque amélioration réussie devient un commit local sur votre machine : rien n’est jamais envoyé sur GitHub sans votre clic.
@@ -86,7 +86,7 @@
           </article>
         </div>
 
-        <h3>Les trois moteurs d’IA compatibles</h3>
+        <h3>Les quatre moteurs d’IA compatibles</h3>
         <div class="about-table-wrap">
           <table class="about-table">
             <thead>
@@ -115,6 +115,12 @@
                 <td>Google Antigravity (fournit la commande <code>agy</code>)</td>
                 <td>Lancer <code>agy</code> une fois</td>
                 <td>Compte Google</td>
+              </tr>
+              <tr>
+                <td><strong>Grok</strong></td>
+                <td>Grok Build, sous Windows : <code>irm https://x.ai/cli/install.ps1 | iex</code></td>
+                <td><code>grok login</code></td>
+                <td>Compte xAI ou clé d’API</td>
               </tr>
             </tbody>
           </table>
@@ -167,7 +173,7 @@
         <ul>
           <li><strong>Node.js 22 ou plus récent</strong> (version LTS) pour faire tourner le serveur local.</li>
           <li><strong>Git</strong> avec votre nom et votre e-mail configurés (chaque amélioration produit un commit).</li>
-          <li><strong>Au moins une IA</strong> installée et connectée (Claude Code, Codex CLI ou Antigravity CLI).</li>
+          <li><strong>Au moins une IA</strong> installée et connectée (Claude Code, Codex CLI, Antigravity CLI ou Grok Build).</li>
           <li><strong>GitHub CLI (<code>gh</code>)</strong> <em>(conseillé)</em> pour gérer les issues, pull requests, idées et déploiements.</li>
         </ul>
         <div class="about-callout is-warn">
@@ -175,7 +181,7 @@
           lancez <code>claude</code>, acceptez « faire confiance à ce dossier » (<em>Yes, I trust this folder</em>), puis quittez avec <code>/exit</code>.
           Tant que ce n’est pas fait, les passes automatiques ignorent les réglages du projet (<code>.claude/settings.json</code>)
           et peuvent échouer. L’assistant affiche un avertissement orange sur les projets concernés, et <code>npm run doctor</code> le signale aussi.
-          Inutile avec Codex et Antigravity.
+          Inutile avec Codex, Antigravity et Grok.
         </div>
 
         <h3>Étape B — Configurer vos projets via l’assistant</h3>

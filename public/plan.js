@@ -121,6 +121,7 @@ function protections() {
     agy: planOn('features.isolationGemini')
       ? [true, 'Bac à sable', 'Gemini travaille sans réseau et ne peut écrire ni commander en dehors du projet.', 'Isoler Gemini']
       : [false, 'Désactivée', 'Gemini travaille sans aucune restriction.', 'Isoler Gemini'],
+    grok: [true, 'Liste fermée', 'Grok ne peut lancer que des commandes connues : tests, lint, lecture. Sous Linux et macOS, un bac à sable s’y ajoute.'],
   }[pool];
   return [
     { name: 'Retour arrière', on: true, state: 'Toujours', text: 'Un changement trop gros, qui casse un test ou touche un fichier protégé est annulé. Tu peux le relire dans « Correctifs refusés ».' },
