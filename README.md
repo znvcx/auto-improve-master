@@ -253,7 +253,7 @@ Une variable absente garde sa valeur du thème clair : ajoute aussi `--ok`, `--w
 - **Issues de confiance** : l'IA ne suit que les issues et les réponses des membres du dépôt, et les issues créées par AIM. Pour autoriser celle d'une autre personne, relis-la puis donne-lui le label `source:auto-improve` sur GitHub.
 - **Ton travail pendant une passe** : si tu modifies un fichier pendant que l'IA travaille, il est sauvegardé dans `.auto-improve/sauvegardes/` avant tout retour arrière, et la commande pour le remettre s'affiche. Tes commits restent sur la branche.
 - **IA isolée** : voir ci-dessous.
-- Quota d'un moteur épuisé : la tâche est arrêtée **sans compter comme un échec**, et les étapes suivantes de ce moteur sont sautées au lieu d'échouer une à une.
+- Quota d'un moteur épuisé : la tâche est arrêtée **sans compter comme un échec**, et les étapes suivantes de ce moteur sont sautées au lieu d'échouer une à une. Le travail commencé est mis de côté : la passe suivante du même sous-agent le termine, sans tout refaire (réglage « Reprendre un travail coupé par le quota »). Un audit coupé après avoir écrit ses constats compte comme terminé.
 - **Pousser** et **Fin de journée** envoient les commits locaux. Un déploiement GitHub Actions utilise le code déjà poussé. Une publication YunoHost ajoute le commit de version et son tag.
 
 ### Ce que chaque IA peut faire sur ton ordinateur

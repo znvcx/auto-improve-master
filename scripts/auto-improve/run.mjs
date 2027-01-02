@@ -95,6 +95,8 @@ const REVIEW_DURING_TESTS_MS = Math.max(0, Number(process.env.AIM_RELECTURE_PEND
 const ANSWER_REVIEW = (process.env.AIM_ESSAI_APRES_RELECTURE ?? (CONFIG.essaiApresRelecture === false ? '0' : '1')) !== '0';
 // Une petite remarque du relecteur est corrigée juste après le commit, au lieu de coûter une passe entière plus tard.
 const RETOUCH = (process.env.AIM_RETOUCHE ?? (CONFIG.retouche === false ? '0' : '1')) !== '0';
+// Un travail coupé par le quota est terminé par la passe suivante du même sous-agent.
+const RESUME = (process.env.AIM_REPRISE ?? (CONFIG.reprise === false ? '0' : '1')) !== '0';
 const DIRECT_ISSUE_PROMPT = process.env.AIM_DIRECT_ISSUE_PROMPT || '';
 const stepCancellation = new AbortController();
 let stepCanBeCancelled = true;
@@ -280,7 +282,7 @@ function buildPrompt(task, known = [], memory = '') {
   const precision = profile?.taches[task.id]?.precision;
   const checks = activeChecks();
   const verify = checks.length
-    ? `Vérifie avec : ${checks.map((c) => c.label).join(', puis ')}. Si une vérification échoue à cause de ton changement, corrige-le ou annule-le.${PROVIDER === 'agy' && ISOLATION ? ' Dans ton bac à sable, lance seulement les tests des fichiers concernés, jamais la suite complète : l\'outil la relance ensuite lui-même. Écris le résumé (règle 9) avant ta dernière vérification et ne laisse aucune commande en arrière-plan.' : ''}${nodeTestProject() ? ` Lance toujours tes tests avec « node --test ${NO_HANG.join(' ')} fichier » : un test bloqué est alors nommé en 30 secondes au lieu de t'arrêter.` : ''}`
+    ? `Vérifie avec : ${checks.map((c) => c.label).join(', puis ')}. Si une vérification échoue à cause de ton changement, corrige-le ou annule-le.${PROVIDER === 'agy' && ISOLATION ? ' Dans ton bac à sable, lance seulement les tests des fichiers concernés, jamais la suite complète : l\'outil la relance ensuite lui-même. Écris le résumé (règle 9) avant ta dernière vérification et ne laisse aucune commande en arrière-plan.' : ''}${nodeTestProject() ? ` Lance toujours tes tests avec « ${ownTestCommand()} » : un test bloqué est alors nommé en 30 secondes au lieu de t'arrêter.` : ''}`
     : 'Aucune vérification automatique n\'existe ici : relis attentivement ton diff.';
   const idle = task.scope === 'report' ? [] : idleTests();
   const idleRule = idle.length
@@ -437,7 +439,7 @@ const ENGINE_KEYS = {
 };
 function engineEnv() {
   const env = { ...process.env };
-  const hidden = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'NPM_TOKEN', 'NODE_AUTH_TOKEN',
+  const hidden = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'AIM_ADMIN_TOKEN',
     ...Object.entries(ENGINE_KEYS).flatMap(([name, keys]) => (name === PROVIDER ? [] : keys))];
   for (const key of Object.keys(env)) if (hidden.includes(key.toUpperCase())) delete env[key];
   return { ...env, ...hangGuard() };
@@ -930,7 +932,7 @@ const rethink = (patch) => (patch.passes >= 2 && refusalsOf(patch).length
 
 /** Remet un correctif refusé dans les fichiers : l'auteur repart de tout son travail, pas d'un extrait du diff. */
 function applyPatch(patch) {
-  const file = path.join(PATCH_DIR, `${patch.id}.patch`);
+  const file = patch.file ?? path.join(PATCH_DIR, `${patch.id}.patch`);
   const applied = spawnSync('git', ['apply', '--3way', '--index', '--whitespace=nowarn', file], { cwd: ROOT, encoding: 'utf8', windowsHide: true });
   // Le dépôt est propre à ce moment : un correctif qui ne s'applique plus ne laisse aucune trace.
   if (applied.status !== 0) git('reset', '--hard', '-q', 'HEAD');
@@ -940,6 +942,13 @@ function applyPatch(patch) {
 
 // Ajoute à la consigne ce qui a fait échouer la tentative précédente (tailles bornées : agy passe tout en argument).
 function retryContext(patch) {
+  if (patch.coupe) {
+    return `\n\nREPRISE : une passe précédente a commencé ce travail, puis a été coupée avant la fin (quota épuisé). ${patch.inPlace
+      ? 'Ses modifications sont DÉJÀ présentes dans les fichiers : ne recommence pas de zéro. Relis-les, termine ce qui manque'
+      : 'Ses modifications ne s\'appliquent plus telles quelles : reprends dans ce diff ce qui reste juste, termine ce qui manque'}, vérifie, puis écris ${path.relative(ROOT, SUMMARY_FILE).replaceAll('\\', '/')}.
+${patch.reason ? `Elle répondait à ce refus : ${patch.reason}\n` : ''}${patch.output ? `Sortie de la vérification ou de la relecture (fin) :\n${patch.output.slice(-4000)}\n` : ''}${olderRefusals(patch)}Diff de ce travail :
+${patch.diff.slice(0, 14000)}${TEST_FIRST}`;
+  }
   if (patch.inPlace) {
     return `\n\nRÉPARATION RAPIDE SUR PLACE : tes modifications précédentes sont DÉJÀ présentes dans les fichiers du dépôt. Ne recommence PAS tout depuis zéro !
 La tentative précédente a été refusée : ${patch.reason}
@@ -1018,7 +1027,7 @@ ${before.slice(0, diffLimit)}${before.length > diffLimit ? '\n[suite du diff : l
       if (code === 0 && verdict === 'RESERVE') {
         const after = answer.split(/^\W*VERDICT\s*:\s*R[EÉ]SERVE/gim).at(-1);
         // Seul le problème devient un défaut à traiter : le reste de la réponse raconte souvent ce qui marche.
-        const text = (after.match(/^\W*PROBL[EÈ]ME\s*:([\s\S]+)/im)?.[1] ?? after).replace(/^\W+/, '').trim();
+        const text = (after.match(/^\W*PROBL[EÈ]ME\s*:([\s\S]+)/im)?.[1] ?? after).replace(/^[\s*_:>-]+/, '').trim();
         // Une réserve muette ou interdite ici ne vaut ni accord ni refus : la relecture est refaite.
         if (reserves && text) return { ok: true, verdict: 'acceptée', reserve: clip(text, 900), warning: `Réserve du relecteur : ${clip(text, 500)}` };
       }
@@ -1450,8 +1459,32 @@ function backupChanges() {
 // Avant un retour arrière qui n'est pas un refus à retenter (quota, étape passée, intégration) : rien ne rejoint
 // les correctifs refusés, dont le plus ancien serait purgé.
 function setAside() {
-  if (!changedFiles().some((f) => !f.startsWith('.auto-improve/'))) return;
-  say(`Travail en cours retiré du projet et sauvegardé. Pour le retrouver : git apply ${backupChanges()}`);
+  if (!changedFiles().some((f) => !f.startsWith('.auto-improve/'))) return null;
+  const file = backupChanges();
+  say(`Travail en cours retiré du projet et sauvegardé. Pour le retrouver : git apply ${file}`);
+  return file;
+}
+
+// Un travail coupé par le quota est repris par la passe suivante du même sous-agent, au lieu d'être refait de zéro.
+// Une retouche ou le renfort des tests n'ont pas de passe suivante à eux ; un atelier de l'essaim disparaît avec sa copie.
+function setAsideForLater(task, previous) {
+  const file = setAside();
+  if (!file || DELIVERY || (task.closed && !task.finding)) return;
+  writeJson(path.join(ROOT, `${file}.json`), {
+    taskId: task.id, issue: task.issue ?? null, title: task.title, date: new Date().toISOString(), coupe: true,
+    reason: previous?.reason ?? '', output: previous?.output ?? '', refus: refusalsOf(previous),
+  });
+}
+
+/** Dernier travail de cette tâche coupé par le quota, ou null. */
+function cutWork(task) {
+  const dir = path.join(DIR, 'sauvegardes');
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return null;
+  const [last] = fs.readdirSync(dir).filter((f) => f.endsWith('.patch.json'))
+    .map((name) => { const marker = path.join(dir, name); return { ...readJson(marker, {}), id: null, marker, file: marker.slice(0, -5) }; })
+    .filter((m) => m.taskId === task.id && (m.issue ?? null) === (task.issue ?? null) && fs.existsSync(m.file))
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  return last ? { ...last, diff: fs.readFileSync(last.file, 'utf8') } : null;
 }
 
 // Interroge un moteur en lecture seule et attend un JSON. Deux essais ; rien ne doit être modifié dans le dépôt.
@@ -2048,6 +2081,21 @@ function idleTests() {
   return trackedFiles().filter((f) => isTest(f) && idle[langOf(f)] && /(?:^|[._-])(?:test|spec)s?[._-]|Test\.php$/i.test(path.posix.basename(f)));
 }
 
+// Options de Node suivies de leur valeur, séparée par un espace (« --import ./test/setup.mjs ») : l'une ne va pas sans l'autre.
+const FLAG_WITH_VALUE = /^(?:-r|-C|--(?:import|require|loader|experimental-loader|conditions|env-file|env-file-if-exists|test-concurrency|test-timeout|test-name-pattern|test-skip-pattern))$/;
+function nodeFlags(text) {
+  const words = text.trim().split(/\s+/);
+  const flags = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (FLAG_WITH_VALUE.test(word)) {
+      const value = words[i + 1] ?? '';
+      if (/^[\w./:@][\w./:@-]*$/.test(value)) { flags.push(`${word} ${value}`); i += 1; }
+    } else if (/^--[\w-]+(=[\w./:@-]+)?$/.test(word) && !/^--(watch|test-reporter)/.test(word)) flags.push(word);
+  }
+  return flags;
+}
+
 function targetedCommands(files, cwd = ROOT) {
   if (!files.length || !files.every((f) => SAFE_PATH.test(f) && !f.startsWith('-'))) return null;
   const list = files.map((f) => `"${f}"`).join(' ');
@@ -2064,16 +2112,23 @@ function targetedCommands(files, cwd = ROOT) {
       const native = files.every((f) => { try { return /['"]node:test['"]/.test(fs.readFileSync(path.join(cwd, f), 'utf8')); } catch { return false; } });
       return native && !commandsFor('js').length ? [`node --test ${list}`] : null;
     }
-    const flags = node[1].split(/\s+/).filter((t) => /^--[\w-]+(=[\w./:@-]+)?$/.test(t) && !/^--(watch|test-reporter)/.test(t));
-    return [`node ${[...new Set(['--test', ...flags])].join(' ')} ${list}`];
+    return [`node ${[...new Set(['--test', ...nodeFlags(node[1])])].join(' ')} ${list}`];
   }
   if (files.every((f) => f.endsWith('.php')) && fs.existsSync(path.join(ROOT, 'vendor/bin/phpunit'))) return files.map((f) => `php vendor/bin/phpunit "${f}"`);
   if (files.every((f) => f.endsWith('.py'))) return [`python -m pytest -q ${list}`];
+  if (files.every((f) => /\.tests\.ps1$/i.test(f))) {
+    // La commande Pester du projet, avec ces fichiers à la place du dossier qu'elle vise.
+    const pester = (CONFIG.checks ?? []).map((c) => c.command ?? '').find((c) => PESTER_TARGET.test(c));
+    return pester ? [pester.replace(PESTER_TARGET, () => `Invoke-Pester @(${files.map((f) => `'${f}'`).join(', ')})`)] : null;
+  }
   return null;
 }
+const PESTER_TARGET = /\bInvoke-Pester\s+(?:-Path\s+)?(?:'[\w./\\ -]+'|[\w.][\w./\\-]*)(?=[\s;"]|$)/i;
 
 // Un test qui attend pour toujours est coupé et nommé, même s'il laisse un serveur ou une minuterie derrière lui (Node 22 et plus).
 const NO_HANG = ['--test-timeout=30000', '--test-force-exit'];
+/** Commande conseillée à l'auteur pour un seul fichier, avec les options du projet (« --import ./test/setup.mjs » prépare souvent les tests). */
+const ownTestCommand = () => targetedCommands(['x.test.mjs'])[0].replace('--test', `--test ${NO_HANG.join(' ')}`).replace('"x.test.mjs"', 'fichier');
 const nodeTestProject = () => Number(process.versions.node.split('.')[0]) >= 22 && /^node --test\b/.test(targetedCommands(['x.test.mjs'])?.[0] ?? '');
 
 // Ces deux options ne s'ajoutent pas à « npm test ». Chaque fichier de test reçoit donc aussi un garde-fou, chargé par NODE_OPTIONS :
@@ -2113,7 +2168,14 @@ async function proveFix(files) {
   if (before.status === 0) return { status: 'inutile', tests };
   // Le même lancement, avec la correction : s'il échoue aussi, l'échec précédent ne prouvait rien.
   const after = await runTests(tests, limit);
-  return { status: after?.status === 0 ? 'prouvee' : 'indeterminee', tests };
+  if (after?.status === 0) return { status: 'prouvee', tests };
+  // Les vérifications du projet passent, mais pas ces tests lancés seuls : c'est notre commande qui est en cause. Sans trace, personne ne le voit.
+  if (after && !after.timedOut && targetedCommands(tests)) {
+    incidents.add('tests-seuls-en-echec');
+    const line = `${after.stderr}\n${after.stdout}`.split('\n').map((l) => l.trim()).find((l) => /error|requires|cannot|not ok|✖|échec/i.test(l)) ?? '';
+    say(`[avertissement] Ces tests échouent quand ils sont lancés seuls, même avec la correction${line ? ` : ${clip(line, 200)}` : '.'}`);
+  }
+  return { status: 'indeterminee', tests };
 }
 
 /** Exécute `fn` avec le code d'avant la correction (les tests gardent leur version actuelle), puis remet tout en place. */
@@ -2171,7 +2233,7 @@ async function guardBehavior(task, files, logPath, known = null) {
   const name = path.posix.basename(model);
   // Le nom suit celui d'un test existant, pour être reconnu par l'outil de test du projet.
   const target = path.posix.join(path.posix.dirname(model), /^test_/.test(name) ? `test_aim_gardien${path.extname(name)}`
-    : name.replace(/^.*?((?:[.-](?:test|spec))?\.[^.]+)$/i, (_, end) => (/Test\.php$/.test(name) ? 'AimGardienTest.php' : `aim-gardien${end}`)));
+    : name.replace(/^.*?((?:[.-](?:tests?|spec))?\.[^.]+)$/i, (_, end) => (/Test\.php$/.test(name) ? 'AimGardienTest.php' : `aim-gardien${end}`)));
   const full = path.join(ROOT, target);
   if (fs.existsSync(full) || !targetedCommands([target])) return { status: 'impossible' };
   say(known ? '\nGardien : les écarts relevés sont rejoués …' : '\nGardien des comportements …');
@@ -3496,7 +3558,7 @@ Si une décision humaine est indispensable, écris « QUESTION: » suivi de la q
       if (lastQuota) {
         // Quota épuisé : ce n'est pas la faute de la tâche, et les suivantes échoueraient de la même façon.
         quotaHit = { provider: PROVIDER, message: lastQuota };
-        setAside();
+        setAsideForLater(task, previous);
       } else {
         detail = `${PROVIDER_NAMES[PROVIDER]} (${MODEL}) s'est terminé avec le code ${code}.`;
         const id = savePatch(task, detail);
@@ -3630,7 +3692,7 @@ ${failOutput}`);
               stepCancellation.signal.throwIfAborted();
               if (guard.status === 'quota') {
                 interrupted = true;
-                setAside();
+                setAsideForLater(task, previous);
                 rollback(startHead);
                 return undefined;
               }
@@ -3684,7 +3746,7 @@ ${failOutput}`);
             finalReviewVerdict = review.verdict ?? null;
             if (review.quota) {
               interrupted = true;
-              setAside();
+              setAsideForLater(task, previous);
               rollback(startHead);
             } else if (!review.ok) {
               // Seul un vrai rejet est renvoyé à l'auteur ; une relecture sans verdict ne l'est pas.
@@ -3760,9 +3822,10 @@ ${failOutput}`);
     }
     stepCancellation.signal.throwIfAborted();
     if (!stopped && !quotaHit) {
-      let currentPatch = patch ?? autoPatch;
+      const cut = patch || !RESUME ? null : cutWork(task);
+      let currentPatch = patch ?? cut ?? autoPatch;
       if (currentPatch && KEEP_WORKTREE_ON_RETRY && applyPatch(currentPatch)) {
-        say('Le correctif refusé est remis en place : la passe repart de lui.');
+        say(cut ? 'Le travail coupé par le quota est remis en place : la passe le termine.' : 'Le correctif refusé est remis en place : la passe repart de lui.');
         currentPatch = { ...currentPatch, inPlace: true };
       }
       if (currentPatch && task.failures) currentPatch = { ...currentPatch, passes: task.failures };
@@ -3782,6 +3845,8 @@ ${failOutput}`);
         currentPatch = rejected;
       }
       if (outcome !== 'commit') rollback(startHead);
+      // Repris une seule fois. Coupée à nouveau, la passe a rangé un travail plus récent ; sinon celui-ci resservira.
+      if (cut && (!quotaHit || cutWork(task)?.marker !== cut.marker)) fs.rmSync(cut.marker, { force: true });
     }
   } catch (err) {
     if (stepCancellation.signal.aborted) {
@@ -3815,6 +3880,13 @@ ${failOutput}`);
   }
 
   const pendingAfter = readPendingFindings().length;
+  // Un audit écrit ses constats, puis son résumé. Coupé après, il avait fini : le refaire coûterait une passe et des issues en double.
+  if (quotaHit && task.scope === 'report' && readSummary() && pendingAfter > pendingBefore) {
+    say('Quota épuisé une fois l\'audit terminé : ses constats sont gardés.');
+    quotaHit = null;
+    interrupted = false;
+    outcome = 'rien à faire';
+  }
   const addedFindings = Math.max(0, pendingAfter - pendingBefore);
   let publishError = null;
   // Un défaut vu puis mal corrigé, ou signalé par le relecteur, ne doit pas se perdre : il a son issue lui aussi.

@@ -847,6 +847,7 @@ async function runSingleStep(step, projects, skipRemainingIssuesFor, run) {
           AIM_SECURITE_DISCRETE: getCfg('features.securiteDiscrete') === false ? '0' : '1',
           AIM_TESTS_INSTABLES: getCfg('features.testsInstables') === false ? '0' : '1',
           AIM_RETOUCHE: getCfg('features.retoucheReserves') === false ? '0' : '1',
+          AIM_REPRISE: getCfg('features.repriseApresQuota') === false ? '0' : '1',
           AIM_ESSAI_APRES_RELECTURE: getCfg('features.essaiApresRelecture') === false ? '0' : '1',
           AIM_RELECTURE_PENDANT_TESTS: String(getCfg('behavior.relecturePendantTestsSec') ?? 20),
           AIM_GARDIEN: String(getCfg('behavior.gardien') ?? 'cure'),

@@ -45,7 +45,7 @@ import { engineEnv, runAsync } from '../lib/exec.mjs';
 import { hideModulesLink, prFixPrompt, runPrFix } from '../lib/pr-fix.mjs';
 
 test('engineEnv : ni jeton GitHub ou npm, ni clé d’un autre moteur', () => {
-  const base = { PATH: 'x', gh_token: 'a', NPM_TOKEN: 'b', ANTHROPIC_API_KEY: 'c', OPENAI_API_KEY: 'd' };
+  const base = { PATH: 'x', gh_token: 'a', NPM_TOKEN: 'b', AIM_ADMIN_TOKEN: 'e', ANTHROPIC_API_KEY: 'c', OPENAI_API_KEY: 'd' };
   assert.deepEqual(engineEnv('claude', base), { PATH: 'x', ANTHROPIC_API_KEY: 'c' });
   assert.deepEqual(engineEnv(null, base), { PATH: 'x' });
 });

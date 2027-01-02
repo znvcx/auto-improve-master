@@ -90,9 +90,9 @@ test('un réglage Git anodin changé pendant la passe est conservé', (t) => {
 
 test('le moteur ne reçoit ni le jeton GitHub ni les clés des autres moteurs', (t) => {
   const s = repo(t, "fs.writeFileSync('.auto-improve/env.json', JSON.stringify(process.env)); resume('aucun changement');");
-  s.run([], { GH_TOKEN: 'x', GITHUB_TOKEN: 'x', OPENAI_API_KEY: 'x', ANTHROPIC_API_KEY: 'sienne' });
+  s.run([], { AIM_ADMIN_TOKEN: 'x', GH_TOKEN: 'x', GITHUB_TOKEN: 'x', OPENAI_API_KEY: 'x', ANTHROPIC_API_KEY: 'sienne' });
   const env = s.data('env.json');
-  assert.deepEqual([env.GH_TOKEN, env.GITHUB_TOKEN, env.OPENAI_API_KEY, env.ANTHROPIC_API_KEY], [undefined, undefined, undefined, 'sienne']);
+  assert.deepEqual([env.AIM_ADMIN_TOKEN, env.GH_TOKEN, env.GITHUB_TOKEN, env.OPENAI_API_KEY, env.ANTHROPIC_API_KEY], [undefined, undefined, undefined, undefined, 'sienne']);
 });
 
 test('Gemini : bac à sable par défaut, relancé après un refus, sans restriction seulement si on le demande', (t) => {
